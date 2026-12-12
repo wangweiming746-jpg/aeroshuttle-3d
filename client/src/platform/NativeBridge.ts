@@ -101,9 +101,39 @@ export function onHardwareBackButton(handler: () => void): () => void {
   };
 }
 
+export function onAppStateChange(handler: (isActive: boolean) => void): () => void {
+  if (!isNativePlatform()) {
+    return () => {};
+  }
+  let removed = false;
+  let removeHandle: (() => Promise<void>) | null = null;
+
+  void import('@capacitor/app')
+    .then(async ({ App }) => {
+      if (removed) return;
+      const listener = await App.addListener('appStateChange', ({ isActive }) => {
+        handler(Boolean(isActive));
+      });
+      if (removed) {
+        await listener.remove().catch(() => {});
+      } else {
+        removeHandle = () => listener.remove();
+      }
+    })
+    .catch(() => {});
+
+  return () => {
+    removed = true;
+    if (removeHandle) {
+      void removeHandle().catch(() => {});
+    }
+  };
+}
+
 export const NativeBridge = {
   isNativePlatform,
   triggerHaptic,
   enterFullscreenLandscape,
   onHardwareBackButton,
+  onAppStateChange,
 };

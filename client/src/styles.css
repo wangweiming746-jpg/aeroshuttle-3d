@@ -38,6 +38,7 @@ body,
 .canvas-host {
   position: absolute;
   inset: 0;
+  z-index: 0;
   touch-action: none;
 }
 
@@ -640,16 +641,17 @@ body,
 
 .challenge-window-card {
   position: absolute;
-  top: 24px;
+  top: max(88px, calc(env(safe-area-inset-top) + 78px));
   left: 50%;
   transform: translateX(-50%);
   padding: 12px 18px;
-  z-index: 16;
+  z-index: 20;
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: 8px;
-  min-width: 340px;
+  min-width: min(340px, 90vw);
+  max-width: 92vw;
   border-color: rgba(56, 189, 248, 0.55);
 }
 
@@ -689,7 +691,7 @@ body,
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 18;
+  z-index: 20;
 }
 
 .hawkeye-top-pill {
@@ -1013,7 +1015,7 @@ body,
   animation: hawkeyePulse 0.9s infinite;
 }
 
-/* M7.2 Slim Horizontal Charge Bar (<= 10px track height) */
+/* M7.2 / M7.3 Slim Horizontal Charge Bar (z-index: 10, <= 10px track height) */
 .charge-bar-hud {
   position: absolute;
   bottom: max(24px, calc(env(safe-area-inset-bottom) + 18px));
@@ -1021,7 +1023,7 @@ body,
   transform: translateX(-50%);
   width: min(260px, 54vw);
   pointer-events: none;
-  z-index: 16;
+  z-index: 10;
   display: flex;
   flex-direction: column;
   align-items: stretch;
@@ -1084,12 +1086,23 @@ body,
   box-shadow: 0 0 6px rgba(255, 255, 255, 0.9);
 }
 
-/* M7.2 Dynamic Stage Status Pill & Non-Blocking Top-Edge Toast */
-.stage-status-pill {
+/* M7.3 Unified Top Vertical Flex Stack (z-index: 20, guaranteed 0 px overlap) */
+.hud-top-stack {
   position: absolute;
-  top: max(46px, calc(env(safe-area-inset-top) + 42px));
+  top: max(8px, env(safe-area-inset-top));
   left: 50%;
   transform: translateX(-50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  width: min(92vw, 600px);
+  pointer-events: none;
+  z-index: 20;
+}
+
+.stage-status-pill {
+  position: relative;
   width: fit-content;
   max-width: 92vw;
   white-space: nowrap;
@@ -1102,14 +1115,10 @@ body,
   font-size: clamp(12px, 1.6vw, 15px);
   font-weight: 800;
   pointer-events: none;
-  z-index: 18;
 }
 
 .match-toast-banner {
-  position: absolute;
-  top: max(76px, calc(env(safe-area-inset-top) + 72px));
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   width: fit-content;
   max-width: 92vw;
   white-space: nowrap;
@@ -1124,7 +1133,26 @@ body,
   font-size: 13px;
   font-weight: 700;
   pointer-events: none;
-  z-index: 25;
+}
+
+.fpv-overhead-arrow {
+  position: absolute;
+  top: max(54px, calc(env(safe-area-inset-top) + 46px));
+  transform: translateX(-50%);
+  z-index: 20;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.86);
+  border: 1px solid rgba(250, 204, 21, 0.78);
+  color: #fef08a;
+  font-size: 12px;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.45);
 }
 
 .toast-warning,
@@ -1221,7 +1249,7 @@ body,
   position: absolute;
   inset: 0;
   pointer-events: none;
-  z-index: 14;
+  z-index: 30;
   touch-action: none;
 }
 
@@ -1474,19 +1502,15 @@ body,
 }
 
 .mobile-score-capsule {
-  position: absolute;
-  top: max(6px, env(safe-area-inset-top));
-  left: 50%;
-  transform: translateX(-50%);
+  position: relative;
   height: 36px;
   max-height: 36px;
-  z-index: 20;
   display: inline-flex;
   align-items: center;
   gap: 8px;
   padding: 4px 12px;
   border-radius: 999px;
-  background: rgba(11, 17, 25, 0.74);
+  background: rgba(11, 17, 25, 0.78);
   backdrop-filter: blur(10px);
   border: 1px solid rgba(148, 163, 184, 0.28);
   font-size: 14px;
@@ -1525,11 +1549,36 @@ body,
 
 .mobile-top-actions {
   position: absolute;
-  top: max(6px, env(safe-area-inset-top));
+  top: max(8px, env(safe-area-inset-top));
   right: max(8px, env(safe-area-inset-right));
-  z-index: 22;
+  z-index: 24;
   display: flex;
   gap: 6px;
+}
+
+/* M7.3 Centered System Modal Backdrop (z-index: 50, mutually exclusive with all in-court HUD) */
+.modal-backdrop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top)) max(12px, env(safe-area-inset-right))
+    max(12px, env(safe-area-inset-bottom)) max(12px, env(safe-area-inset-left));
+  background: rgba(10, 15, 28, 0.78);
+  backdrop-filter: blur(6px);
+}
+
+.system-modal-card {
+  width: 100%;
+  max-width: min(560px, 92vw);
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 24px);
+  overflow-y: auto;
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 
 .mobile-icon-btn {

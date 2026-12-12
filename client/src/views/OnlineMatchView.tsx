@@ -17,6 +17,7 @@ import {
   saveInputModePreference,
 } from '../input/TouchInputController.js';
 import { enterFullscreenLandscape, triggerHaptic } from '../platform/NativeBridge.js';
+import { AppLifecycleManager } from '../platform/AppLifecycleManager.js';
 import {
   type GraphicsQualityTier,
   QUALITY_TIER_LABELS,
@@ -24,9 +25,18 @@ import {
   saveGraphicsQuality,
 } from '../scene/GraphicsQualityManager.js';
 import {
+  type FirstPersonRacketMode,
+  loadFirstPersonRacketMode,
+} from '../scene/FirstPersonRacketViewmodel.js';
+import {
   type LandingIndicatorStyle,
   loadLandingIndicatorStyle,
 } from '../scene/footworkAssistVisuals.js';
+import {
+  type ActiveModal,
+  deriveCanRenderChargeBar,
+  deriveHudVisibility,
+} from '../utils/hudState.js';
 import type { PerfMetrics } from '../utils/perfTracker.js';
 import { ToastController, type ToastMessage } from '../utils/toastManager.js';
 import { formatStageStatus, formatUiText } from '../utils/uiCopy.js';
@@ -89,7 +99,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const [landingStyle, setLandingStyle] = useState<LandingIndicatorStyle>(() =>
     loadLandingIndicatorStyle(),
   );
-  const toastController = useMemo(() => new ToastController(2000), []);
+  const [fpvRacketMode, setFpvRacketMode] = useState<FirstPersonRacketMode>(() =>
+    loadFirstPersonRacketMode(),
+  );
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const toastController = useMemo(() => new ToastController(1800), []);
   const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
   const lastAnnouncementRef = useRef<string | null>(null);
   const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
@@ -188,8 +202,24 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     viewportRef.current = viewport;
     viewport.setShuttleScale(shuttleScale);
     viewport.setLandingIndicatorStyle(landingStyle);
+    viewport.setFirstPersonRacketMode(fpvRacketMode);
+    viewport.setTouchMode(touchActive);
+
+    const lifecycle = new AppLifecycleManager({
+      onBackground: () => {
+        viewport.suspendAudio();
+        viewport.cancelActiveCharge();
+        touchController.resetAll();
+        toastController.clear();
+      },
+      onForeground: () => {
+        viewport.resetNextFrameDelta();
+        viewport.resumeAudio();
+      },
+    });
 
     return () => {
+      lifecycle.dispose();
       unsubStatus();
       viewport.attachTouchController(null);
       viewport.dispose();
@@ -201,6 +231,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
 
   useEffect(() => {
     viewportRef.current?.attachTouchController(touchActive ? touchController : null);
+    viewportRef.current?.setTouchMode(touchActive);
   }, [touchActive, touchController]);
 
   const toggleTouchPreview = () => {
@@ -248,6 +279,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const handleLandingStyleChange = (style: LandingIndicatorStyle) => {
     setLandingStyle(style);
     viewportRef.current?.setLandingIndicatorStyle(style);
+  };
+
+  const handleFpvRacketModeChange = (mode: FirstPersonRacketMode) => {
+    setFpvRacketMode(mode);
+    viewportRef.current?.setFirstPersonRacketMode(mode);
   };
 
   useEffect(() => {
@@ -354,6 +390,30 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
       ? 'Team B'
       : hud?.players.find((p) => p.slot === 'playerB')?.playerName ?? '等待加入';
 
+  const activeModal: ActiveModal =
+    hud?.roomError || hud?.phase === 'WAITING_FOR_OPPONENT'
+      ? 'ROOM_PANEL'
+      : hud?.phase === 'MATCH_OVER'
+        ? 'MATCH_END'
+        : hud?.phase === 'HAWKEYE_REPLAY' && replay?.stage === 3
+          ? 'HAWKEYE_RESULT'
+          : showSettings || mobileMenuOpen
+            ? 'SETTINGS'
+            : null;
+  const hudVis = deriveHudVisibility(activeModal);
+  const canShowChargeBar = deriveCanRenderChargeBar({
+    isCharging: Boolean(hud?.isHoldingSwing),
+    isPaused: false,
+    activeModal,
+    matchPhase: hud?.phase ?? 'WAITING_FOR_OPPONENT',
+  });
+
+  useEffect(() => {
+    if (activeModal !== null) {
+      toastController.clear();
+    }
+  }, [activeModal, toastController]);
+
   return (
     <div
       className={`viewport-root ${touchActive ? 'touch-active-layout' : ''} ${
@@ -362,160 +422,85 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     >
       <div className="canvas-host" ref={hostRef} />
 
-      {isCompactMobile && hud && (
-        <>
-          <div className="mobile-score-capsule">
-            <span className="mobile-capsule-side">
-              <span className={`serve-dot ${hud.server === 'playerA' ? 'serve-dot-on' : ''}`} />
-              <span>{hud.mySlot === 'playerA' ? '我方' : 'A'}</span>
-              <span className="mobile-capsule-games">{hud.gamesWon.playerA}</span>
-              <span className="mobile-capsule-score">{hud.scores.playerA}</span>
-            </span>
-            <span className="score-vs">:</span>
-            <span className="mobile-capsule-side">
-              <span className="mobile-capsule-score">{hud.scores.playerB}</span>
-              <span className="mobile-capsule-games">{hud.gamesWon.playerB}</span>
-              <span>{hud.mySlot === 'playerB' ? '我方' : 'B'}</span>
-              <span className={`serve-dot ${hud.server === 'playerB' ? 'serve-dot-on' : ''}`} />
-            </span>
-            <span className="mobile-capsule-meta">
-              {hud.roomCode || 'LIVE'} · {hud.networkStats.pingMs}ms
-              {hud.matchMode === 'doubles' ? ` · ${onlineAiLabel}` : ''}
-            </span>
-          </div>
-
-          <div className="mobile-top-actions">
-            <button
-              type="button"
-              className="mobile-icon-btn"
-              onClick={() => void toggleFullscreen()}
-              title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
-              aria-label="全螢幕切換"
-            >
-              {isFullscreen ? '⤫' : '⛶'}
-            </button>
-            <button
-              type="button"
-              className="mobile-icon-btn"
-              onClick={() => setMobileMenuOpen((v) => !v)}
-              title="展開對戰選單與設定"
-              aria-label="設定選單"
-            >
-              ⚙
-            </button>
-          </div>
-
-          {mobileMenuOpen && (
-            <div className="hud-card mobile-menu-drawer">
-              <div className="panel-heading">
-                <span>
-                  房號 {hud.roomCode || '---'} · {hud.matchMode === 'doubles' ? '2v2' : '1v1'}
-                </span>
-                <span>
-                  {fps} FPS · {hud.networkStats.pingMs}ms
-                </span>
-              </div>
-              <div className="cam-row">
-                <button
-                  type="button"
-                  className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
-                  onClick={() => handleCameraChange('chase')}
-                >
-                  追尾
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
-                  onClick={() => handleCameraChange('first_person')}
-                >
-                  第一人稱
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
-                  onClick={() => handleCameraChange('broadcast')}
-                >
-                  轉播
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-compact ${!hud.assistLocked && hud.assistMode !== 'off' ? 'btn-active' : ''}`}
-                  disabled={hud.assistLocked}
-                  onClick={() => netClientRef.current?.cycleAssistMode()}
-                >
-                  {hud.assistLocked
-                    ? '🔒 手動房'
-                    : `輔助：${formatAssistModeLabel(hud.assistMode as FootworkAssistMode)}`}
-                </button>
-              </div>
-              <div className="cam-row">
-                <button
-                  type="button"
-                  className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
-                  onClick={() => handleLandingStyleChange('soft_realistic')}
-                >
-                  柔和光暈
-                </button>
-                <button
-                  type="button"
-                  className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
-                  onClick={() => handleLandingStyleChange('shadow_only')}
-                >
-                  僅真實陰影
-                </button>
-              </div>
-              <div className="cam-row">
-                {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
-                  <button
-                    key={tier}
-                    type="button"
-                    className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
-                    onClick={() => {
-                      setQualityTier(tier);
-                      saveGraphicsQuality(tier);
-                      viewportRef.current?.setGraphicsQuality(tier);
-                    }}
-                  >
-                    {QUALITY_TIER_LABELS[tier]}
-                  </button>
-                ))}
-              </div>
-              <div className="cam-row">
-                <button
-                  type="button"
-                  className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
-                  onClick={() => {
-                    const next = !muted;
-                    setMuted(next);
-                    viewportRef.current?.setAudioMuted(next);
-                  }}
-                >
-                  {muted ? '🔇 靜音' : '🔊 音效'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  onClick={() => {
-                    toggleTouchPreview();
-                    setMobileMenuOpen(false);
-                  }}
-                >
-                  {touchActive ? '切回鍵鼠' : '開啟觸控'}
-                </button>
-                <button
-                  type="button"
-                  className="btn btn-compact"
-                  onClick={onExitToLobby}
-                >
-                  回大廳
-                </button>
-              </div>
+      {/* M7.3 Unified Top Vertical Flex Stack */}
+      {hudVis.showTopScoreboard && hud && (
+        <div className="hud-top-stack">
+          {isCompactMobile && (
+            <div className="mobile-score-capsule">
+              <span className="mobile-capsule-side">
+                <span className={`serve-dot ${hud.server === 'playerA' ? 'serve-dot-on' : ''}`} />
+                <span>{hud.mySlot === 'playerA' ? '我方' : 'A'}</span>
+                <span className="mobile-capsule-games">{hud.gamesWon.playerA}</span>
+                <span className="mobile-capsule-score">{hud.scores.playerA}</span>
+              </span>
+              <span className="score-vs">:</span>
+              <span className="mobile-capsule-side">
+                <span className="mobile-capsule-score">{hud.scores.playerB}</span>
+                <span className="mobile-capsule-games">{hud.gamesWon.playerB}</span>
+                <span>{hud.mySlot === 'playerB' ? '我方' : 'B'}</span>
+                <span className={`serve-dot ${hud.server === 'playerB' ? 'serve-dot-on' : ''}`} />
+              </span>
+              <span className="mobile-capsule-meta">
+                {hud.roomCode || 'LIVE'} · {hud.networkStats.pingMs}ms
+                {hud.matchMode === 'doubles' ? ` · ${onlineAiLabel}` : ''}
+              </span>
             </div>
           )}
-        </>
+
+          {hudVis.showStageBanner && onlineStageStatus && (
+            <div className="stage-status-pill">{onlineStageStatus}</div>
+          )}
+
+          {toastMsg && (
+            <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
+              {toastMsg.text}
+            </div>
+          )}
+        </div>
       )}
 
-      {/* Top-Left: Online Broadcast Scoreboard, Doubles Role & Spatial Audio */}
+      {/* M7.3 First-Person Overhead High-Shuttle Indicator */}
+      {hudVis.showTopScoreboard &&
+        cameraMode === 'first_person' &&
+        camTelemetry.overheadIndicator?.visible && (
+          <div
+            className="fpv-overhead-arrow"
+            style={{
+              left: `${50 + camTelemetry.overheadIndicator.ndcX * 42}%`,
+            }}
+          >
+            <span>▲ 來球 {camTelemetry.overheadIndicator.heightM.toFixed(1)}m</span>
+            {camTelemetry.overheadIndicator.timeToLandSec !== null && (
+              <span>{camTelemetry.overheadIndicator.timeToLandSec.toFixed(1)}s</span>
+            )}
+          </div>
+        )}
+
+      {isCompactMobile && hud && hudVis.showTopScoreboard && (
+        <div className="mobile-top-actions">
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+            aria-label="全螢幕切換"
+          >
+            {isFullscreen ? '⤫' : '⛶'}
+          </button>
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            onClick={() => setMobileMenuOpen(true)}
+            title="展開對戰選單與設定"
+            aria-label="設定選單"
+          >
+            ⚙
+          </button>
+        </div>
+      )}
+
+      {/* Top-Left: Online Broadcast Scoreboard */}
+      {hudVis.showTopScoreboard && (
       <div className="hud-card hud-top-left">
         <div className="brand-row">
           <span className="brand-title">AEROSHUTTLE // 線上對戰</span>
@@ -578,6 +563,9 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         <div className="cam-row">
           <button type="button" className="btn" onClick={onExitToLobby}>
             返回大廳
+          </button>
+          <button type="button" className="btn" onClick={() => setShowSettings(true)}>
+            設定
           </button>
           {hud?.roomCode && (
             <button type="button" className="btn btn-active" onClick={copyRoomCode}>
@@ -739,8 +727,10 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           ))}
         </div>
       </div>
+      )}
 
-      {/* Top-Right: Hit Quality + Collapsible Network Debug Panel */}
+      {/* Top-Right: Hit Quality + Collapsible Network Debug Panel (hidden during rally & modals) */}
+      {hudVis.showTopScoreboard && hud?.phase !== 'IN_RALLY' && (
       <div className="hud-top-right-stack">
         <div className="hud-card hud-top-right-inline">
           <div className="panel-heading">
@@ -829,57 +819,18 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           )}
         </div>
       </div>
-
-      {/* Center Overlays */}
-      {hud?.roomError && (
-        <div className="hud-card challenge-window-card">
-          <div className="line-judge-call">{hud.roomError}</div>
-          <button type="button" className="btn btn-primary" onClick={onExitToLobby}>
-            返回大廳重試
-          </button>
-        </div>
       )}
 
-      {!hud?.roomError && hud?.phase === 'WAITING_FOR_OPPONENT' && (
-        <div className="hud-card challenge-window-card">
-          <div className="line-judge-call">
-            {hud.roomCode
-              ? `房間 ${hud.roomCode}（${hud.players.length}/${requiredPlayers} 人）`
-              : '正在連線至權威伺服器…'}
+      {/* Center In-Court Overlays (only when no blocking system modal active) */}
+      {hudVis.showTopScoreboard &&
+        hud?.opponentDisconnectedSec !== null &&
+        hud?.opponentDisconnectedSec !== undefined && (
+          <div className="hud-card center-banner">
+            球員斷線，保留重連視窗中（剩餘 {Math.ceil(hud.opponentDisconnectedSec)} 秒）…
           </div>
-          <div className="roster-waiting-list">
-            {hud.players.map((p) => (
-              <span key={p.slotId ?? p.slot} className="rally-pill">
-                {(p.slotId ?? p.slot).replace('player', '')}: {p.playerName}
-              </span>
-            ))}
-          </div>
-          <div className="cam-row">
-            {hud.roomCode && (
-              <button type="button" className="btn btn-primary" onClick={copyRoomCode}>
-                {copiedCode ? '已複製房號 ✓' : `複製房號 ${hud.roomCode}`}
-              </button>
-            )}
-            {hud.mySlotId === 'playerA1' && hud.roomCode && (
-              <button
-                type="button"
-                className="btn btn-hawkeye"
-                onClick={() => netClientRef.current?.fillBotsAndStart()}
-              >
-                AI 補滿空位立即開賽
-              </button>
-            )}
-          </div>
-        </div>
-      )}
+        )}
 
-      {hud?.opponentDisconnectedSec !== null && hud?.opponentDisconnectedSec !== undefined && (
-        <div className="hud-card center-banner">
-          球員斷線，保留重連視窗中（剩餘 {Math.ceil(hud.opponentDisconnectedSec)} 秒）…
-        </div>
-      )}
-
-      {hud?.phase === 'CHALLENGE_WINDOW' && (
+      {hudVis.showTopScoreboard && hud?.phase === 'CHALLENGE_WINDOW' && (
         <div className="hud-card challenge-window-card">
           {hud.lineJudgeAnnouncement && (
             <div
@@ -933,7 +884,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
       )}
 
-      {hud?.phase === 'HAWKEYE_REPLAY' && replay && (
+      {hudVis.showTopScoreboard && hud?.phase === 'HAWKEYE_REPLAY' && replay && replay.stage < 3 && (
         <div className="hawkeye-overlay">
           <div className="hud-card hawkeye-top-pill">
             <span>HAWK-EYE IRS · 權威伺服器同步重播</span>
@@ -951,24 +902,10 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               </span>
             </div>
           )}
-          {replay.stage === 3 && (
-            <div
-              className={`hawkeye-verdict-banner ${
-                replay.outcome.trueInBounds ? 'verdict-in' : 'verdict-out'
-              }`}
-            >
-              <div className="verdict-main">{replay.outcome.trueInBounds ? 'IN' : 'OUT'}</div>
-              <div className="verdict-detail">
-                {replay.outcome.overturned
-                  ? '挑戰成功！改判得分（保留本次挑戰次數）'
-                  : `挑戰失敗！維持原判（剩餘 ${replay.outcome.challengesRemainingAfter} 次）`}
-              </div>
-            </div>
-          )}
         </div>
       )}
 
-      {hud?.phase === 'INTERVAL' && (
+      {hudVis.showTopScoreboard && hud?.phase === 'INTERVAL' && (
         <div className="hud-card challenge-window-card">
           <div className="line-judge-call">{hud.intervalBanner ?? '技術暫停'}</div>
           <button
@@ -981,44 +918,16 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
       )}
 
-      {hud?.phase === 'MATCH_OVER' && (
-        <div className="hud-card challenge-window-card">
-          <div className="line-judge-call">
-            {hud.matchWinner === hud.mySlot ? '恭喜我方獲勝！' : '對手獲勝'} ({hud.gamesWon.playerA} :{' '}
-            {hud.gamesWon.playerB})
-          </div>
-          <div className="cam-row">
-            <button
-              type="button"
-              className="btn btn-primary"
-              onClick={() => netClientRef.current?.requestRematch()}
-            >
-              再來一局
-            </button>
-            <button type="button" className="btn" onClick={onExitToLobby}>
-              返回大廳
-            </button>
-          </div>
-        </div>
-      )}
-
-      {onlineStageStatus && <div className="stage-status-pill">{onlineStageStatus}</div>}
-
-      {toastMsg && (
-        <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
-          {toastMsg.text}
-        </div>
-      )}
-
       <ChargeArcHUD
-        visible={Boolean(hud?.isHoldingSwing)}
+        visible={canShowChargeBar}
         chargeRatio={hud?.holdChargeRatio ?? 0}
         shotLabel={hud?.holdPreviewLabel ?? null}
         goldenRange={hud?.holdGoldenRange ?? [0.85, 0.94]}
         chargeZone={hud?.holdChargeZone ?? 'controllable'}
       />
 
-      {/* Bottom-Left: Biomechanics Stamina & Split-Step */}
+      {/* Bottom-Left: Biomechanics Stamina & Split-Step (hidden during rally & modals) */}
+      {hudVis.showTopScoreboard && hud?.phase !== 'IN_RALLY' && (
       <div className="hud-card hud-bottom-left">
         <div className="panel-heading">
           <span>生物力學體能與啟動步</span>
@@ -1048,9 +957,10 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
         <div className={`split-pill ${splitBadge.cls}`}>{splitBadge.text}</div>
       </div>
+      )}
 
-      {/* Bottom-Right: Collapsible Keybind Guide (hidden in touch mode) */}
-      {!touchActive && (
+      {/* Bottom-Right: Collapsible Keybind Guide (hidden in touch mode & during rally/modals) */}
+      {hudVis.showTopScoreboard && !touchActive && hud?.phase !== 'IN_RALLY' && (
         <div className="hud-card hud-bottom-right">
           <div className="panel-heading">
             <span>操作按鍵說明（鍵鼠／手把）</span>
@@ -1078,7 +988,8 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
       )}
 
-      {touchActive &&
+      {hudVis.showTouchOverlay &&
+        touchActive &&
         hud &&
         (hud.phase === 'SERVE_READY' ||
           hud.phase === 'IN_RALLY' ||
@@ -1104,6 +1015,230 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             onSkipWait={() => netClientRef.current?.skipWait()}
           />
         )}
+
+      {/* M7.3 Centered Exclusive System Modal Overlay (z-index: 50, zero HUD overlap) */}
+      {hudVis.showModalBackdrop && activeModal !== null && (
+        <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
+          <div className="hud-card system-modal-card">
+            {activeModal === 'ROOM_PANEL' && (
+              <>
+                {hud?.roomError ? (
+                  <>
+                    <div className="line-judge-call">{hud.roomError}</div>
+                    <button type="button" className="btn btn-primary" onClick={onExitToLobby}>
+                      返回大廳重試
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <div className="line-judge-call">
+                      {hud?.roomCode
+                        ? `房間 ${hud.roomCode}（${hud.players.length}/${requiredPlayers} 人）`
+                        : '正在連線至權威伺服器…'}
+                    </div>
+                    {hud && (
+                      <div className="roster-waiting-list">
+                        {hud.players.map((p) => (
+                          <span key={p.slotId ?? p.slot} className="rally-pill">
+                            {(p.slotId ?? p.slot).replace('player', '')}: {p.playerName}
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                    <div className="cam-row">
+                      {hud?.roomCode && (
+                        <button type="button" className="btn btn-primary" onClick={copyRoomCode}>
+                          {copiedCode ? '已複製房號 ✓' : `複製房號 ${hud.roomCode}`}
+                        </button>
+                      )}
+                      {hud?.mySlotId === 'playerA1' && hud.roomCode && (
+                        <button
+                          type="button"
+                          className="btn btn-hawkeye"
+                          onClick={() => netClientRef.current?.fillBotsAndStart()}
+                        >
+                          AI 補滿空位立即開賽
+                        </button>
+                      )}
+                      <button type="button" className="btn" onClick={onExitToLobby}>
+                        返回大廳
+                      </button>
+                    </div>
+                  </>
+                )}
+              </>
+            )}
+
+            {activeModal === 'SETTINGS' && (
+              <>
+                <div className="panel-heading">
+                  <span>
+                    房號 {hud?.roomCode || '---'} · {hud?.matchMode === 'doubles' ? '2v2' : '1v1'} · 設定
+                  </span>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    onClick={() => {
+                      setShowSettings(false);
+                      setMobileMenuOpen(false);
+                    }}
+                  >
+                    關閉
+                  </button>
+                </div>
+                <div className="cam-row">
+                  <span className="bar-label">視角：</span>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
+                    onClick={() => handleCameraChange('chase')}
+                  >
+                    追尾
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
+                    onClick={() => handleCameraChange('first_person')}
+                  >
+                    第一人稱
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
+                    onClick={() => handleCameraChange('broadcast')}
+                  >
+                    轉播
+                  </button>
+                </div>
+                <div className="cam-row">
+                  <span className="bar-label">第一人稱持拍：</span>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${fpvRacketMode === 'racket' ? 'btn-active' : ''}`}
+                    onClick={() => handleFpvRacketModeChange('racket')}
+                  >
+                    俐落球拍
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${fpvRacketMode === 'clean' ? 'btn-active' : ''}`}
+                    onClick={() => handleFpvRacketModeChange('clean')}
+                  >
+                    純淨無拍視角
+                  </button>
+                </div>
+                <div className="cam-row">
+                  <span className="bar-label">落點標記：</span>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
+                    onClick={() => handleLandingStyleChange('soft_realistic')}
+                  >
+                    柔和光暈
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
+                    onClick={() => handleLandingStyleChange('shadow_only')}
+                  >
+                    僅真實陰影
+                  </button>
+                </div>
+                <div className="cam-row">
+                  <span className="bar-label">畫質：</span>
+                  {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
+                    <button
+                      key={tier}
+                      type="button"
+                      className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
+                      onClick={() => {
+                        setQualityTier(tier);
+                        saveGraphicsQuality(tier);
+                        viewportRef.current?.setGraphicsQuality(tier);
+                      }}
+                    >
+                      {QUALITY_TIER_LABELS[tier]}
+                    </button>
+                  ))}
+                </div>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      viewportRef.current?.setAudioMuted(next);
+                    }}
+                  >
+                    {muted ? '🔇 靜音' : '🔊 3D 音效'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-compact"
+                    onClick={() => {
+                      toggleTouchPreview();
+                      setMobileMenuOpen(false);
+                      setShowSettings(false);
+                    }}
+                  >
+                    {touchActive ? '切回鍵鼠' : '開啟觸控'}
+                  </button>
+                  <button type="button" className="btn btn-compact" onClick={onExitToLobby}>
+                    回大廳
+                  </button>
+                </div>
+              </>
+            )}
+
+            {activeModal === 'HAWKEYE_RESULT' && replay && (
+              <>
+                <div className="panel-heading">
+                  <span>HAWK-EYE IRS · 權威同步判決</span>
+                  <span>
+                    挑戰方：{replay.outcome.challenger === hud?.mySlot ? '我方' : '對手'}
+                  </span>
+                </div>
+                <div
+                  className={`hawkeye-verdict-banner ${
+                    replay.outcome.trueInBounds ? 'verdict-in' : 'verdict-out'
+                  }`}
+                >
+                  <div className="verdict-main">{replay.outcome.trueInBounds ? 'IN' : 'OUT'}</div>
+                  <div className="verdict-detail">
+                    {replay.outcome.trueInBounds ? '壓線界內' : '界外'}{' '}
+                    {replay.outcome.absDistanceToLineMm.toFixed(1)} mm ·{' '}
+                    {replay.outcome.overturned
+                      ? '挑戰成功！改判得分（保留次數）'
+                      : `挑戰失敗！維持原判（剩餘 ${replay.outcome.challengesRemainingAfter} 次）`}
+                  </div>
+                </div>
+              </>
+            )}
+
+            {activeModal === 'MATCH_END' && hud && (
+              <>
+                <div className="line-judge-call">
+                  {hud.matchWinner === hud.mySlot ? '恭喜我方獲勝！' : '對手獲勝'} ({hud.gamesWon.playerA} :{' '}
+                  {hud.gamesWon.playerB})
+                </div>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className="btn btn-primary"
+                    onClick={() => netClientRef.current?.requestRematch()}
+                  >
+                    再來一局
+                  </button>
+                  <button type="button" className="btn" onClick={onExitToLobby}>
+                    返回大廳
+                  </button>
+                </div>
+              </>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 }

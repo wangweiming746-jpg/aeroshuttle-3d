@@ -22,6 +22,10 @@ import {
 } from './GraphicsQualityManager.js';
 import { HawkEyeReplayVisuals } from './hawkEyeReplay.js';
 import { ImpactVfxPool, disposeObject3D } from './objectPool.js';
+import {
+  FirstPersonRacketViewmodel,
+  type FirstPersonRacketMode,
+} from './FirstPersonRacketViewmodel.js';
 import { createPlayerAvatar, type PlayerAvatar } from './playerAvatar.js';
 import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
 import { TrailRenderer, type TrailShotTint } from './trailRenderer.js';
@@ -58,6 +62,9 @@ export class OnlineMatchViewport {
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
   private hitstopRemainingSec = 0;
+  private needsDeltaReset = false;
+  private isTouchMode = detectTouchDevice();
+  private readonly fpvRacketViewmodel: FirstPersonRacketViewmodel;
 
   private readonly inputManager: InputManager;
   private readonly spatialAudio = new SpatialAudioEngine();
@@ -107,12 +114,12 @@ export class OnlineMatchViewport {
     window.addEventListener('keydown', this.unlockAudio);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1119);
-    this.scene.fog = new THREE.Fog(0x0b1119, 22, 48);
 
     this.cameraRig = new CameraRig(this.renderer.domElement, width / height);
     this.cameraRig.setMobileMode(detectTouchDevice() || width <= 960);
-    this.arena = buildBwfArena(this.scene);
+    this.scene.add(this.cameraRig.camera);
+    this.fpvRacketViewmodel = new FirstPersonRacketViewmodel(this.cameraRig.camera);
+    this.arena = buildBwfArena(this.scene, this.renderer);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
     this.arena.updateLauncherRig({
       speed: 65,
@@ -162,16 +169,18 @@ export class OnlineMatchViewport {
         roleTag: 'A2',
       }),
       playerB1: createPlayerAvatar({
-        jerseyColor: 0xdc2626,
+        jerseyColor: 0xe11d48,
         shortsColor: 0x1e293b,
-        accentColor: 0xf87171,
+        accentColor: 0xfb7185,
         roleTag: 'B1',
+        jerseyNumber: '07',
       }),
       playerB2: createPlayerAvatar({
-        jerseyColor: 0xea580c,
+        jerseyColor: 0xf43f5e,
         shortsColor: 0x1e293b,
-        accentColor: 0xfb923c,
+        accentColor: 0xfda4af,
         roleTag: 'B2',
+        jerseyNumber: '09',
       }),
     };
     for (const av of Object.values(this.avatars)) {
@@ -280,6 +289,36 @@ export class OnlineMatchViewport {
     return this.assistVisuals.getLandingIndicatorStyle();
   }
 
+  public resetNextFrameDelta(): void {
+    this.needsDeltaReset = true;
+    this.lastFrameMs = performance.now();
+  }
+
+  public cancelActiveCharge(): void {
+    this.inputManager.cancelActiveCharge();
+  }
+
+  public suspendAudio(): void {
+    this.spatialAudio.suspend();
+  }
+
+  public resumeAudio(): void {
+    this.spatialAudio.resume();
+  }
+
+  public setTouchMode(enabled: boolean): void {
+    this.isTouchMode = enabled;
+    this.cameraRig.setMobileMode(enabled || this.container.clientWidth <= 960);
+  }
+
+  public setFirstPersonRacketMode(mode: FirstPersonRacketMode): void {
+    this.fpvRacketViewmodel.setMode(mode);
+  }
+
+  public getFirstPersonRacketMode(): FirstPersonRacketMode {
+    return this.fpvRacketViewmodel.getMode();
+  }
+
   public setCameraMode(mode: CameraMode): void {
     this.cameraRig.setMode(mode);
     this.trailRenderer.clearImmediate();
@@ -336,7 +375,8 @@ export class OnlineMatchViewport {
     this.rafId = requestAnimationFrame(this.loop);
 
     const rawFrameMs = nowMs - this.lastFrameMs;
-    const deltaSec = Math.min(rawFrameMs / 1000, 0.08);
+    const deltaSec = this.needsDeltaReset ? 0 : Math.min(rawFrameMs / 1000, 0.08);
+    this.needsDeltaReset = false;
     this.lastFrameMs = nowMs;
 
     this.fpsFrames += 1;
@@ -377,10 +417,14 @@ export class OnlineMatchViewport {
       { x: _camUp.x, y: _camUp.y, z: _camUp.z },
     );
     const preset = GRAPHICS_QUALITY_PRESETS[this.qualityTier];
+    let sweetFlashThisFrame = false;
     for (const evt of this.netClient.consumeAudioEvents()) {
       this.spatialAudio.dispatchEvent(evt);
       if (evt.type === 'hit') {
         this.trailRenderer.notifyStrike();
+        if (evt.quality === 'sweet_spot') {
+          sweetFlashThisFrame = true;
+        }
         const hitterSlot: PlayerSlotId =
           hudBefore.lastHitFeedback?.hitterSlotId ?? (evt.pos.z < 0 ? 'playerA1' : 'playerB1');
         this.avatars[hitterSlot]?.triggerStringFlash?.(evt.quality === 'sweet_spot');
@@ -464,11 +508,11 @@ export class OnlineMatchViewport {
       }
       const inHitstop = this.hitstopRemainingSec > 0;
 
+      const isFpv = this.cameraRig.getMode() === 'first_person';
       for (const s of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
-        this.avatars[s].root.visible = activeSet.has(s);
-        this.avatars[s].setFirstPersonVisibility?.(
-          this.cameraRig.getMode() === 'first_person' && s === hud.mySlotId,
-        );
+        const hideForFpv = isFpv && s === hud.mySlotId;
+        this.avatars[s].setFirstPersonVisibility?.(hideForFpv);
+        this.avatars[s].root.visible = activeSet.has(s) && !hideForFpv;
       }
       if (!inHitstop) {
         for (const entry of roster) {
@@ -520,13 +564,23 @@ export class OnlineMatchViewport {
       const updatedLocal = this.netClient.getLocalPlayer();
       const myTeam = slotToTeam(hud.mySlotId);
       const lastHitterTeam = hud.lastHitFeedback?.hitter ?? hud.server;
+      const assistOut = this.netClient.getLastAssistOutput();
       this.assistVisuals.update({
         shuttlePos: shuttle.position,
         playerPos: updatedLocal.position,
-        assist: this.netClient.getLastAssistOutput(),
+        assist: assistOut,
         myTeamHitLast: lastHitterTeam === myTeam,
         isRallyActive: hud.phase === 'IN_RALLY',
         deltaSec,
+      });
+
+      this.fpvRacketViewmodel.update(deltaSec, {
+        visible: isFpv,
+        isTouchMode: this.isTouchMode,
+        isCharging: hud.isHoldingSwing,
+        chargeLevel: hud.holdChargeRatio,
+        swingTimer: updatedLocal.swingTimer,
+        isSweetFlash: sweetFlashThisFrame,
       });
 
       this.cameraRig.updateSmart(deltaSec, {
@@ -535,6 +589,7 @@ export class OnlineMatchViewport {
         playerPos: updatedLocal.position,
         aimTarget: frameInput.aimTarget,
         isDeadBall: hud.phase !== 'IN_RALLY',
+        timeToLandSec: assistOut?.prediction?.flightTimeToLandSec ?? null,
       });
       this.renderer.render(this.scene, this.cameraRig.camera);
     }
@@ -567,6 +622,7 @@ export class OnlineMatchViewport {
     this.hawkEyeVisuals.dispose();
     this.assistVisuals.dispose();
     this.trailRenderer.dispose();
+    this.fpvRacketViewmodel.dispose();
     this.arena.dispose();
     this.cameraRig.dispose();
     this.renderer.dispose();

@@ -5,6 +5,7 @@ import {
   getCourtLines,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import { computeLaunchDirection, type LauncherParams } from '../sandbox/launcherConfig.js';
 import { computeParabolicNetMeshData, type NetSurfaceGeometryData } from './netGeometry.js';
 
@@ -26,35 +27,39 @@ function buildBufferGeometry(data: NetSurfaceGeometryData): THREE.BufferGeometry
   return geo;
 }
 
-function createNetGridTexture(): THREE.CanvasTexture {
+function createNetGridTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
   const canvas = document.createElement('canvas');
   canvas.width = 256;
   canvas.height = 64;
   const ctx = canvas.getContext('2d');
-  if (ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.strokeStyle = 'rgba(20, 24, 28, 0.92)';
-    ctx.lineWidth = 2.5;
+  if (!ctx) {
+    return null;
+  }
+  ctx.clearRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = 'rgba(20, 24, 28, 0.92)';
+  ctx.lineWidth = 2.5;
 
-    const cols = 32;
-    const rows = 8;
-    const stepX = canvas.width / cols;
-    const stepY = canvas.height / rows;
+  const cols = 32;
+  const rows = 8;
+  const stepX = canvas.width / cols;
+  const stepY = canvas.height / rows;
 
-    for (let i = 0; i <= cols; i++) {
-      const x = i * stepX;
-      ctx.beginPath();
-      ctx.moveTo(x, 0);
-      ctx.lineTo(x, canvas.height);
-      ctx.stroke();
-    }
-    for (let j = 0; j <= rows; j++) {
-      const y = j * stepY;
-      ctx.beginPath();
-      ctx.moveTo(0, y);
-      ctx.lineTo(canvas.width, y);
-      ctx.stroke();
-    }
+  for (let i = 0; i <= cols; i++) {
+    const x = i * stepX;
+    ctx.beginPath();
+    ctx.moveTo(x, 0);
+    ctx.lineTo(x, canvas.height);
+    ctx.stroke();
+  }
+  for (let j = 0; j <= rows; j++) {
+    const y = j * stepY;
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(canvas.width, y);
+    ctx.stroke();
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -65,69 +70,159 @@ function createNetGridTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
+function createMapleWoodTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.fillStyle = '#b9834d';
+  ctx.fillRect(0, 0, 512, 512);
+
+  const plankRows = 16;
+  const plankH = 512 / plankRows;
+  const tones = ['#c58e57', '#b67d47', '#ce9862', '#ad743f', '#bf8750'];
+
+  for (let r = 0; r < plankRows; r++) {
+    const y = r * plankH;
+    const offset = (r % 3) * 84;
+    for (let c = -1; c < 4; c++) {
+      const x = c * 170 + offset;
+      ctx.fillStyle = tones[(r * 3 + Math.abs(c)) % tones.length];
+      ctx.fillRect(x, y, 168, plankH - 1.5);
+      // subtle wood grain streak
+      ctx.fillStyle = 'rgba(92, 56, 22, 0.14)';
+      ctx.fillRect(x + 8, y + plankH * 0.35, 148, 2);
+      ctx.fillRect(x + 22, y + plankH * 0.72, 120, 1.5);
+    }
+    ctx.fillStyle = 'rgba(65, 38, 14, 0.35)';
+    ctx.fillRect(0, y + plankH - 1.5, 512, 1.5);
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(10, 7);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+function createAcousticWallTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.fillStyle = '#1b2942';
+  ctx.fillRect(0, 0, 256, 256);
+  for (let x = 0; x < 256; x += 16) {
+    ctx.fillStyle = x % 32 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(6, 12, 24, 0.25)';
+    ctx.fillRect(x, 0, 6, 256);
+  }
+  // Upper tournament accent stripe
+  ctx.fillStyle = '#0ea5a4';
+  ctx.fillRect(0, 198, 256, 6);
+  ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
+  ctx.fillRect(0, 208, 256, 3);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.ClampToEdgeWrapping;
+  tex.repeat.set(12, 1);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
+export function buildBwfArena(
+  scene: THREE.Scene,
+  renderer?: THREE.WebGLRenderer,
+): ArenaObjects {
   const root = new THREE.Group();
+  root.name = 'bwf_indoor_arena_root';
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // 1. Stadium PBR Lighting
-  const hemi = new THREE.HemisphereLight(0xdce9ff, 0x16241d, 0.72);
+  // 0. Non-black tournament atmosphere background + exponential depth fog + RoomEnvironment IBL
+  const arenaBgColor = 0x162033;
+  scene.background = new THREE.Color(arenaBgColor);
+  scene.fog = new THREE.FogExp2(arenaBgColor, 0.011);
+
+  if (renderer) {
+    try {
+      const pmrem = new THREE.PMREMGenerator(renderer);
+      const envScene = new RoomEnvironment();
+      const envRt = pmrem.fromScene(envScene, 0.04);
+      scene.environment = envRt.texture;
+      envScene.dispose();
+      pmrem.dispose();
+      disposables.push(envRt);
+    } catch {
+      // Ignore in mocked/headless environments without full WebGL extensions
+    }
+  }
+
+  // 1. Indoor Stadium PBR Lighting
+  const hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.95);
   root.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xfffcf5, 1.85);
-  keyLight.position.set(5.5, 11.5, 4.0);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
+  keyLight.position.set(5.5, 11.2, 4.2);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
   keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 30;
-  keyLight.shadow.camera.left = -8;
-  keyLight.shadow.camera.right = 8;
-  keyLight.shadow.camera.top = 9;
-  keyLight.shadow.camera.bottom = -9;
+  keyLight.shadow.camera.far = 32;
+  keyLight.shadow.camera.left = -9;
+  keyLight.shadow.camera.right = 9;
+  keyLight.shadow.camera.top = 10;
+  keyLight.shadow.camera.bottom = -10;
   keyLight.shadow.bias = -0.0005;
   root.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0xc2dcff, 0.9);
-  rimLight.position.set(-6.0, 9.5, -5.0);
+  const rimLight = new THREE.DirectionalLight(0xc7dfff, 0.72);
+  rimLight.position.set(-6.5, 9.8, -5.5);
   root.add(rimLight);
 
-  // Subtle overhead arena fixtures
-  for (const zPos of [-4.0, 4.0]) {
-    const fixtureGeo = new THREE.BoxGeometry(2.6, 0.08, 0.45);
-    const fixtureMat = new THREE.MeshStandardMaterial({
-      color: 0xe2e8f0,
-      emissive: 0xf8fafc,
-      emissiveIntensity: 1.4,
-      roughness: 0.3,
-    });
-    const fixture = new THREE.Mesh(fixtureGeo, fixtureMat);
-    fixture.position.set(0, 8.6, zPos);
-    root.add(fixture);
-    disposables.push(fixtureGeo, fixtureMat);
-  }
+  // 2. Hardwood Maple Subfloor (36 m x 26 m) + BWF Pro Green Mat (15.4 m x 8.1 m)
+  const mapleTex = createMapleWoodTexture();
+  if (mapleTex) disposables.push(mapleTex);
 
-  // 2. Arena subfloor + outer apron + BWF matte green court mat
-  const hallFloorGeo = new THREE.PlaneGeometry(42, 42);
-  const hallFloorMat = new THREE.MeshStandardMaterial({
-    color: 0x121820,
-    roughness: 0.92,
-    metalness: 0.05,
+  const mapleFloorGeo = new THREE.PlaneGeometry(36, 26);
+  const mapleFloorMat = new THREE.MeshStandardMaterial({
+    color: mapleTex ? 0xffffff : 0xb8804a,
+    roughness: 0.42,
+    metalness: 0.04,
+    ...(mapleTex ? { map: mapleTex } : {}),
   });
-  const hallFloor = new THREE.Mesh(hallFloorGeo, hallFloorMat);
-  hallFloor.rotation.x = -Math.PI / 2;
-  hallFloor.position.y = -0.004;
-  hallFloor.receiveShadow = true;
-  root.add(hallFloor);
-  disposables.push(hallFloorGeo, hallFloorMat);
+  const mapleFloor = new THREE.Mesh(mapleFloorGeo, mapleFloorMat);
+  mapleFloor.name = 'arena_maple_floor';
+  mapleFloor.rotation.x = -Math.PI / 2;
+  mapleFloor.position.y = -0.004;
+  mapleFloor.receiveShadow = true;
+  root.add(mapleFloor);
+  disposables.push(mapleFloorGeo, mapleFloorMat);
 
-  const apronW = BWF_COURT.DOUBLES_WIDTH + 3.6;
-  const apronL = BWF_COURT.COURT_LENGTH + 4.4;
-  const apronGeo = new THREE.PlaneGeometry(apronW, apronL);
+  // Standard tournament mat surround (15.4 m x 8.1 m = 13.4+2.0 by 6.1+2.0)
+  const matW = BWF_COURT.DOUBLES_WIDTH + 2.0;
+  const matL = BWF_COURT.COURT_LENGTH + 2.0;
+  const apronGeo = new THREE.PlaneGeometry(matW, matL);
   const apronMat = new THREE.MeshStandardMaterial({
-    color: 0x144f38,
-    roughness: 0.9,
+    color: 0x165b41,
+    roughness: 0.74,
     metalness: 0.02,
   });
   const apron = new THREE.Mesh(apronGeo, apronMat);
+  apron.name = 'arena_court_mat_surround';
   apron.rotation.x = -Math.PI / 2;
   apron.position.y = -0.002;
   apron.receiveShadow = true;
@@ -136,11 +231,12 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
 
   const courtGeo = new THREE.PlaneGeometry(BWF_COURT.DOUBLES_WIDTH, BWF_COURT.COURT_LENGTH);
   const courtMat = new THREE.MeshStandardMaterial({
-    color: 0x1c724f,
-    roughness: 0.88,
+    color: 0x1d7553,
+    roughness: 0.72,
     metalness: 0.02,
   });
   const courtMesh = new THREE.Mesh(courtGeo, courtMat);
+  courtMesh.name = 'arena_bwf_playing_court';
   courtMesh.rotation.x = -Math.PI / 2;
   courtMesh.position.y = 0;
   courtMesh.receiveShadow = true;
@@ -150,7 +246,7 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
   // 3. Exact 40 mm BWF white lines generated directly from shared getCourtLines()
   const lineMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
-    roughness: 0.72,
+    roughness: 0.65,
     metalness: 0.02,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -173,20 +269,264 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
     disposables.push(lineGeo);
   }
 
-  // 4. Parabolic BWF Net + Folded White Top Tape
+  // 4. Courtside Perimeter A-Boards (0.85 m high) creating clear mid-ground horizon
+  const aBoardsGroup = new THREE.Group();
+  aBoardsGroup.name = 'arena_a_boards';
+  const boardH = 0.85;
+  const boardDepth = 0.16;
+  const boardXSpan = matW + 3.2; // 11.3 m
+  const boardZSpan = matL + 3.4; // 18.8 m
+  const boardBodyMat = new THREE.MeshStandardMaterial({
+    color: 0x13223b,
+    roughness: 0.52,
+    metalness: 0.15,
+  });
+  const boardTrimMat = new THREE.MeshStandardMaterial({
+    color: 0x0ea5a4,
+    roughness: 0.42,
+    metalness: 0.25,
+  });
+  const endBoardGeo = new THREE.BoxGeometry(boardXSpan, boardH, boardDepth);
+  const sideBoardGeo = new THREE.BoxGeometry(boardDepth, boardH, boardZSpan);
+  const endTrimGeo = new THREE.BoxGeometry(boardXSpan, 0.11, boardDepth + 0.02);
+  const sideTrimGeo = new THREE.BoxGeometry(boardDepth + 0.02, 0.11, boardZSpan);
+  disposables.push(
+    boardBodyMat,
+    boardTrimMat,
+    endBoardGeo,
+    sideBoardGeo,
+    endTrimGeo,
+    sideTrimGeo,
+  );
+
+  for (const sign of [-1, 1] as const) {
+    const zPos = sign * (boardZSpan * 0.5);
+    const b = new THREE.Mesh(endBoardGeo, boardBodyMat);
+    b.position.set(0, boardH * 0.5, zPos);
+    b.receiveShadow = true;
+    aBoardsGroup.add(b);
+
+    const trim = new THREE.Mesh(endTrimGeo, boardTrimMat);
+    trim.position.set(0, boardH - 0.08, zPos);
+    aBoardsGroup.add(trim);
+  }
+  for (const sign of [-1, 1] as const) {
+    const xPos = sign * (boardXSpan * 0.5);
+    const b = new THREE.Mesh(sideBoardGeo, boardBodyMat);
+    b.position.set(xPos, boardH * 0.5, 0);
+    b.receiveShadow = true;
+    aBoardsGroup.add(b);
+
+    const trim = new THREE.Mesh(sideTrimGeo, boardTrimMat);
+    trim.position.set(xPos, boardH - 0.08, 0);
+    aBoardsGroup.add(trim);
+  }
+  root.add(aBoardsGroup);
+
+  // 5. Four-Sided Acoustic Stadium Walls (height 11.5 m)
+  const wallsGroup = new THREE.Group();
+  wallsGroup.name = 'arena_walls';
+  const hallW = 26;
+  const hallL = 36;
+  const hallH = 11.5;
+  const wallTex = createAcousticWallTexture();
+  if (wallTex) disposables.push(wallTex);
+  const wallMat = new THREE.MeshStandardMaterial({
+    color: wallTex ? 0xffffff : 0x1b2942,
+    roughness: 0.78,
+    metalness: 0.08,
+    ...(wallTex ? { map: wallTex } : {}),
+  });
+  const northSouthWallGeo = new THREE.PlaneGeometry(hallW, hallH);
+  const eastWestWallGeo = new THREE.PlaneGeometry(hallL, hallH);
+  disposables.push(wallMat, northSouthWallGeo, eastWestWallGeo);
+
+  const wallNorth = new THREE.Mesh(northSouthWallGeo, wallMat);
+  wallNorth.position.set(0, hallH * 0.5, hallL * 0.5);
+  wallNorth.rotation.y = Math.PI;
+  wallsGroup.add(wallNorth);
+
+  const wallSouth = new THREE.Mesh(northSouthWallGeo, wallMat);
+  wallSouth.position.set(0, hallH * 0.5, -hallL * 0.5);
+  wallsGroup.add(wallSouth);
+
+  const wallEast = new THREE.Mesh(eastWestWallGeo, wallMat);
+  wallEast.position.set(hallW * 0.5, hallH * 0.5, 0);
+  wallEast.rotation.y = -Math.PI / 2;
+  wallsGroup.add(wallEast);
+
+  const wallWest = new THREE.Mesh(eastWestWallGeo, wallMat);
+  wallWest.position.set(-hallW * 0.5, hallH * 0.5, 0);
+  wallWest.rotation.y = Math.PI / 2;
+  wallsGroup.add(wallWest);
+  root.add(wallsGroup);
+
+  // 6. Stepped Bleachers + Instanced Spectator Seats (Single InstancedMesh Draw Call)
+  const bleachersGroup = new THREE.Group();
+  bleachersGroup.name = 'arena_bleachers';
+  const riserMat = new THREE.MeshStandardMaterial({
+    color: 0x22304a,
+    roughness: 0.72,
+    metalness: 0.1,
+  });
+  const tierCount = 4;
+  const seatPositions: Array<{ x: number; y: number; z: number; rotY: number; color: number }> = [];
+
+  // Side bleachers (left & right)
+  const sideStepGeo = new THREE.BoxGeometry(1.1, 0.55, 22);
+  disposables.push(riserMat, sideStepGeo);
+  for (const side of [-1, 1] as const) {
+    for (let t = 0; t < tierCount; t++) {
+      const step = new THREE.Mesh(sideStepGeo, riserMat);
+      const sx = side * (7.3 + t * 1.1);
+      const sy = 0.275 + t * 0.55;
+      step.position.set(sx, sy, 0);
+      bleachersGroup.add(step);
+
+      for (let z = -9.5; z <= 9.5; z += 1.0) {
+        seatPositions.push({
+          x: sx - side * 0.1,
+          y: sy + 0.34,
+          z,
+          rotY: side > 0 ? -Math.PI / 2 : Math.PI / 2,
+          color: (Math.round(z) + t) % 3 === 0 ? 0x3b82f6 : 0x475569,
+        });
+      }
+    }
+  }
+
+  // Far end bleachers (+Z and -Z behind baseline)
+  const endStepGeo = new THREE.BoxGeometry(13.6, 0.55, 1.1);
+  disposables.push(endStepGeo);
+  for (const endSign of [-1, 1] as const) {
+    for (let t = 0; t < tierCount; t++) {
+      const step = new THREE.Mesh(endStepGeo, riserMat);
+      const sz = endSign * (11.6 + t * 1.1);
+      const sy = 0.275 + t * 0.55;
+      step.position.set(0, sy, sz);
+      bleachersGroup.add(step);
+
+      for (let x = -6.0; x <= 6.0; x += 1.0) {
+        seatPositions.push({
+          x,
+          y: sy + 0.34,
+          z: sz - endSign * 0.1,
+          rotY: endSign > 0 ? Math.PI : 0,
+          color: (Math.round(x) + t) % 3 === 0 ? 0x2563eb : 0x64748b,
+        });
+      }
+    }
+  }
+
+  const seatGeo = new THREE.BoxGeometry(0.46, 0.36, 0.42);
+  const seatMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.6,
+    metalness: 0.1,
+  });
+  const seatsInstanced = new THREE.InstancedMesh(seatGeo, seatMat, seatPositions.length);
+  seatsInstanced.name = 'arena_seats_instanced';
+  const dummy = new THREE.Object3D();
+  const tmpColor = new THREE.Color();
+  for (let i = 0; i < seatPositions.length; i++) {
+    const sp = seatPositions[i];
+    dummy.position.set(sp.x, sp.y, sp.z);
+    dummy.rotation.set(0, sp.rotY, 0);
+    dummy.updateMatrix();
+    seatsInstanced.setMatrixAt(i, dummy.matrix);
+    seatsInstanced.setColorAt(i, tmpColor.setHex(sp.color));
+  }
+  seatsInstanced.instanceMatrix.needsUpdate = true;
+  if (seatsInstanced.instanceColor) {
+    seatsInstanced.instanceColor.needsUpdate = true;
+  }
+  bleachersGroup.add(seatsInstanced);
+  disposables.push(seatGeo, seatMat);
+  root.add(bleachersGroup);
+
+  // 7. Ceiling Steel Roof Trusses & 8 Stadium LED Light Banks (y = 11.15 - 11.5 m)
+  const ceilingGroup = new THREE.Group();
+  ceilingGroup.name = 'arena_ceiling_trusses';
+  const roofDeckGeo = new THREE.PlaneGeometry(hallW, hallL);
+  const roofDeckMat = new THREE.MeshStandardMaterial({
+    color: 0x101828,
+    roughness: 0.9,
+    metalness: 0.15,
+    side: THREE.DoubleSide,
+  });
+  const roofDeck = new THREE.Mesh(roofDeckGeo, roofDeckMat);
+  roofDeck.rotation.x = Math.PI / 2;
+  roofDeck.position.y = hallH;
+  ceilingGroup.add(roofDeck);
+
+  const trussMat = new THREE.MeshStandardMaterial({
+    color: 0x2b3b54,
+    roughness: 0.48,
+    metalness: 0.55,
+  });
+  const xTrussGeo = new THREE.BoxGeometry(hallW, 0.24, 0.24);
+  const zTrussGeo = new THREE.BoxGeometry(0.24, 0.22, hallL);
+  disposables.push(roofDeckGeo, roofDeckMat, trussMat, xTrussGeo, zTrussGeo);
+
+  for (const zPos of [-12, -6, 0, 6, 12]) {
+    const truss = new THREE.Mesh(xTrussGeo, trussMat);
+    truss.position.set(0, hallH - 0.18, zPos);
+    ceilingGroup.add(truss);
+  }
+  for (const xPos of [-7.5, 0, 7.5]) {
+    const purlin = new THREE.Mesh(zTrussGeo, trussMat);
+    purlin.position.set(xPos, hallH - 0.34, 0);
+    ceilingGroup.add(purlin);
+  }
+  root.add(ceilingGroup);
+
+  const ledGroup = new THREE.Group();
+  ledGroup.name = 'arena_led_lights';
+  const ledHousingGeo = new THREE.BoxGeometry(2.8, 0.1, 0.56);
+  const ledHousingMat = new THREE.MeshStandardMaterial({
+    color: 0x1e293b,
+    roughness: 0.4,
+    metalness: 0.6,
+  });
+  const ledPanelGeo = new THREE.PlaneGeometry(2.6, 0.44);
+  const ledPanelMat = new THREE.MeshBasicMaterial({
+    color: 0xfefce8,
+    side: THREE.DoubleSide,
+  });
+  disposables.push(ledHousingGeo, ledHousingMat, ledPanelGeo, ledPanelMat);
+
+  for (const xPos of [-3.6, 3.6]) {
+    for (const zPos of [-8.0, -2.7, 2.7, 8.0]) {
+      const bank = new THREE.Group();
+      const housing = new THREE.Mesh(ledHousingGeo, ledHousingMat);
+      bank.add(housing);
+      const panel = new THREE.Mesh(ledPanelGeo, ledPanelMat);
+      panel.rotation.x = Math.PI / 2;
+      panel.position.y = -0.055;
+      bank.add(panel);
+      bank.position.set(xPos, 11.05, zPos);
+      ledGroup.add(bank);
+    }
+  }
+  root.add(ledGroup);
+
+  // 8. Parabolic BWF Net + Folded White Top Tape
   const netData = computeParabolicNetMeshData(64);
   const netGridTex = createNetGridTexture();
-  disposables.push(netGridTex);
+  if (netGridTex) disposables.push(netGridTex);
 
   const netMeshGeo = buildBufferGeometry(netData.mesh);
   const netMeshMat = new THREE.MeshStandardMaterial({
-    map: netGridTex,
-    transparent: true,
-    alphaTest: 0.15,
+    color: netGridTex ? 0xffffff : 0x1e293b,
+    transparent: Boolean(netGridTex),
+    alphaTest: netGridTex ? 0.15 : 0,
+    opacity: netGridTex ? 1 : 0.72,
     side: THREE.DoubleSide,
     roughness: 0.85,
+    ...(netGridTex ? { map: netGridTex } : {}),
   });
   const netMesh = new THREE.Mesh(netMeshGeo, netMeshMat);
+  netMesh.name = 'bwf_net_mesh';
   netMesh.castShadow = true;
   root.add(netMesh);
   disposables.push(netMeshGeo, netMeshMat);
@@ -198,11 +538,12 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
     side: THREE.DoubleSide,
   });
   const netTape = new THREE.Mesh(netTapeGeo, netTapeMat);
+  netTape.name = 'bwf_net_top_tape';
   netTape.castShadow = true;
   root.add(netTape);
   disposables.push(netTapeGeo, netTapeMat);
 
-  // 5. Net Posts at X = ±DOUBLES_HALF_WIDTH with 1.15 m BWF serve height marker band
+  // 9. Net Posts at X = ±DOUBLES_HALF_WIDTH with 1.15 m BWF serve height marker band
   const postGeo = new THREE.CylinderGeometry(
     BWF_COURT.NET_POST_RADIUS,
     BWF_COURT.NET_POST_RADIUS,
@@ -252,7 +593,7 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
     root.add(ring);
   }
 
-  // 6. Landing Impact Marker Ring (BWF IN = Emerald, OUT = Red)
+  // 10. Landing Impact Marker Ring (BWF IN = Emerald, OUT = Red)
   const ringRadius = Math.max(0.08, BWF_SHUTTLE.CORK_RADIUS * 6);
   const landingGeo = new THREE.RingGeometry(ringRadius * 0.65, ringRadius, 32);
   const landingMat = new THREE.MeshBasicMaterial({
@@ -268,7 +609,7 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
   root.add(landingMarker);
   disposables.push(landingGeo, landingMat);
 
-  // 7. Pneumatic Shuttle Launcher Stand Indicator
+  // 11. Pneumatic Shuttle Launcher Stand Indicator (Sandbox)
   const launcherGroup = new THREE.Group();
   const barrelGeo = new THREE.CylinderGeometry(0.04, 0.055, 0.36, 16);
   barrelGeo.rotateX(Math.PI / 2);
@@ -327,6 +668,9 @@ export function buildBwfArena(scene: THREE.Scene): ArenaObjects {
     },
     dispose() {
       scene.remove(root);
+      if (scene.environment) {
+        scene.environment = null;
+      }
       for (const item of disposables) {
         item.dispose();
       }

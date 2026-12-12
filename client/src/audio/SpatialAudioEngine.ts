@@ -16,14 +16,140 @@ const GENTLE_NET_CATEGORIES: ReadonlySet<ShotCategory> = new Set([
   'short_serve',
 ]);
 
+export interface HitAcousticProfile {
+  isFrameHit: boolean;
+  isGentleNet: boolean;
+  // Layer 1: High-tension string crack + downward string ping (0–20 ms)
+  crackGain: number;
+  crackFreqHz: number;
+  crackQ: number;
+  pingGain: number;
+  pingStartHz: number;
+  pingEndHz: number;
+  // Layer 2: Cork low-frequency punch (0–38 ms)
+  corkGain: number;
+  corkStartHz: number;
+  corkEndHz: number;
+  // Layer 3: Swing aerodynamic whoosh (350–1500 Hz sweep)
+  whooshGain: number;
+  whooshStartHz: number;
+  whooshEndHz: number;
+  // Layer 4: Indoor hall reverb wet send ratio
+  reverbSendGain: number;
+}
+
 /**
- * 100% Procedural Web Audio API 3D HRTF Spatial Audio Synthesizer.
- * Synthesizes all 5 acoustic categories dynamically with zero external audio assets
- * and safely no-ops in headless/Node environments.
+ * Computes deterministic 4-layer acoustic synthesis parameters so heavy smashes,
+ * clears, gentle net touches, off-center hits, and frame mishits differ unmistakably.
+ */
+export function computeHitAcousticProfile(
+  quality: HitQuality,
+  speedMs: number,
+  shotCategory?: ShotCategory,
+): HitAcousticProfile {
+  const energy = Math.max(0.28, Math.min(1.25, speedMs / 75));
+  const isGentle = Boolean(
+    shotCategory && GENTLE_NET_CATEGORIES.has(shotCategory) && speedMs < 24,
+  );
+
+  if (quality === 'frame_hit') {
+    return {
+      isFrameHit: true,
+      isGentleNet: false,
+      crackGain: 0.36,
+      crackFreqHz: 3900,
+      crackQ: 8.5,
+      pingGain: 0.42,
+      pingStartHz: 2650,
+      pingEndHz: 1850,
+      corkGain: 0.14,
+      corkStartHz: 150,
+      corkEndHz: 75,
+      whooshGain: 0.12 * energy,
+      whooshStartHz: 320,
+      whooshEndHz: 920,
+      reverbSendGain: 0.12,
+    };
+  }
+
+  if (isGentle) {
+    return {
+      isFrameHit: false,
+      isGentleNet: true,
+      crackGain: 0.24,
+      crackFreqHz: 2450,
+      crackQ: 2.8,
+      pingGain: 0.16,
+      pingStartHz: 780,
+      pingEndHz: 420,
+      corkGain: 0.18,
+      corkStartHz: 165,
+      corkEndHz: 85,
+      whooshGain: 0.05,
+      whooshStartHz: 320,
+      whooshEndHz: 680,
+      reverbSendGain: 0.08,
+    };
+  }
+
+  const isHeavyAttack =
+    shotCategory === 'smash' ||
+    shotCategory === 'jump_smash' ||
+    shotCategory === 'net_kill' ||
+    speedMs >= 78;
+
+  if (quality === 'sweet_spot') {
+    return {
+      isFrameHit: false,
+      isGentleNet: false,
+      crackGain: Math.min(1.15, (isHeavyAttack ? 0.98 : 0.78) * Math.max(0.75, energy)),
+      crackFreqHz: isHeavyAttack ? 4100 : 3400,
+      crackQ: isHeavyAttack ? 2.1 : 1.75,
+      pingGain: isHeavyAttack ? 0.56 : 0.34,
+      pingStartHz: isHeavyAttack ? 1180 : 1040,
+      pingEndHz: 440,
+      corkGain: Math.min(1.15, (isHeavyAttack ? 0.96 : 0.72) * Math.max(0.7, energy)),
+      corkStartHz: isHeavyAttack ? 200 : 185,
+      corkEndHz: 80,
+      whooshGain: Math.min(0.45, (isHeavyAttack ? 0.34 : 0.22) * energy),
+      whooshStartHz: 350,
+      whooshEndHz: isHeavyAttack ? 1500 : 1180,
+      reverbSendGain: isHeavyAttack ? 0.24 : 0.16,
+    };
+  }
+
+  // off_center
+  return {
+    isFrameHit: false,
+    isGentleNet: false,
+    crackGain: 0.38 * energy,
+    crackFreqHz: 1650,
+    crackQ: 1.4,
+    pingGain: 0.14,
+    pingStartHz: 640,
+    pingEndHz: 340,
+    corkGain: 0.48 * energy,
+    corkStartHz: 175,
+    corkEndHz: 82,
+    whooshGain: 0.18 * energy,
+    whooshStartHz: 340,
+    whooshEndHz: 980,
+    reverbSendGain: 0.12,
+  };
+}
+
+/**
+ * 4-Layer Procedural Web Audio API 3D HRTF Spatial Audio Synthesizer:
+ * 1) High-tension string crack + downward tension ping (2.6–5.4 kHz + 1180->440 Hz)
+ * 2) Cork low-frequency body impact (200->80 Hz)
+ * 3) Speed-linked swing whoosh (350->1500 Hz)
+ * 4) Indoor badminton hall Convolver reverb (0.38 s IR, 14% wet mix)
  */
 export class SpatialAudioEngine {
   private ctx: AudioContext | null = null;
   private masterGain: GainNode | null = null;
+  private reverbNode: ConvolverNode | null = null;
+  private reverbWetGain: GainNode | null = null;
   private noiseBuffer: AudioBuffer | null = null;
   private volume = 0.75;
   private muted = false;
@@ -45,8 +171,32 @@ export class SpatialAudioEngine {
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
       this.masterGain.connect(this.ctx.destination);
       this.noiseBuffer = this.buildNoiseBuffer(this.ctx);
+
+      try {
+        this.reverbNode = this.ctx.createConvolver();
+        this.reverbNode.buffer = this.buildHallImpulseBuffer(this.ctx, 0.38);
+        this.reverbWetGain = this.ctx.createGain();
+        this.reverbWetGain.gain.value = 0.14;
+        this.reverbNode.connect(this.reverbWetGain);
+        this.reverbWetGain.connect(this.masterGain);
+      } catch {
+        this.reverbNode = null;
+        this.reverbWetGain = null;
+      }
     }
     if (this.ctx.state === 'suspended') {
+      void this.ctx.resume().catch(() => {});
+    }
+  }
+
+  public suspend(): void {
+    if (this.ctx && this.ctx.state === 'running') {
+      void this.ctx.suspend().catch(() => {});
+    }
+  }
+
+  public resume(): void {
+    if (this.ctx && this.ctx.state === 'suspended') {
       void this.ctx.resume().catch(() => {});
     }
   }
@@ -57,6 +207,22 @@ export class SpatialAudioEngine {
     const data = buffer.getChannelData(0);
     for (let i = 0; i < length; i++) {
       data[i] = Math.random() * 2 - 1;
+    }
+    return buffer;
+  }
+
+  private buildHallImpulseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
+    const length = Math.max(256, Math.floor(ctx.sampleRate * durationSec));
+    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    for (let ch = 0; ch < 2; ch++) {
+      const data = buffer.getChannelData(ch);
+      for (let i = 0; i < length; i++) {
+        const tNorm = i / length;
+        const decay = Math.exp(-5.4 * tNorm);
+        // Subtle early reflection boost + diffuse hall tail
+        const early = i < ctx.sampleRate * 0.03 ? 1.15 : 0.72;
+        data[i] = (Math.random() * 2 - 1) * decay * early;
+      }
     }
     return buffer;
   }
@@ -109,7 +275,7 @@ export class SpatialAudioEngine {
     }
   }
 
-  private createHrtfPanner(pos: Vec3): PannerNode | null {
+  private createHrtfPanner(pos: Vec3, reverbSend = 0): PannerNode | null {
     if (!this.ctx || !this.masterGain) {
       return null;
     }
@@ -128,6 +294,12 @@ export class SpatialAudioEngine {
       panner.setPosition(pos.x, pos.y, pos.z);
     }
     panner.connect(this.masterGain);
+    if (reverbSend > 0 && this.reverbNode) {
+      const sendGain = this.ctx.createGain();
+      sendGain.gain.value = reverbSend;
+      panner.connect(sendGain);
+      sendGain.connect(this.reverbNode);
+    }
     return panner;
   }
 
@@ -155,11 +327,7 @@ export class SpatialAudioEngine {
   }
 
   /**
-   * Synthesize distinct racket impact sound:
-   *  - Net gentle pluck: ultra-short delicate stringbed touch for net drops/tumbles
-   *  - sweet_spot: crisp explosive stringbed crack (1.8-4.5 kHz) + punchy 180-350 Hz body
-   *  - off_center: dampened low-mid thud centered in 250-800 Hz
-   *  - frame_hit: high-Q carbon/graphite rim knock in 2.5-6.0 kHz
+   * 4-Layer Physical Acoustic Racket Hit Synthesis
    */
   public playRacketHit(
     pos: Vec3,
@@ -170,123 +338,66 @@ export class SpatialAudioEngine {
     if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
-    const panner = this.createHrtfPanner(pos);
+    const prof = computeHitAcousticProfile(quality, speedMs, shotCategory);
+    const panner = this.createHrtfPanner(pos, prof.reverbSendGain);
     if (!panner) return;
 
     const now = this.ctx.currentTime;
-    const energy = Math.max(0.32, Math.min(1.2, speedMs / 70));
 
-    if (quality === 'frame_hit') {
-      for (const freq of [2750, 4450]) {
-        const osc = this.ctx.createOscillator();
-        osc.type = 'triangle';
-        osc.frequency.setValueAtTime(freq, now);
-        osc.frequency.exponentialRampToValueAtTime(freq * 0.86, now + 0.028);
-        const bp = this.ctx.createBiquadFilter();
-        bp.type = 'bandpass';
-        bp.frequency.value = freq;
-        bp.Q.value = 9.0;
-        const og = this.ctx.createGain();
-        og.gain.setValueAtTime(0.42, now);
-        og.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-        osc.connect(bp).connect(og).connect(panner);
-        osc.start(now);
-        osc.stop(now + 0.036);
-      }
-      return;
-    }
+    // Layer 1A: High-tension string crack (2.6–5.4 kHz high-Q bandpass noise, 0–22 ms)
+    const crackNoise = this.ctx.createBufferSource();
+    crackNoise.buffer = this.noiseBuffer;
+    const crackBp = this.ctx.createBiquadFilter();
+    crackBp.type = 'bandpass';
+    crackBp.frequency.setValueAtTime(prof.crackFreqHz, now);
+    crackBp.Q.value = prof.crackQ;
+    const crackGain = this.ctx.createGain();
+    crackGain.gain.setValueAtTime(Math.max(0.001, prof.crackGain), now);
+    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
+    crackNoise.connect(crackBp).connect(crackGain).connect(panner);
+    crackNoise.start(now);
+    crackNoise.stop(now + 0.032);
 
-    if (shotCategory && GENTLE_NET_CATEGORIES.has(shotCategory) && speedMs < 24) {
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(1950, now);
-      bp.Q.value = 2.6;
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.28, now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-      noise.connect(bp).connect(ng).connect(panner);
-      noise.start(now);
-      noise.stop(now + 0.036);
+    // Layer 1B: String tension harmonic ping (1180 Hz -> 440 Hz fast drop)
+    const pingOsc = this.ctx.createOscillator();
+    pingOsc.type = prof.isFrameHit ? 'triangle' : 'sine';
+    pingOsc.frequency.setValueAtTime(prof.pingStartHz, now);
+    pingOsc.frequency.exponentialRampToValueAtTime(prof.pingEndHz, now + 0.024);
+    const pingGain = this.ctx.createGain();
+    pingGain.gain.setValueAtTime(Math.max(0.001, prof.pingGain), now);
+    pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
+    pingOsc.connect(pingGain).connect(panner);
+    pingOsc.start(now);
+    pingOsc.stop(now + 0.032);
 
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(420, now);
-      osc.frequency.exponentialRampToValueAtTime(240, now + 0.028);
-      const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.2, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.032);
-      osc.connect(og).connect(panner);
-      osc.start(now);
-      osc.stop(now + 0.035);
-      return;
-    }
+    // Layer 2: Cork low-frequency punch (200 Hz -> 80 Hz, 0–38 ms)
+    const corkOsc = this.ctx.createOscillator();
+    corkOsc.type = 'triangle';
+    corkOsc.frequency.setValueAtTime(prof.corkStartHz, now);
+    corkOsc.frequency.exponentialRampToValueAtTime(prof.corkEndHz, now + 0.038);
+    const corkGain = this.ctx.createGain();
+    corkGain.gain.setValueAtTime(Math.max(0.001, prof.corkGain), now);
+    corkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.044);
+    corkOsc.connect(corkGain).connect(panner);
+    corkOsc.start(now);
+    corkOsc.stop(now + 0.048);
 
-    if (quality === 'sweet_spot') {
-      // Crisp 2.2 - 4.8 kHz explosive stringbed crack
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(3250, now);
-      bp.Q.value = 1.45;
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.95 * energy, now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
-      noise.connect(bp).connect(ng).connect(panner);
-      noise.start(now);
-      noise.stop(now + 0.074);
-
-      // Punchy 160 - 320 Hz impact thump body
-      const osc = this.ctx.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(320, now);
-      osc.frequency.exponentialRampToValueAtTime(160, now + 0.054);
-      const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.88 * energy, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
-      osc.connect(og).connect(panner);
-      osc.start(now);
-      osc.stop(now + 0.062);
-
-      // Crisp harmonic whip ping for heavy sweet-spot smashes
-      if (speedMs >= 50) {
-        const ping = this.ctx.createOscillator();
-        ping.type = 'sine';
-        ping.frequency.setValueAtTime(1320, now);
-        ping.frequency.exponentialRampToValueAtTime(880, now + 0.042);
-        const pg = this.ctx.createGain();
-        pg.gain.setValueAtTime(0.32 * energy, now);
-        pg.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
-        ping.connect(pg).connect(panner);
-        ping.start(now);
-        ping.stop(now + 0.05);
-      }
-    } else {
-      // Off-center: damped thud centered 250 - 800 Hz
-      const noise = this.ctx.createBufferSource();
-      noise.buffer = this.noiseBuffer;
-      const lp = this.ctx.createBiquadFilter();
-      lp.type = 'lowpass';
-      lp.frequency.setValueAtTime(760, now);
-      const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.54 * energy, now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
-      noise.connect(lp).connect(ng).connect(panner);
-      noise.start(now);
-      noise.stop(now + 0.058);
-
-      const osc = this.ctx.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(280, now);
-      osc.frequency.exponentialRampToValueAtTime(115, now + 0.048);
-      const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.52 * energy, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.055);
-      osc.connect(og).connect(panner);
-      osc.start(now);
-      osc.stop(now + 0.06);
+    // Layer 3: Swing aerodynamic whoosh (swept 350 Hz -> 1500 Hz bandpass)
+    if (prof.whooshGain > 0.03) {
+      const whoosh = this.ctx.createBufferSource();
+      whoosh.buffer = this.noiseBuffer;
+      const wBp = this.ctx.createBiquadFilter();
+      wBp.type = 'bandpass';
+      wBp.frequency.setValueAtTime(prof.whooshStartHz, now);
+      wBp.frequency.exponentialRampToValueAtTime(prof.whooshEndHz, now + 0.075);
+      wBp.Q.value = 1.6;
+      const wGain = this.ctx.createGain();
+      wGain.gain.setValueAtTime(0.001, now);
+      wGain.gain.linearRampToValueAtTime(prof.whooshGain, now + 0.015);
+      wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.082);
+      whoosh.connect(wBp).connect(wGain).connect(panner);
+      whoosh.start(now);
+      whoosh.stop(now + 0.09);
     }
   }
 
@@ -303,7 +414,7 @@ export class SpatialAudioEngine {
     }
     this.lastSqueakTimeMs = nowMs;
 
-    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z });
+    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z }, 0.08);
     if (!panner) return;
 
     const now = this.ctx.currentTime;
@@ -337,7 +448,7 @@ export class SpatialAudioEngine {
     if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
-    const panner = this.createHrtfPanner(pos);
+    const panner = this.createHrtfPanner(pos, 0.1);
     if (!panner) return;
 
     const now = this.ctx.currentTime;
@@ -442,6 +553,8 @@ export class SpatialAudioEngine {
       void this.ctx.close().catch(() => {});
       this.ctx = null;
       this.masterGain = null;
+      this.reverbNode = null;
+      this.reverbWetGain = null;
       this.noiseBuffer = null;
     }
   }

@@ -13,6 +13,7 @@ export interface PlayerAvatarPalette {
   shortsColor: number;
   accentColor: number;
   roleTag?: string;
+  jerseyNumber?: string;
 }
 
 export interface AvatarUpdateContext {
@@ -261,6 +262,8 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   const shortsMat = makeMat(palette.shortsColor, 0.64);
   const shoeUpperMat = makeMat(palette.accentColor, 0.42, 0.08);
   const shoeSoleMat = makeMat(0xf8fafc, 0.72, 0.02);
+  const shoeTreadMat = makeMat(0xd97706, 0.78, 0.04);
+  const wristBandMat = makeMat(0xf8fafc, 0.78, 0.02);
   const racketMat = makeMat(0x0f172a, 0.3, 0.72);
   const tJointMat = makeMat(palette.accentColor, 0.35, 0.55);
   const gripMat = makeMat(0xf8fafc, 0.82, 0.02);
@@ -278,11 +281,11 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   if (stringTex) disposables.push(stringTex);
   const stringMat = new THREE.MeshBasicMaterial({
     color: 0xf1f5f9,
-    map: stringTex ?? undefined,
     transparent: true,
     opacity: 0.52,
     side: THREE.DoubleSide,
     depthWrite: false,
+    ...(stringTex ? { map: stringTex } : {}),
   });
   disposables.push(stringMat);
 
@@ -333,6 +336,53 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   bodyGeoGroup.add(accentStripe);
   disposables.push(accentStripeGeo);
 
+  // Contrasting shoulder panels & back jersey number patch
+  const shoulderPadGeo = new THREE.BoxGeometry(0.08, 0.042, 0.145);
+  for (const sSign of [-1, 1] as const) {
+    const pad = new THREE.Mesh(shoulderPadGeo, rimShoulderMat);
+    pad.position.set(sSign * 0.17, 0.495, 0);
+    pad.rotation.z = -sSign * 0.22;
+    bodyGeoGroup.add(pad);
+  }
+  disposables.push(shoulderPadGeo);
+
+  const jerseyNumText =
+    palette.jerseyNumber ??
+    (palette.roleTag?.includes('A2')
+      ? '02'
+      : palette.roleTag?.includes('B1')
+        ? '07'
+        : palette.roleTag?.includes('B2')
+          ? '09'
+          : '01');
+  if (typeof document !== 'undefined') {
+    const numCanvas = document.createElement('canvas');
+    numCanvas.width = 128;
+    numCanvas.height = 128;
+    const nctx = numCanvas.getContext('2d');
+    if (nctx) {
+      nctx.clearRect(0, 0, 128, 128);
+      nctx.fillStyle = '#ffffff';
+      nctx.font = 'bold 76px "Segoe UI", sans-serif';
+      nctx.textAlign = 'center';
+      nctx.textBaseline = 'middle';
+      nctx.fillText(jerseyNumText, 64, 64);
+      const numTex = new THREE.CanvasTexture(numCanvas);
+      numTex.colorSpace = THREE.SRGBColorSpace;
+      const numGeo = new THREE.PlaneGeometry(0.17, 0.17);
+      const numMat = new THREE.MeshBasicMaterial({
+        map: numTex,
+        transparent: true,
+        depthWrite: false,
+      });
+      const numMesh = new THREE.Mesh(numGeo, numMat);
+      numMesh.position.set(0, 0.31, -0.116);
+      numMesh.rotation.y = Math.PI;
+      bodyGeoGroup.add(numMesh);
+      disposables.push(numTex, numGeo, numMat);
+    }
+  }
+
   const neckGeo = new THREE.CylinderGeometry(0.052, 0.06, 0.1, 10);
   const neck = new THREE.Mesh(neckGeo, skinMat);
   neck.position.y = 0.6;
@@ -353,27 +403,34 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   headGroup.add(headband);
   disposables.push(headbandGeo);
 
-  const hairCrownGeo = new THREE.SphereGeometry(0.113, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.46);
+  const hairCrownGeo = new THREE.SphereGeometry(0.114, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.48);
   const hairCrown = new THREE.Mesh(hairCrownGeo, hairMat);
-  hairCrown.position.y = 0.014;
+  hairCrown.position.set(0, 0.018, -0.008);
   headGroup.add(hairCrown);
-  disposables.push(hairCrownGeo);
+  const hairBackGeo = new THREE.BoxGeometry(0.16, 0.095, 0.075);
+  const hairBack = new THREE.Mesh(hairBackGeo, hairMat);
+  hairBack.position.set(0, 0.01, -0.078);
+  headGroup.add(hairBack);
+  disposables.push(hairCrownGeo, hairBackGeo);
 
-  // Articulated 2-bone legs (Thigh -> Shin -> Two-tone Badminton Shoe) driven by Foot IK
+  // Articulated 2-bone legs (Thigh -> Shin -> Layered Badminton Shoe w/ midsole & gum outsole) driven by Foot IK
   const thighGeo = new THREE.CapsuleGeometry(0.064, RIG_CONSTANTS.THIGH_LEN - 0.09, 8, 12);
   const shinGeo = new THREE.CapsuleGeometry(0.05, RIG_CONSTANTS.SHIN_LEN - 0.09, 8, 12);
-  const shoeUpperGeo = new THREE.BoxGeometry(0.118, 0.058, 0.23);
-  const shoeSoleGeo = new THREE.BoxGeometry(0.124, 0.024, 0.244);
-  disposables.push(thighGeo, shinGeo, shoeUpperGeo, shoeSoleGeo);
+  const shoeUpperGeo = new THREE.BoxGeometry(0.118, 0.054, 0.23);
+  const shoeSoleGeo = new THREE.BoxGeometry(0.124, 0.02, 0.244);
+  const shoeTreadGeo = new THREE.BoxGeometry(0.126, 0.01, 0.248);
+  disposables.push(thighGeo, shinGeo, shoeUpperGeo, shoeSoleGeo, shoeTreadGeo);
 
   const makeShoeGroup = () => {
     const g = new THREE.Group();
     const upper = new THREE.Mesh(shoeUpperGeo, shoeUpperMat);
-    upper.position.y = 0.01;
+    upper.position.y = 0.012;
     upper.castShadow = true;
     const sole = new THREE.Mesh(shoeSoleGeo, shoeSoleMat);
-    sole.position.y = -0.028;
-    g.add(upper, sole);
+    sole.position.y = -0.024;
+    const tread = new THREE.Mesh(shoeTreadGeo, shoeTreadMat);
+    tread.position.y = -0.037;
+    g.add(upper, sole, tread);
     return g;
   };
 
@@ -413,6 +470,12 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   skeletonGroup.add(hitUpperArm, hitForearm);
 
   const racketWristPivot = new THREE.Group();
+  const wristBandGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.055, 12);
+  const wristBand = new THREE.Mesh(wristBandGeo, wristBandMat);
+  wristBand.position.set(0, -0.02, 0);
+  racketWristPivot.add(wristBand);
+  disposables.push(wristBandGeo);
+
   const racketGroup = new THREE.Group();
   racketGroup.rotation.x = Math.PI * 0.42;
 
@@ -502,6 +565,8 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   let firstPersonHidden = false;
 
   const applyFirstPersonVisibility = () => {
+    // M7.3 Fix 3: 100% hide entire local world athlete root (zero shoulder/sleeve/arm near-plane clipping)
+    root.visible = !firstPersonHidden;
     const showBody = !firstPersonHidden;
     headGroup.visible = showBody;
     bodyGeoGroup.visible = showBody;
@@ -515,13 +580,12 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     rightShoe.visible = showBody;
     offArmPivot.visible = showBody;
     hitUpperArm.visible = showBody;
+    hitForearm.visible = showBody;
+    racketWristPivot.visible = showBody;
     shadowRing.visible = showBody;
     if (badgeSprite) {
       badgeSprite.visible = showBody;
     }
-    // In first-person mode keep forearm & racket visible cleanly as foreground Viewmodel
-    hitForearm.visible = true;
-    racketWristPivot.visible = true;
   };
 
   return {
@@ -531,7 +595,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       applyFirstPersonVisibility();
     },
     isHeadAndTorsoVisible() {
-      return headGroup.visible && bodyGeoGroup.visible;
+      return root.visible && headGroup.visible && bodyGeoGroup.visible;
     },
     triggerStringFlash(isSweetSpot = false) {
       stringFlashTimerSec = 0.14;
@@ -595,7 +659,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
 
       const idleBreathCompress =
         horizSpeed < 0.35 && !player.isAirborne
-          ? (Math.sin(breathPhase) * 0.5 + 0.5) * 0.11
+          ? (Math.sin(breathPhase) * 0.5 + 0.5) * 0.16 + 0.08
           : 0;
 
       // 1. Foot IK evaluation (sole strictly glued to y = 0 on stance/lunge/split-step)
@@ -606,29 +670,35 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       );
       const hipY = footSample.hipY;
 
-      let torsoPitch = 0.08 + landingCompress * 0.16;
+      let torsoPitch = 0.1 + landingCompress * 0.18;
       let torsoYaw = 0;
       if (player.action === 'dive') {
-        torsoPitch = 1.08;
+        torsoPitch = 1.12;
       } else if (player.action === 'lunge') {
-        torsoPitch = 0.36;
-        torsoYaw = 0.28;
+        torsoPitch = 0.48;
+        torsoYaw = 0.36;
       } else if (player.splitStepBoostRemaining > 0) {
-        torsoPitch = 0.18;
+        torsoPitch = 0.22;
       }
 
       if (player.isHoldingSwing) {
         const coil = Math.min(1, player.holdChargeTime / 0.25);
         torsoYaw =
-          context?.holdShotCategory === 'TRANSITION_NET' ? -0.24 * coil : -0.58 * coil;
+          context?.holdShotCategory === 'TRANSITION_NET' ? -0.26 * coil : -0.68 * coil;
+        if (context?.holdShotCategory === 'ATTACK') {
+          torsoPitch = -0.14 * coil;
+        }
       } else if (player.swingTimer > 0) {
         const swingProg = 1 - player.swingTimer / 0.22;
         const whipProg = swingProg <= 0.36 ? Math.pow(swingProg / 0.36, 2.2) * 0.68 : 0.68 + ((swingProg - 0.36) / 0.64) * 0.32;
         const twistSpan =
           context?.lastShotCategory && NET_SHOT_CATEGORIES.has(context.lastShotCategory)
-            ? 0.44
-            : 0.98;
+            ? 0.48
+            : 1.08;
         torsoYaw = -twistSpan * 0.45 + whipProg * twistSpan;
+        if (!context?.lastShotCategory || !NET_SHOT_CATEGORIES.has(context.lastShotCategory)) {
+          torsoPitch = swingProg <= 0.36 ? -0.12 + (swingProg / 0.36) * 0.34 : 0.24;
+        }
       }
 
       pelvisGroup.position.set(0, hipY, 0);
@@ -806,9 +876,12 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       racketWristPivot.rotation.set(racketPitch, racketYaw, -0.15);
 
       offArmPivot.rotation.x =
-        player.swingTimer > 0
-          ? -0.3 + (1 - player.swingTimer / 0.22) * 0.7
-          : -0.55 - Math.sin(stridePhase) * 0.18;
+        player.action === 'lunge'
+          ? 0.65
+          : player.swingTimer > 0
+            ? -0.35 + (1 - player.swingTimer / 0.22) * 0.85
+            : -0.6 - Math.sin(stridePhase) * 0.22;
+      offArmPivot.rotation.z = player.action === 'lunge' ? 0.44 : 0.18;
     },
     dispose() {
       root.parent?.remove(root);

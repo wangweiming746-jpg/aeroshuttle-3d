@@ -93,14 +93,12 @@ export class AeroShuttleViewport {
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
-    this.scene.background = new THREE.Color(0x0b1119);
-    this.scene.fog = new THREE.Fog(0x0b1119, 22, 48);
 
     this.cameraRig = new CameraRig(this.renderer.domElement, width / height);
     if (typeof window !== 'undefined' && window.innerWidth <= 960) {
       this.cameraRig.setMobileMode(true);
     }
-    this.arena = buildBwfArena(this.scene);
+    this.arena = buildBwfArena(this.scene, this.renderer);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
     this.arena.updateLauncherRig(this.controller.getParams());
 

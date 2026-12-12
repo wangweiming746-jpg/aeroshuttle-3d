@@ -9,13 +9,18 @@ export interface ToastMessage {
 
 export type ToastListener = (toast: ToastMessage | null) => void;
 
+/**
+ * Single-slot system toast controller:
+ * strictly max 1 visible toast at any time, auto-clears after 1800 ms,
+ * and clears immediately when entering active rally or opening any modal.
+ */
 export class ToastController {
   private current: ToastMessage | null = null;
   private timer: ReturnType<typeof setTimeout> | null = null;
   private nextId = 1;
   private listeners = new Set<ToastListener>();
 
-  constructor(private readonly defaultDurationMs = 2000) {}
+  constructor(private readonly defaultDurationMs = 1800) {}
 
   public subscribe(listener: ToastListener): () => void {
     this.listeners.add(listener);
@@ -29,21 +34,26 @@ export class ToastController {
     return this.current;
   }
 
-  public show(text: string, tone: ToastTone = 'info', durationMs = this.defaultDurationMs): ToastMessage {
+  public show(
+    text: string,
+    tone: ToastTone = 'info',
+    durationMs = this.defaultDurationMs,
+  ): ToastMessage {
     if (this.timer !== null) {
       clearTimeout(this.timer);
       this.timer = null;
     }
+    const trimmed = text.trim();
     const msg: ToastMessage = {
       id: this.nextId++,
-      text: text.trim(),
+      text: trimmed,
       tone,
       createdAt: Date.now(),
     };
     this.current = msg;
     this.emit();
 
-    const safeDuration = Math.max(200, Math.min(2500, durationMs));
+    const safeDuration = Math.max(200, Math.min(2200, durationMs));
     this.timer = setTimeout(() => {
       this.timer = null;
       this.current = null;

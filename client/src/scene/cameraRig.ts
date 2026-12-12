@@ -9,6 +9,14 @@ export interface SmartCameraUpdateInput {
   playerPos?: Vec3;
   aimTarget?: Vec3;
   isDeadBall?: boolean;
+  timeToLandSec?: number | null;
+}
+
+export interface OverheadShuttleIndicator {
+  visible: boolean;
+  ndcX: number;
+  heightM: number;
+  timeToLandSec: number | null;
 }
 
 export interface SmartCameraTelemetry {
@@ -19,6 +27,7 @@ export interface SmartCameraTelemetry {
   playerFeetNdcY: number;
   pullBackM: number;
   pitchDeg: number;
+  overheadIndicator?: OverheadShuttleIndicator;
 }
 
 const BASE_FOV_DEG = 52;
@@ -141,8 +150,8 @@ export class CameraRig {
 
   constructor(domElement: HTMLElement | null, aspect: number) {
     const safeAspect = Math.max(0.2, aspect);
-    this.camera = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.01, 140);
-    this.solverCam = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.01, 140);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.05, 140);
+    this.solverCam = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.05, 140);
     this.controls = domElement ? new OrbitControls(this.camera, domElement) : null;
     if (this.controls) {
       this.controls.enableDamping = true;
@@ -206,10 +215,11 @@ export class CameraRig {
         this.controls.maxPolarAngle = Math.PI * 0.49;
       }
     } else if (mode === 'first_person') {
-      this.camera.fov = 66;
+      const fpvFov = this.isMobileLandscapeFraming() ? 54 : 60;
+      this.camera.fov = fpvFov;
       this.camera.updateProjectionMatrix();
       this.camera.position.set(0, 1.64, -3.5 * s);
-      this.lookAtTarget.set(0, 1.35, 3.5 * s);
+      this.lookAtTarget.set(0, 1.48, 3.5 * s);
       if (this.controls) {
         this.controls.enabled = false;
       }
@@ -325,7 +335,10 @@ export class CameraRig {
       const eyeZ = (playerPos ? playerPos.z : this.anchorPos.z) + 0.08 * s;
       this.targetPos.set(eyeX, eyeY, eyeZ);
 
-      // Smooth yaw toward court centerline with gentle aim/shuttle lead, clamped pitch in [-22°, +52°]
+      // Smooth yaw toward court centerline with gentle aim/shuttle lead;
+      // hard-clamp FPV pitch within [-14°, +20°] (+17° mobile 54° FOV) so net & far court stay grounded
+      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
+      const fpvFov = this.isMobileLandscapeFraming() ? 54 : 60;
       const lookZ = eyeZ + 5.6 * s;
       const rawLeadX = ((aimTarget?.x ?? 0) * 0.35 + shuttlePos.x * 0.65) - eyeX;
       const maxLateral = Math.tan(THREE.MathUtils.degToRad(16)) * 5.6;
@@ -335,10 +348,14 @@ export class CameraRig {
       const desiredPitchDeg =
         Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5
           ? -6
-          : clamp(THREE.MathUtils.radToDeg(Math.atan2(shuttlePos.y - eyeY, horizDist)), -22, 52);
+          : clamp(
+              THREE.MathUtils.radToDeg(Math.atan2(shuttlePos.y - eyeY, horizDist)),
+              -14,
+              fpvMaxPitch,
+            );
       const lookY = eyeY + Math.tan(THREE.MathUtils.degToRad(desiredPitchDeg)) * 5.6;
       this.targetLookAt.set(clampedX, lookY, lookZ);
-      return { targetFov: 66, totalPullBack: 0 };
+      return { targetFov: fpvFov, totalPullBack: 0 };
     }
 
     const heightExcess = Math.max(0, shuttlePos.y - HEIGHT_TRIGGER_M);
@@ -538,7 +555,14 @@ export class CameraRig {
    */
   public updateSmart(deltaSec: number, input: SmartCameraUpdateInput): void {
     const dt = clamp(deltaSec, 1 / 240, 0.08);
-    const { shuttlePos, shuttleVelY = 0, playerPos, aimTarget, isDeadBall = false } = input;
+    const {
+      shuttlePos,
+      shuttleVelY = 0,
+      playerPos,
+      aimTarget,
+      isDeadBall = false,
+      timeToLandSec = null,
+    } = input;
 
     if (this.mode === 'side') {
       this.controls?.update();
@@ -603,19 +627,45 @@ export class CameraRig {
     );
 
     if (this.mode === 'first_person') {
+      const fpvBaseFov = this.isMobileLandscapeFraming() ? 54 : 60;
+      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
       smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, 0.075, dt);
       smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, isClimbing ? 0.08 : 0.14, dt);
+
+      // Post-smooth hard clamp on pitch in [-14°, +20°] (+17° mobile) to prevent transient skyward flip
+      _nextDir.subVectors(this.lookAtTarget, this.camera.position);
+      const lookDist = Math.max(0.5, _nextDir.length());
+      _nextDir.divideScalar(lookDist);
+      const rawPitchDeg = THREE.MathUtils.radToDeg(Math.asin(clamp(_nextDir.y, -0.999, 0.999)));
+      const clampedPitchDeg = clamp(rawPitchDeg, -14, fpvMaxPitch);
+      if (Math.abs(clampedPitchDeg - rawPitchDeg) > 1e-4) {
+        const clampedRad = THREE.MathUtils.degToRad(clampedPitchDeg);
+        const horizLen = Math.max(1e-4, Math.hypot(_nextDir.x, _nextDir.z));
+        const horizScale = Math.cos(clampedRad) / horizLen;
+        this.lookAtTarget.set(
+          this.camera.position.x + _nextDir.x * horizScale * lookDist,
+          this.camera.position.y + Math.sin(clampedRad) * lookDist,
+          this.camera.position.z + _nextDir.z * horizScale * lookDist,
+        );
+      }
+
       this.camera.fov = clamp(
-        smoothDampScalar(this.camera.fov, 66 + this.impactPunchFovDeg * 0.7, this.fovVel, 0.1, dt),
-        58,
-        74,
+        smoothDampScalar(
+          this.camera.fov,
+          fpvBaseFov + this.impactPunchFovDeg * 0.5,
+          this.fovVel,
+          0.1,
+          dt,
+        ),
+        50,
+        66,
       );
       this.impactPunchFovDeg *= Math.exp(-dt / 0.065);
       this.impactShakeAmpM *= Math.exp(-dt / 0.055);
       this.camera.lookAt(this.lookAtTarget);
       this.camera.updateProjectionMatrix();
       this.camera.updateMatrixWorld();
-      this.recordTelemetry(shuttlePos, feetPos, 0);
+      this.recordTelemetry(shuttlePos, feetPos, 0, timeToLandSec);
       return;
     }
 
@@ -710,7 +760,16 @@ export class CameraRig {
     this.recordTelemetry(shuttlePos, feetPos, totalPullBack);
   }
 
-  private recordTelemetry(shuttlePos: Vec3, feetPos?: Vec3, pullBackM = this.smoothedPullBack): void {
+  public getPitchDeg(): number {
+    return this.telemetry.pitchDeg;
+  }
+
+  private recordTelemetry(
+    shuttlePos: Vec3,
+    feetPos?: Vec3,
+    pullBackM = this.smoothedPullBack,
+    timeToLandSec: number | null = null,
+  ): void {
     _projShuttle.set(shuttlePos.x, shuttlePos.y, shuttlePos.z).project(this.camera);
     let feetY = -0.5;
     if (feetPos) {
@@ -721,6 +780,15 @@ export class CameraRig {
     _nextDir.subVectors(this.lookAtTarget, this.camera.position).normalize();
     const pitchDeg = THREE.MathUtils.radToDeg(Math.asin(clamp(_nextDir.y, -0.999, 0.999)));
 
+    const overheadVisible =
+      this.mode === 'first_person' &&
+      (_projShuttle.y > 0.94 || (_projShuttle.z > 1 && shuttlePos.y > 2.2));
+    const overheadNdcX = clamp(
+      _projShuttle.z > 1 ? -_projShuttle.x : _projShuttle.x,
+      -0.88,
+      0.88,
+    );
+
     this.telemetry = {
       shuttleHeightM: shuttlePos.y,
       fovDeg: this.camera.fov,
@@ -729,6 +797,12 @@ export class CameraRig {
       playerFeetNdcY: feetY,
       pullBackM,
       pitchDeg,
+      overheadIndicator: {
+        visible: overheadVisible,
+        ndcX: overheadNdcX,
+        heightM: shuttlePos.y,
+        timeToLandSec,
+      },
     };
   }
 
