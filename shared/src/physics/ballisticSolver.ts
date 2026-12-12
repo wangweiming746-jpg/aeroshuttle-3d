@@ -253,12 +253,18 @@ function findLowestSafeElevation(
   hitterSide: 1 | -1,
   wind?: Vec3,
 ): { elevDeg: number; sim: BallisticSimResult } | null {
+  const approxNetDist = Math.max(0.4, Math.abs(startPos.z));
+  const netApproxTop = getNetTopHeight(startPos.x) + minNetClearance;
+  const geomDeg = (Math.atan2(netApproxTop - startPos.y, approxNetDist) * 180) / Math.PI;
+  const effMinDeg = Math.max(minElevDeg, geomDeg - 1.5);
+  const effMaxDeg = Math.max(effMinDeg + 0.5, maxElevDeg);
+
   const highRes = simulateBallistic3D(
     startPos,
     dirX,
     dirZ,
     speed,
-    maxElevDeg,
+    effMaxDeg,
     minNetClearance,
     hitterSide,
     wind,
@@ -274,7 +280,7 @@ function findLowestSafeElevation(
     dirX,
     dirZ,
     speed,
-    minElevDeg,
+    effMinDeg,
     minNetClearance,
     hitterSide,
     wind,
@@ -283,26 +289,27 @@ function findLowestSafeElevation(
   );
   if (!lowRes.hitNet) {
     return {
-      elevDeg: minElevDeg,
+      elevDeg: effMinDeg,
       sim: simulateBallistic3D(
         startPos,
         dirX,
         dirZ,
         speed,
-        minElevDeg,
+        effMinDeg,
         minNetClearance,
         hitterSide,
         wind,
         false,
+        SCRATCH_HI_SIM,
       ),
     };
   }
 
-  let lo = minElevDeg;
-  let hi = maxElevDeg;
-  let bestElev = maxElevDeg;
+  let lo = effMinDeg;
+  let hi = effMaxDeg;
+  let bestElev = effMaxDeg;
 
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 5; i++) {
     const mid = (lo + hi) * 0.5;
     const res = simulateBallistic3D(
       startPos,
@@ -473,7 +480,7 @@ export function solveSmashBallistic(params: {
   }
 
   // Case 1: Steepest safe smash at full desiredSpeed lands at or near targetR -> bisect angle at desiredSpeed
-  if (safeDesired.sim.landedR <= targetR + 0.14) {
+  if (safeDesired.sim.landedR <= targetR + 0.11) {
     let lo = safeDesired.elevDeg;
     let hi = maxElevDeg;
     const hiSim = simulateBallistic3D(
@@ -538,7 +545,7 @@ export function solveSmashBallistic(params: {
   let bestSol: BallisticSolution | null = null;
   let bestErr = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < 6; i++) {
+  for (let i = 0; i < 7; i++) {
     const midS = (loS + hiS) * 0.5;
     const safeMid = findLowestSafeElevation(
       startPos,
@@ -559,7 +566,7 @@ export function solveSmashBallistic(params: {
     if (err < bestErr) {
       bestErr = err;
       bestSol = { speed: midS, elevDeg: safeMid.elevDeg, sim: { ...safeMid.sim } };
-      if (err < 0.06) break;
+      if (err < 0.05) break;
     }
     if (safeMid.sim.landedR > targetR) {
       hiS = midS;
@@ -597,7 +604,7 @@ export function solveLobBallistic(params: {
     minSpeed = 16,
     maxSpeed = 95,
     minElevDeg = 22,
-    maxElevDeg = 54,
+    maxElevDeg = 78,
     preferredApexY = 7.6,
     maxApexY = 9.2,
     minNetClearance = 0.06,
@@ -609,7 +616,7 @@ export function solveLobBallistic(params: {
   let bestCost = Number.POSITIVE_INFINITY;
 
   const span = Math.max(1, maxElevDeg - minElevDeg);
-  const stepDeg = Math.max(4, span / 5);
+  const stepDeg = Math.max(3, span / 7);
   for (let elev = minElevDeg; elev <= maxElevDeg + 0.01; elev += stepDeg) {
     const sol = bisectSpeedAtElevation(
       startPos,
@@ -917,7 +924,9 @@ export function enforceHardLandingCaps(params: {
   // Binary search speed scaling down until |landedZ| <= maxAbsZ and |landedX| <= maxAbsX without hitting net
   let lo = 12;
   let hi = speed;
-  let bestSpeed = lo;
+  let bestSpeed = speed;
+  let foundValid = false;
+  let lowestSafeSpeed = speed;
   for (let i = 0; i < 12; i++) {
     const mid = (lo + hi) * 0.5;
     const res = simulateBallistic3D(
@@ -936,13 +945,15 @@ export function enforceHardLandingCaps(params: {
       lo = mid;
       continue;
     }
+    lowestSafeSpeed = Math.min(lowestSafeSpeed, mid);
     if (Math.abs(res.landedZ) <= maxAbsZ && Math.abs(res.landedX) <= maxAbsX) {
       bestSpeed = mid;
+      foundValid = true;
       lo = mid;
     } else {
       hi = mid;
     }
   }
 
-  return { speed: bestSpeed, elevDeg };
+  return { speed: foundValid ? bestSpeed : lowestSafeSpeed, elevDeg };
 }

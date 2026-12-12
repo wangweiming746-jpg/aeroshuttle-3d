@@ -7,6 +7,7 @@ export interface SmartCameraUpdateInput {
   shuttlePos: Vec3;
   shuttleVelY?: number;
   playerPos?: Vec3;
+  aimTarget?: Vec3;
   isDeadBall?: boolean;
 }
 
@@ -204,6 +205,14 @@ export class CameraRig {
         this.controls.maxDistance = 32;
         this.controls.maxPolarAngle = Math.PI * 0.49;
       }
+    } else if (mode === 'first_person') {
+      this.camera.fov = 66;
+      this.camera.updateProjectionMatrix();
+      this.camera.position.set(0, 1.64, -3.5 * s);
+      this.lookAtTarget.set(0, 1.35, 3.5 * s);
+      if (this.controls) {
+        this.controls.enabled = false;
+      }
     } else if (mode === 'broadcast') {
       this.camera.position.set(0, 8.1, -13.0 * s);
       this.lookAtTarget.set(0, 1.0, 0.4 * s);
@@ -258,7 +267,7 @@ export class CameraRig {
   }
 
   private isMobileLandscapeFraming(): boolean {
-    return this.camera.aspect >= 1.0 && (this.mobileMode || this.camera.aspect > 1.85 || this.viewportWidth <= 960);
+    return this.camera.aspect >= 1.0 && (this.mobileMode || this.viewportWidth <= 960);
   }
 
   public update(deltaSec: number, shuttlePos: Vec3): void {
@@ -303,10 +312,35 @@ export class CameraRig {
   private solveDeterministicTarget(
     shuttlePos: Vec3,
     feetPos: Vec3,
+    playerPos: Vec3 | undefined,
+    aimTarget: Vec3 | undefined,
     dt: number,
     isClimbing: boolean,
   ): { targetFov: number; totalPullBack: number } {
     const s = this.facingSign;
+
+    if (this.mode === 'first_person') {
+      const eyeX = playerPos ? playerPos.x : this.anchorPos.x;
+      const eyeY = 1.64 + clamp(playerPos?.y ?? 0, 0, 1.2);
+      const eyeZ = (playerPos ? playerPos.z : this.anchorPos.z) + 0.08 * s;
+      this.targetPos.set(eyeX, eyeY, eyeZ);
+
+      // Smooth yaw toward court centerline with gentle aim/shuttle lead, clamped pitch in [-22°, +52°]
+      const lookZ = eyeZ + 5.6 * s;
+      const rawLeadX = ((aimTarget?.x ?? 0) * 0.35 + shuttlePos.x * 0.65) - eyeX;
+      const maxLateral = Math.tan(THREE.MathUtils.degToRad(16)) * 5.6;
+      const clampedX = eyeX + clamp(rawLeadX, -maxLateral, maxLateral);
+
+      const horizDist = Math.max(0.8, Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ));
+      const desiredPitchDeg =
+        Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5
+          ? -6
+          : clamp(THREE.MathUtils.radToDeg(Math.atan2(shuttlePos.y - eyeY, horizDist)), -22, 52);
+      const lookY = eyeY + Math.tan(THREE.MathUtils.degToRad(desiredPitchDeg)) * 5.6;
+      this.targetLookAt.set(clampedX, lookY, lookZ);
+      return { targetFov: 66, totalPullBack: 0 };
+    }
+
     const heightExcess = Math.max(0, shuttlePos.y - HEIGHT_TRIGGER_M);
     const heightRatio = clamp(heightExcess / 9.5, 0, 1);
 
@@ -322,51 +356,38 @@ export class CameraRig {
 
     const portrait = this.isPortraitFraming();
     const mobileLand = this.isMobileLandscapeFraming();
-    const minBaseFov = portrait ? 66 : mobileLand ? 58 : BASE_FOV_DEG;
+    const minBaseFov = portrait ? 62 : mobileLand ? 40.0 : BASE_FOV_DEG;
     let targetFov =
       minBaseFov + (MAX_FOV_DEG - minBaseFov) * clamp(heightRatio * 1.15, 0, 1);
 
     if (this.mode === 'chase') {
       const zProgress = clamp(shuttlePos.z, -6.7, 6.7);
       if (portrait) {
-        // Portrait phone: elevated & pulled back proportionally to narrow aspect so full court fits
-        const aspectPull = clamp((1.0 - this.camera.aspect) * 14.5, 2.5, 11.5);
-        const camZ = -s * (10.5 + aspectPull + this.smoothedPullBack);
-        const camY = 5.4 + aspectPull * 0.42 + heightRatio * 1.1;
-        this.targetPos.set(shuttlePos.x * 0.18, camY, camZ);
+        // Portrait phone: tight horizontal lock filling screen width cleanly
+        const aspectPull = clamp((1.0 - this.camera.aspect) * 14.0, 2.2, 10.8);
+        const camZ = -s * (10.2 + aspectPull + this.smoothedPullBack);
+        const camY = 5.1 + aspectPull * 0.38 + heightRatio * 1.1;
+        this.targetPos.set(shuttlePos.x * 0.14, camY, camZ);
         this.targetLookAt.set(
-          shuttlePos.x * 0.25,
-          Math.max(0.25, 0.25 + heightRatio * 1.6),
-          0.35 * s + shuttlePos.z * 0.2,
+          shuttlePos.x * 0.2,
+          Math.max(0.25, 0.25 + heightRatio * 1.5),
+          0.3 * s + shuttlePos.z * 0.18,
         );
       } else if (mobileLand) {
-        // Ultra-wide / compact landscape phone: extra pullback & vantage showing both baselines
-        const baseZ =
-          s > 0
-            ? Math.min(-11.2, this.anchorPos.z - 7.6)
-            : Math.max(11.2, this.anchorPos.z + 7.6);
-        const zShift = (zProgress + s * 2.0) * 0.18;
-        const camZ =
-          (s > 0 ? Math.min(baseZ, zShift - 10.6) : Math.max(baseZ, zShift + 10.6)) -
-          s * this.smoothedPullBack;
-        const camY = 4.2 + heightRatio * 1.25;
-        const camX = this.anchorPos.x * 0.35 + shuttlePos.x * 0.18;
+        // Mobile wide landscape (19.5:9 / 20:9 / 21:9): 40.0 deg compact FOV & closer baseline vantage
+        // filling >= 72% (80%–90%) of screen width across doubles sidelines X = ±3.05 m
+        const camX = this.anchorPos.x * 0.22 + shuttlePos.x * 0.12;
+        const camY = 2.15 + heightRatio * 1.1;
+        const camZ = -s * (10.75 + this.smoothedPullBack * 0.9);
         this.targetPos.set(camX, camY, camZ);
 
-        const weightShuttleY = 0.24 + 0.5 * heightRatio;
+        const weightShuttleY = 0.1 + 0.56 * heightRatio;
         const desiredLookY = Math.max(
-          0.85,
-          0.95 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
+          0.28,
+          0.22 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
         );
-        const desiredLookZ =
-          s > 0
-            ? clamp(this.anchorPos.z * 0.2 + zProgress * 0.45 + 0.6, -2.5, 4.0)
-            : clamp(this.anchorPos.z * 0.2 + zProgress * 0.45 - 0.6, -4.0, 2.5);
-        this.targetLookAt.set(
-          this.anchorPos.x * 0.3 + shuttlePos.x * 0.38,
-          desiredLookY,
-          desiredLookZ,
-        );
+        const desiredLookZ = s > 0 ? -1.75 : 1.75;
+        this.targetLookAt.set(camX * 0.45 + shuttlePos.x * 0.18, desiredLookY, desiredLookZ);
       } else {
         const baseZ =
           s > 0
@@ -444,9 +465,9 @@ export class CameraRig {
             if (_viewBack.z > 1) {
               behindCam = true;
             }
-            sideExcess = Math.max(sideExcess, Math.abs(_viewBack.x) - 0.92);
-            feetDeficit = Math.max(feetDeficit, -0.92 - _viewBack.y);
-            topExcess = Math.max(topExcess, _viewBack.y - 0.88);
+            sideExcess = Math.max(sideExcess, Math.abs(_viewBack.x) - 0.96);
+            feetDeficit = Math.max(feetDeficit, -0.95 - _viewBack.y);
+            topExcess = Math.max(topExcess, _viewBack.y - 0.9);
           }
         }
       }
@@ -504,7 +525,7 @@ export class CameraRig {
     }
 
     return {
-      targetFov: clamp(targetFov, BASE_FOV_DEG, MAX_FOV_DEG),
+      targetFov: clamp(targetFov, minBaseFov, MAX_FOV_DEG),
       totalPullBack: this.smoothedPullBack + extraPull,
     };
   }
@@ -517,7 +538,7 @@ export class CameraRig {
    */
   public updateSmart(deltaSec: number, input: SmartCameraUpdateInput): void {
     const dt = clamp(deltaSec, 1 / 240, 0.08);
-    const { shuttlePos, shuttleVelY = 0, playerPos, isDeadBall = false } = input;
+    const { shuttlePos, shuttleVelY = 0, playerPos, aimTarget, isDeadBall = false } = input;
 
     if (this.mode === 'side') {
       this.controls?.update();
@@ -575,9 +596,28 @@ export class CameraRig {
     const { targetFov, totalPullBack } = this.solveDeterministicTarget(
       shuttlePos,
       feetPos,
+      playerPos,
+      aimTarget,
       dt,
       isClimbing,
     );
+
+    if (this.mode === 'first_person') {
+      smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, 0.075, dt);
+      smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, isClimbing ? 0.08 : 0.14, dt);
+      this.camera.fov = clamp(
+        smoothDampScalar(this.camera.fov, 66 + this.impactPunchFovDeg * 0.7, this.fovVel, 0.1, dt),
+        58,
+        74,
+      );
+      this.impactPunchFovDeg *= Math.exp(-dt / 0.065);
+      this.impactShakeAmpM *= Math.exp(-dt / 0.055);
+      this.camera.lookAt(this.lookAtTarget);
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+      this.recordTelemetry(shuttlePos, feetPos, 0);
+      return;
+    }
 
     // Record previous look direction for max angular velocity limiting
     _prevDir.subVectors(this.lookAtTarget, this.camera.position);
@@ -600,14 +640,15 @@ export class CameraRig {
       this.impactShakeAmpM = 0;
     }
 
-    const desiredFovWithPunch = clamp(targetFov + this.impactPunchFovDeg, BASE_FOV_DEG, MAX_FOV_DEG);
+    const minAllowedFov = this.isMobileLandscapeFraming() ? 38 : BASE_FOV_DEG;
+    const desiredFovWithPunch = clamp(targetFov + this.impactPunchFovDeg, minAllowedFov, MAX_FOV_DEG);
 
     // Unified single-pass SmoothDamp on position, lookAtTarget, and FOV
     smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, smoothTau, dt);
     smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, smoothTau, dt);
     this.camera.fov = clamp(
       smoothDampScalar(this.camera.fov, desiredFovWithPunch, this.fovVel, smoothTau, dt),
-      BASE_FOV_DEG,
+      minAllowedFov,
       MAX_FOV_DEG,
     );
 

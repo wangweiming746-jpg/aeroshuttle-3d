@@ -26,6 +26,7 @@ const DEFAULT_OPTIONS: RoomRuleOptions = {
   lineJudgeMode: 'realistic',
   debugEdgeEnabled: false,
   matchMode: 'singles',
+  aiDifficulty: 'INTERMEDIATE',
 };
 
 function generateRoomCode(existing: Set<string>): string {

@@ -5,7 +5,7 @@ import {
   type Vec3,
 } from '@aeroshuttle/shared';
 
-export type CameraMode = 'chase' | 'broadcast' | 'side' | 'inspect';
+export type CameraMode = 'chase' | 'first_person' | 'broadcast' | 'side' | 'inspect';
 
 export type TimeScale = 0.1 | 0.25 | 0.5 | 1;
 

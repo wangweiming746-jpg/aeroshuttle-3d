@@ -8,7 +8,7 @@ export const FIXED_DT = 1 / 240;
 export const SHUTTLE_MASS = BWF_SHUTTLE.SHUTTLE_MASS_DEFAULT; // 0.005 kg
 
 /** Gravitational acceleration magnitude (m/s^2) */
-export const GRAVITY_MAGNITUDE = 9.81;
+export const GRAVITY_MAGNITUDE = 9.80665;
 
 /** Gravitational acceleration vector (m/s^2) */
 export const GRAVITY_VEC: Readonly<Vec3> = { x: 0, y: -GRAVITY_MAGNITUDE, z: 0 };
@@ -19,19 +19,24 @@ export const AIR_DENSITY = 1.225;
 /** Baseline aerodynamic drag coefficient */
 export const DRAG_COEFFICIENT = 0.6;
 
-/** Effective aerodynamic reference area (m^2) */
-export const REFERENCE_AREA = 2.9e-3;
+/** Target aerodynamic terminal velocity (m/s) eliminating any floatiness */
+export const TARGET_TERMINAL_VELOCITY = 6.95;
+
+/** Effective aerodynamic reference area calibrated to v_T = 6.95 m/s (~2.762e-3 m^2) */
+export const REFERENCE_AREA =
+  (2 * SHUTTLE_MASS * GRAVITY_MAGNITUDE) /
+  (AIR_DENSITY * DRAG_COEFFICIENT * TARGET_TERMINAL_VELOCITY * TARGET_TERMINAL_VELOCITY);
 
 /** Lumped drag factor: 0.5 * rho * Cd * A / m (1/m) */
 export const DRAG_FACTOR =
   (0.5 * AIR_DENSITY * DRAG_COEFFICIENT * REFERENCE_AREA) / SHUTTLE_MASS;
 
-/** Analytical terminal velocity v_T = sqrt((2 * m * g) / (rho * Cd * A)) ≈ 6.784 m/s */
+/** Analytical terminal velocity v_T = sqrt((2 * m * g) / (rho * Cd * A)) = 6.95 m/s */
 export const THEORETICAL_TERMINAL_VELOCITY = Math.sqrt(
   (2 * SHUTTLE_MASS * GRAVITY_MAGNITUDE) / (AIR_DENSITY * DRAG_COEFFICIENT * REFERENCE_AREA),
 );
 
-/** Characteristic aerodynamic drag length L = v_T^2 / g ≈ 4.692 m */
+/** Characteristic aerodynamic drag length L = v_T^2 / g ≈ 4.9255 m */
 export const CHARACTERISTIC_DRAG_LENGTH =
   (THEORETICAL_TERMINAL_VELOCITY * THEORETICAL_TERMINAL_VELOCITY) / GRAVITY_MAGNITUDE;
 

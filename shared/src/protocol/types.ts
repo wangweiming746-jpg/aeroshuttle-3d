@@ -1,4 +1,4 @@
-import type { GameBalanceConfig } from '../config/gameBalanceConfig.js';
+import type { AiDifficulty, GameBalanceConfig } from '../config/gameBalanceConfig.js';
 import type {
   FootworkAction,
   HitQuality,
@@ -102,6 +102,7 @@ export interface RoomRuleOptions {
   matchMode?: MatchMode;
   assistPolicy?: RoomAssistPolicy;
   egregiousErrorRate?: number;
+  aiDifficulty?: AiDifficulty;
 }
 
 export interface RoomPlayerMeta {
@@ -212,6 +213,7 @@ export interface OnlineStateSnapshot {
   matchWinner: CompetitorId | null;
   lastLineCall: LineJudgeCallResult | null;
   lastHitFeedback: OnlineHitFeedback | null;
+  aiDifficulty?: AiDifficulty;
 }
 
 export type ClientMessage =

@@ -1,10 +1,14 @@
-import type {
-  LineJudgeMode,
-  MatchMode,
-  RoomAssistPolicy,
-  RoomRuleOptions,
-  RulePresetId,
+import {
+  AI_DIFFICULTY_META,
+  AI_DIFFICULTY_ORDER,
+  type AiDifficulty,
+  type LineJudgeMode,
+  type MatchMode,
+  type RoomAssistPolicy,
+  type RoomRuleOptions,
+  type RulePresetId,
 } from '@aeroshuttle/shared';
+import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
 import { useEffect, useState } from 'react';
 import {
   type InputModePreference,
@@ -25,7 +29,7 @@ export type OnlineLaunchIntent =
   | { kind: 'quick'; playerName: string; serverUrl: string; options: RoomRuleOptions };
 
 export interface LobbyViewProps {
-  onEnterOffline: (matchMode: MatchMode) => void;
+  onEnterOffline: (matchMode: MatchMode, aiDifficulty: AiDifficulty) => void;
   onEnterSandbox: () => void;
   onEnterOnline: (intent: OnlineLaunchIntent) => void;
 }
@@ -35,6 +39,7 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
   const [roomCode, setRoomCode] = useState<string>('');
   const [matchMode, setMatchMode] = useState<MatchMode>('singles');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
+  const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
   const [presetId, setPresetId] = useState<RulePresetId>('BWF_21');
   const [lineJudgeMode, setLineJudgeMode] = useState<LineJudgeMode>('realistic');
   const [egregiousErrorRate, setEgregiousErrorRate] = useState<number>(0.0005);
@@ -68,6 +73,7 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
     matchMode,
     assistPolicy,
     egregiousErrorRate,
+    aiDifficulty,
   };
 
   const handleJoin = () => {
@@ -259,6 +265,30 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
                 <span>啟用房主除錯邊緣球 [G]（僅供測試同步鷹眼）</span>
               </label>
 
+              {matchMode === 'doubles' && (
+                <div className="lobby-field">
+                  <span>AI 補位強度</span>
+                  <div className="cam-row">
+                    {AI_DIFFICULTY_ORDER.map((d) => (
+                      <button
+                        key={d}
+                        type="button"
+                        className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
+                        onClick={() => {
+                          setAiDifficulty(d);
+                          saveAiDifficulty(d);
+                        }}
+                      >
+                        {AI_DIFFICULTY_META[d].label}
+                      </button>
+                    ))}
+                  </div>
+                  <small className="lobby-hint-text">
+                    {AI_DIFFICULTY_META[aiDifficulty].description}
+                  </small>
+                </div>
+              )}
+
               <div className="lobby-actions">
                 <button
                   type="button"
@@ -356,10 +386,31 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
                   2v2 雙打
                 </button>
               </div>
+              <div className="lobby-field">
+                <span>AI 對手與隊友強度</span>
+                <div className="cam-row">
+                  {AI_DIFFICULTY_ORDER.map((d) => (
+                    <button
+                      key={d}
+                      type="button"
+                      className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
+                      onClick={() => {
+                        setAiDifficulty(d);
+                        saveAiDifficulty(d);
+                      }}
+                    >
+                      {AI_DIFFICULTY_META[d].label}
+                    </button>
+                  ))}
+                </div>
+                <small className="lobby-hint-text">
+                  {AI_DIFFICULTY_META[aiDifficulty].description}
+                </small>
+              </div>
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => onEnterOffline(offlineMatchMode)}
+                onClick={() => onEnterOffline(offlineMatchMode, aiDifficulty)}
               >
                 進入離線 {offlineMatchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
               </button>

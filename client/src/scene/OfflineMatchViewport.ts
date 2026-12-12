@@ -17,7 +17,10 @@ import { triggerHaptic } from '../platform/NativeBridge.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
 import { CameraRig, type SmartCameraTelemetry } from './cameraRig.js';
 import { buildBwfArena, type ArenaObjects } from './courtBuilder.js';
-import { FootworkAssistVisuals } from './footworkAssistVisuals.js';
+import {
+  FootworkAssistVisuals,
+  type LandingIndicatorStyle,
+} from './footworkAssistVisuals.js';
 import {
   GRAPHICS_QUALITY_PRESETS,
   applyGraphicsQualityToRenderer,
@@ -61,7 +64,7 @@ export class OfflineMatchViewport {
   private readonly shuttleDropRing: THREE.Mesh;
   private readonly shuttleHaloRing: THREE.Mesh;
   private shuttleVisualScale =
-    detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 1.85 : 1.5;
+    detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
   private hitstopRemainingSec = 0;
 
   private readonly inputManager: InputManager;
@@ -278,8 +281,18 @@ export class OfflineMatchViewport {
     this.spatialAudio.setMuted(muted);
   }
 
+  public setLandingIndicatorStyle(style: LandingIndicatorStyle): void {
+    this.assistVisuals.setLandingIndicatorStyle(style);
+  }
+
+  public getLandingIndicatorStyle(): LandingIndicatorStyle {
+    return this.assistVisuals.getLandingIndicatorStyle();
+  }
+
   public setCameraMode(mode: CameraMode): void {
     this.cameraRig.setMode(mode);
+    this.trailRenderer.clearImmediate();
+    this.avatars.playerA1.setFirstPersonVisibility?.(mode === 'first_person');
   }
 
   public getCameraMode(): CameraMode {
@@ -433,11 +446,17 @@ export class OfflineMatchViewport {
     for (const evt of this.match.consumeAudioEvents()) {
       this.spatialAudio.dispatchEvent(evt);
       if (evt.type === 'hit') {
+        this.trailRenderer.notifyStrike();
+        const hitterSlot: PlayerSlotId =
+          this.match.getHUDState().lastHitFeedback?.hitterSlotId ??
+          (evt.pos.z < 0 ? 'playerA1' : 'playerB1');
+        this.avatars[hitterSlot]?.triggerStringFlash?.(evt.quality === 'sweet_spot');
         if (preset.vfxEnabled) {
           this.vfxPool.spawnHitPulse(
             evt.pos,
             evt.quality === 'sweet_spot',
             evt.quality === 'frame_hit',
+            { x: 0, y: 0.14, z: evt.pos.z < 0 ? 1 : -1 },
           );
         }
         const isHeavyAttack =
@@ -475,6 +494,9 @@ export class OfflineMatchViewport {
     if (hud.phase !== 'SERVE_READY' && hud.phase !== 'IN_RALLY') {
       this.inputManager.cancelActiveCharge();
     }
+    if (hud.phase !== 'IN_RALLY') {
+      this.trailRenderer.clearImmediate();
+    }
 
     if (hud.phase === 'HAWKEYE_REPLAY' && hud.hawkEyeReplay) {
       this.hitstopRemainingSec = 0;
@@ -500,7 +522,7 @@ export class OfflineMatchViewport {
     } else {
       this.hawkEyeVisuals.hide();
       this.aimReticle.visible = true;
-      this.shuttleDropRing.visible = true;
+      this.shuttleDropRing.visible = false;
       this.shuttleHaloRing.visible = detectTouchDevice() || this.container.clientWidth <= 960;
       this.shuttleHaloRing.quaternion.copy(this.cameraRig.camera.quaternion);
       this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
@@ -548,15 +570,21 @@ export class OfflineMatchViewport {
               ? 'net'
               : 'default';
 
-      this.trailRenderer.sync(this.match.getTrailPoints(), [], [], {
-        showTrail: true,
-        showAfterimages: false,
-        showHistory: false,
-        shuttleScale: this.shuttleVisualScale,
-        maxGhosts: preset.maxGhosts,
-        trailDensity: preset.trailDensity,
-        shotTint,
-      });
+      this.trailRenderer.sync(
+        this.match.getTrailPoints(),
+        [],
+        [],
+        {
+          showTrail: hud.phase === 'IN_RALLY',
+          showAfterimages: false,
+          showHistory: false,
+          shuttleScale: this.shuttleVisualScale,
+          maxGhosts: preset.maxGhosts,
+          trailDensity: preset.trailDensity,
+          shotTint,
+        },
+        deltaSec,
+      );
 
       const updatedHuman = this.match.getHumanPlayer();
       const myTeamHitLast =
@@ -569,12 +597,14 @@ export class OfflineMatchViewport {
         assist: this.match.getLastAssistOutput(),
         myTeamHitLast,
         isRallyActive: hud.phase === 'IN_RALLY',
+        deltaSec,
       });
 
       this.cameraRig.updateSmart(deltaSec, {
         shuttlePos: shuttle.position,
         shuttleVelY: shuttle.velocity.y,
         playerPos: updatedHuman.position,
+        aimTarget: frameInput.aimTarget,
         isDeadBall: hud.phase !== 'IN_RALLY',
       });
       this.renderer.render(this.scene, this.cameraRig.camera);

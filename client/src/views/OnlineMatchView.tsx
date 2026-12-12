@@ -1,4 +1,9 @@
-import type { FootworkAssistMode, HitQuality } from '@aeroshuttle/shared';
+import {
+  AI_DIFFICULTY_META,
+  normalizeAiDifficulty,
+  type FootworkAssistMode,
+  type HitQuality,
+} from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
@@ -18,7 +23,13 @@ import {
   loadGraphicsQuality,
   saveGraphicsQuality,
 } from '../scene/GraphicsQualityManager.js';
+import {
+  type LandingIndicatorStyle,
+  loadLandingIndicatorStyle,
+} from '../scene/footworkAssistVisuals.js';
 import type { PerfMetrics } from '../utils/perfTracker.js';
+import { ToastController, type ToastMessage } from '../utils/toastManager.js';
+import { formatStageStatus, formatUiText } from '../utils/uiCopy.js';
 import { formatAssistModeLabel } from '../assist/footworkAssist.js';
 import { formatShotCategoryLabel } from '../match/offlineMatchController.js';
 import {
@@ -75,6 +86,12 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   });
   const [fps, setFps] = useState<number>(60);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [landingStyle, setLandingStyle] = useState<LandingIndicatorStyle>(() =>
+    loadLandingIndicatorStyle(),
+  );
+  const toastController = useMemo(() => new ToastController(2000), []);
+  const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
+  const lastAnnouncementRef = useRef<string | null>(null);
   const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
     () => !detectTouchDevice() && (typeof window === 'undefined' || window.innerWidth >= 900),
   );
@@ -97,7 +114,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const [shuttleScale, setShuttleScale] = useState<number>(() =>
     resolveEffectiveInputMode(loadInputModePreference()) === 'touch' ||
     (typeof window !== 'undefined' && (window.innerWidth <= 960 || window.innerHeight <= 540))
-      ? 1.85
+      ? 2.0
       : 1.5,
   );
 
@@ -170,6 +187,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     });
     viewportRef.current = viewport;
     viewport.setShuttleScale(shuttleScale);
+    viewport.setLandingIndicatorStyle(landingStyle);
 
     return () => {
       unsubStatus();
@@ -198,9 +216,38 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     });
   };
 
+  useEffect(() => {
+    const unsub = toastController.subscribe(setToastMsg);
+    return () => {
+      unsub();
+      toastController.dispose();
+    };
+  }, [toastController]);
+
+  useEffect(() => {
+    const phase = hud?.phase;
+    if (!phase || phase === 'IN_RALLY' || phase === 'SERVE_READY' || phase === 'MATCH_OVER') {
+      toastController.clear();
+      lastAnnouncementRef.current = null;
+      return;
+    }
+    const ann = hud?.lineJudgeAnnouncement ?? null;
+    if (ann && ann !== lastAnnouncementRef.current) {
+      lastAnnouncementRef.current = ann;
+      const clean = formatUiText(ann, ann, touchActive);
+      const tone = /出界|掛網|違例|OUT/.test(clean) ? 'warning' : 'info';
+      toastController.show(clean, tone);
+    }
+  }, [hud?.phase, hud?.lineJudgeAnnouncement, touchActive, toastController]);
+
   const handleCameraChange = (mode: CameraMode) => {
     setCameraMode(mode);
     viewportRef.current?.setCameraMode(mode);
+  };
+
+  const handleLandingStyleChange = (style: LandingIndicatorStyle) => {
+    setLandingStyle(style);
+    viewportRef.current?.setLandingIndicatorStyle(style);
   };
 
   useEffect(() => {
@@ -235,12 +282,13 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
       } else if (e.code === 'Digit1') {
         handleCameraChange('chase');
       } else if (e.code === 'Digit2') {
+        handleCameraChange('first_person');
+      } else if (e.code === 'Digit3') {
         handleCameraChange('broadcast');
       } else if (e.code === 'KeyC') {
+        const cur = viewportRef.current?.getCameraMode() ?? 'chase';
         const next: CameraMode =
-          (viewportRef.current?.getCameraMode() ?? 'chase') === 'chase'
-            ? 'broadcast'
-            : 'chase';
+          cur === 'chase' ? 'first_person' : cur === 'first_person' ? 'broadcast' : 'chase';
         handleCameraChange(next);
       }
     };
@@ -269,7 +317,32 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             ? { text: '跨步救球硬直中', cls: 'split-missed' }
             : hud?.footworkAction === 'dive'
               ? { text: '魚躍撲救硬直中', cls: 'split-missed' }
-              : { text: '待命（對手擊球瞬間按 Shift / Q）', cls: 'split-idle' };
+              : {
+                  text: formatUiText(
+                    '待命（對手擊球瞬間按 Shift / Q）',
+                    '待命（對手擊球前點啟動步）',
+                    touchActive,
+                  ),
+                  cls: 'split-idle',
+                };
+
+  const onlineAiLabel = hud
+    ? AI_DIFFICULTY_META[normalizeAiDifficulty(hud.aiDifficulty)].capsuleLabel
+    : 'AI·進階';
+  const onlineServiceCourt: 'RIGHT' | 'LEFT' = hud
+    ? hud.scores[hud.server] % 2 === 0
+      ? 'RIGHT'
+      : 'LEFT'
+    : 'RIGHT';
+  const onlineStageStatus = hud
+    ? formatStageStatus(
+        hud.phase,
+        hud.isMyTurnToServe,
+        onlineServiceCourt,
+        hud.lastLineCall,
+        touchActive,
+      )
+    : null;
 
   const requiredPlayers = hud?.matchMode === 'doubles' ? 4 : 2;
   const teamALabel =
@@ -307,6 +380,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             </span>
             <span className="mobile-capsule-meta">
               {hud.roomCode || 'LIVE'} · {hud.networkStats.pingMs}ms
+              {hud.matchMode === 'doubles' ? ` · ${onlineAiLabel}` : ''}
             </span>
           </div>
 
@@ -347,14 +421,21 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
                   onClick={() => handleCameraChange('chase')}
                 >
-                  追尾視角
+                  追尾
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
+                  onClick={() => handleCameraChange('first_person')}
+                >
+                  第一人稱
                 </button>
                 <button
                   type="button"
                   className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
                   onClick={() => handleCameraChange('broadcast')}
                 >
-                  轉播視角
+                  轉播
                 </button>
                 <button
                   type="button"
@@ -365,6 +446,22 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   {hud.assistLocked
                     ? '🔒 手動房'
                     : `輔助：${formatAssistModeLabel(hud.assistMode as FootworkAssistMode)}`}
+                </button>
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
+                  onClick={() => handleLandingStyleChange('soft_realistic')}
+                >
+                  柔和光暈
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
+                  onClick={() => handleLandingStyleChange('shadow_only')}
+                >
+                  僅真實陰影
                 </button>
               </div>
               <div className="cam-row">
@@ -428,6 +525,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           <span className="rule-pill">
             {hud?.rulePresetId === 'BWF_15' ? 'BWF 15' : 'BWF 21'}
           </span>
+          {hud?.matchMode === 'doubles' && <span className="rule-pill">{onlineAiLabel}</span>}
           <span className="fps-badge">{fps} FPS</span>
         </div>
 
@@ -491,16 +589,23 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             className={`btn ${cameraMode === 'chase' ? 'btn-active' : ''}`}
             onClick={() => handleCameraChange('chase')}
           >
-            追尾 [1]
+            {formatUiText('追尾 [1]', '追尾', touchActive)}
+          </button>
+          <button
+            type="button"
+            className={`btn ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
+            onClick={() => handleCameraChange('first_person')}
+          >
+            {formatUiText('第一人稱 [2]', '第一人稱', touchActive)}
           </button>
           <button
             type="button"
             className={`btn ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
             onClick={() => handleCameraChange('broadcast')}
           >
-            轉播 [2]
+            {formatUiText('轉播 [3]', '轉播', touchActive)}
           </button>
-          {hud?.debugEdgeEnabled && hud.mySlotId === 'playerA1' && (
+          {!touchActive && hud?.debugEdgeEnabled && hud.mySlotId === 'playerA1' && (
             <button
               type="button"
               className="btn"
@@ -522,14 +627,22 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           >
             {hud?.assistLocked
               ? '🔒 純手動房'
-              : `輔助：${formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)} [B]`}
+              : formatUiText(
+                  `輔助：${formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)} [B]`,
+                  `輔助：${formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)}`,
+                  touchActive,
+                )}
           </button>
           {hud && !hud.assistLocked && hud.assistMode === 'assisted' && (
             <button
               type="button"
               className={`btn btn-compact ${hud.autoSplitEnabled ? 'btn-active' : ''}`}
               onClick={() => netClientRef.current?.setAutoSplitEnabled(!hud.autoSplitEnabled)}
-              title="新手模式可選：自動觸發 50% 啟動步（手動 Q/Shift 仍享 100% 加成）"
+              title={formatUiText(
+                '新手模式可選：自動觸發 50% 啟動步（手動 Q/Shift 仍享 100% 加成）',
+                '新手模式可選：自動觸發 50% 啟動步（手動按鈕仍享 100% 加成）',
+                touchActive,
+              )}
             >
               自動啟動步 {hud.autoSplitEnabled ? '開' : '關'}
             </button>
@@ -538,9 +651,9 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             type="button"
             className={`btn ${touchActive ? 'btn-active' : ''}`}
             onClick={toggleTouchPreview}
-            title="切換橫屏雙手觸控操作介面預覽 [T]"
+            title="切換橫屏雙手觸控操作介面"
           >
-            觸控 [T]
+            {formatUiText('觸控 [T]', '切回鍵鼠', touchActive)}
           </button>
         </div>
 
@@ -554,7 +667,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               viewportRef.current?.setAudioMuted(next);
             }}
           >
-            {muted ? '🔇 靜音 [M]' : '🔊 3D 音效 [M]'}
+            {formatUiText(
+              muted ? '🔇 靜音 [M]' : '🔊 3D 音效 [M]',
+              muted ? '🔇 靜音' : '🔊 3D 音效',
+              touchActive,
+            )}
           </button>
           <input
             type="range"
@@ -573,7 +690,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
         <div className="cam-row">
           <span className="bar-label">球體倍率：</span>
-          {([1.0, 1.5, 1.85, 2.2] as const).map((sc) => (
+          {([1.0, 1.5, 2.0, 2.2] as const).map((sc) => (
             <button
               key={sc}
               type="button"
@@ -583,9 +700,26 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                 viewportRef.current?.setShuttleScale(sc);
               }}
             >
-              {sc === 1.85 ? '1.85x' : `${sc.toFixed(1)}x`}
+              {`${sc.toFixed(1)}x`}
             </button>
           ))}
+        </div>
+        <div className="cam-row">
+          <span className="bar-label">落點標記：</span>
+          <button
+            type="button"
+            className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
+            onClick={() => handleLandingStyleChange('soft_realistic')}
+          >
+            柔和擬真
+          </button>
+          <button
+            type="button"
+            className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
+            onClick={() => handleLandingStyleChange('shadow_only')}
+          >
+            僅真實陰影
+          </button>
         </div>
         <div className="cam-row">
           <span className="bar-label">畫質：</span>
@@ -656,7 +790,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               className="btn btn-compact"
               onClick={() => setShowNetDebug((v) => !v)}
             >
-              {showNetDebug ? '收合 [N]' : '展開 [N]'}
+              {formatUiText(showNetDebug ? '收合 [N]' : '展開 [N]', showNetDebug ? '收合' : '展開', touchActive)}
             </button>
           </div>
           {showNetDebug && (
@@ -758,7 +892,9 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               {hud.lineJudgeAnnouncement}
             </div>
           )}
-          <div className="challenge-sub">{hud.pointBanner}</div>
+          <div className="challenge-sub">
+            {formatUiText(hud.pointBanner ?? '', hud.pointBanner ?? '', touchActive)}
+          </div>
           {hud.lastLineCall?.isChallengeable && (
             <>
               <div className="challenge-timer-bg">
@@ -778,14 +914,18 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   disabled={!hud.canMyChallenge}
                   onClick={() => netClientRef.current?.requestChallenge()}
                 >
-                  提出鷹眼挑戰 [V]（剩 {hud.challengesRemaining[hud.mySlot]} 次）
+                  {formatUiText(
+                    `提出鷹眼挑戰 [V]（剩 ${hud.challengesRemaining[hud.mySlot]} 次）`,
+                    `提出鷹眼挑戰（剩 ${hud.challengesRemaining[hud.mySlot]} 次）`,
+                    touchActive,
+                  )}
                 </button>
                 <button
                   type="button"
                   className="btn"
                   onClick={() => netClientRef.current?.skipWait()}
                 >
-                  跳過繼續 [Space]
+                  {formatUiText('跳過繼續 [Space]', '跳過繼續', touchActive)}
                 </button>
               </div>
             </>
@@ -836,7 +976,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             className="btn btn-primary"
             onClick={() => netClientRef.current?.skipWait()}
           >
-            繼續比賽 [Space]
+            {formatUiText('繼續比賽 [Space]', '繼續比賽', touchActive)}
           </button>
         </div>
       )}
@@ -862,8 +1002,12 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
       )}
 
-      {(hud?.phase === 'SERVE_READY' || hud?.phase === 'IN_RALLY') && hud.pointBanner && (
-        <div className="hud-card center-banner">{hud.pointBanner}</div>
+      {onlineStageStatus && <div className="stage-status-pill">{onlineStageStatus}</div>}
+
+      {toastMsg && (
+        <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
+          {toastMsg.text}
+        </div>
       )}
 
       <ChargeArcHUD
@@ -903,60 +1047,36 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           />
         </div>
         <div className={`split-pill ${splitBadge.cls}`}>{splitBadge.text}</div>
-        {hud?.isHoldingSwing && (
-          <div className="hold-bar-wrap">
-            <span>
-              {hud.holdPreviewLabel ? `【${hud.holdPreviewLabel}】 ` : ''}
-              {hud.holdChargeZone === 'overcharge'
-                ? '⚠ 過蓄失誤／超程風險'
-                : hud.holdChargeZone === 'sweet_power'
-                  ? '★ 黃金發力區 Sweet Zone'
-                  : `蓄力控點 ${Math.round(hud.holdChargeRatio * 100)}%`}
-            </span>
-            <div className="hold-bar-bg">
-              <div
-                className="hold-bar-fill"
-                style={{
-                  width: `${Math.round(hud.holdChargeRatio * 100)}%`,
-                  background:
-                    hud.holdChargeZone === 'overcharge'
-                      ? '#f97316'
-                      : hud.holdChargeZone === 'sweet_power'
-                        ? '#facc15'
-                        : '#34d399',
-                }}
-              />
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Bottom-Right: Collapsible Keybind Guide */}
-      <div className="hud-card hud-bottom-right">
-        <div className="panel-heading">
-          <span>操作按鍵說明（鍵鼠／手把）</span>
-          <button
-            type="button"
-            className="btn btn-compact"
-            onClick={() => setShowKeyGuide((v) => !v)}
-          >
-            {showKeyGuide ? '收合 [H]' : '展開 [H]'}
-          </button>
-        </div>
-        {showKeyGuide && (
-          <div className="key-guide-grid">
-            <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>場地移動（Client Prediction）</div>
-            <div><kbd>Shift</kbd> / <kbd>Q</kbd></div><div>啟動步 Split-Step / 移動中跨步</div>
-            <div><kbd>E</kbd> / <kbd>Space</kbd></div><div>魚躍撲救 / 跳殺（倒數時跳過）</div>
-            <div><kbd>滑鼠左鍵</kbd></div><div>攻擊（撲球／殺球／平抽）</div>
-            <div><kbd>滑鼠中鍵</kbd> / <kbd>F</kbd></div><div>高遠球／挑球</div>
-            <div><kbd>滑鼠右鍵</kbd> / <kbd>X</kbd></div><div>過渡／小球（依位置判定）</div>
-            <div><kbd>長按蓄力</kbd></div><div>全鍵蓄力＋停頓假動作（切鍵變招）</div>
-            <div><kbd>V</kbd> / <kbd>N</kbd></div><div>同步鷹眼挑戰 / 收合網路除錯</div>
-            <div><kbd>T</kbd> / <kbd>B</kbd> / <kbd>M</kbd> / <kbd>O</kbd></div><div>觸控 / 輔助 / 靜音 / 效能</div>
+      {/* Bottom-Right: Collapsible Keybind Guide (hidden in touch mode) */}
+      {!touchActive && (
+        <div className="hud-card hud-bottom-right">
+          <div className="panel-heading">
+            <span>操作按鍵說明（鍵鼠／手把）</span>
+            <button
+              type="button"
+              className="btn btn-compact"
+              onClick={() => setShowKeyGuide((v) => !v)}
+            >
+              {showKeyGuide ? '收合 [H]' : '展開 [H]'}
+            </button>
           </div>
-        )}
-      </div>
+          {showKeyGuide && (
+            <div className="key-guide-grid">
+              <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>場地移動（Client Prediction）</div>
+              <div><kbd>Shift</kbd> / <kbd>Q</kbd></div><div>啟動步 Split-Step / 移動中跨步</div>
+              <div><kbd>E</kbd> / <kbd>Space</kbd></div><div>魚躍撲救 / 跳殺（倒數時跳過）</div>
+              <div><kbd>滑鼠左鍵</kbd></div><div>攻擊（撲球／殺球／平抽）</div>
+              <div><kbd>滑鼠中鍵</kbd> / <kbd>F</kbd></div><div>高遠球／挑球</div>
+              <div><kbd>滑鼠右鍵</kbd> / <kbd>X</kbd></div><div>過渡／小球（依位置判定）</div>
+              <div><kbd>長按蓄力</kbd></div><div>全鍵蓄力＋停頓假動作（切鍵變招）</div>
+              <div><kbd>V</kbd> / <kbd>N</kbd></div><div>同步鷹眼挑戰 / 收合網路除錯</div>
+              <div><kbd>T</kbd> / <kbd>B</kbd> / <kbd>M</kbd> / <kbd>O</kbd></div><div>觸控 / 輔助 / 靜音 / 效能</div>
+            </div>
+          )}
+        </div>
+      )}
 
       {touchActive &&
         hud &&

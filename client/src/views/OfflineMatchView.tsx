@@ -1,10 +1,13 @@
-import type {
-  AIDifficulty,
-  FootworkAssistMode,
-  HitQuality,
-  LineJudgeMode,
-  MatchMode,
-  RulePresetId,
+import {
+  AI_DIFFICULTY_META,
+  AI_DIFFICULTY_ORDER,
+  normalizeAiDifficulty,
+  type AiDifficulty,
+  type FootworkAssistMode,
+  type HitQuality,
+  type LineJudgeMode,
+  type MatchMode,
+  type RulePresetId,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
@@ -25,7 +28,14 @@ import {
   loadGraphicsQuality,
   saveGraphicsQuality,
 } from '../scene/GraphicsQualityManager.js';
+import {
+  type LandingIndicatorStyle,
+  loadLandingIndicatorStyle,
+} from '../scene/footworkAssistVisuals.js';
+import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
 import type { PerfMetrics } from '../utils/perfTracker.js';
+import { ToastController, type ToastMessage } from '../utils/toastManager.js';
+import { formatStageStatus, formatUiText } from '../utils/uiCopy.js';
 import { formatAssistModeLabel } from '../assist/footworkAssist.js';
 import {
   formatShotCategoryLabel,
@@ -37,6 +47,7 @@ import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
 
 export interface OfflineMatchViewProps {
   initialMatchMode?: MatchMode;
+  initialAiDifficulty?: AiDifficulty;
   onSwitchMode: (mode: 'lobby' | 'sandbox') => void;
 }
 
@@ -90,7 +101,7 @@ const INITIAL_HUD: MatchHUDState = {
   holdChargeZone: 'controllable',
   lastHitFeedback: null,
   shuttleSpeedKmh: 0,
-  aiDifficulty: 'normal',
+  aiDifficulty: 'INTERMEDIATE',
   gamepadConnected: false,
   assistMode: 'standard',
   autoSplitEnabled: true,
@@ -119,6 +130,7 @@ function ChallengePips({ count, total = 2 }: { count: number; total?: number }) 
 
 export function OfflineMatchView({
   initialMatchMode = 'singles',
+  initialAiDifficulty,
   onSwitchMode,
 }: OfflineMatchViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -139,7 +151,15 @@ export function OfflineMatchView({
   });
   const [fps, setFps] = useState<number>(60);
   const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
-  const [difficulty, setDifficulty] = useState<AIDifficulty>('normal');
+  const [difficulty, setDifficulty] = useState<AiDifficulty>(() =>
+    normalizeAiDifficulty(initialAiDifficulty ?? loadAiDifficulty()),
+  );
+  const [landingStyle, setLandingStyle] = useState<LandingIndicatorStyle>(() =>
+    loadLandingIndicatorStyle(),
+  );
+  const toastController = useMemo(() => new ToastController(2000), []);
+  const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
+  const lastAnnouncementRef = useRef<string | null>(null);
   const [draftMatchMode, setDraftMatchMode] = useState<MatchMode>(initialMatchMode);
   const [draftRulePreset, setDraftRulePreset] = useState<RulePresetId>('BWF_21');
   const [draftLineJudgeMode, setDraftLineJudgeMode] = useState<LineJudgeMode>('realistic');
@@ -164,7 +184,7 @@ export function OfflineMatchView({
   const [shuttleScale, setShuttleScale] = useState<number>(() =>
     resolveEffectiveInputMode(loadInputModePreference()) === 'touch' ||
     (typeof window !== 'undefined' && (window.innerWidth <= 960 || window.innerHeight <= 540))
-      ? 1.85
+      ? 2.0
       : 1.5,
   );
 
@@ -207,6 +227,29 @@ export function OfflineMatchView({
   const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
 
   useEffect(() => {
+    const unsub = toastController.subscribe(setToastMsg);
+    return () => {
+      unsub();
+      toastController.dispose();
+    };
+  }, [toastController]);
+
+  useEffect(() => {
+    if (hud.phase === 'IN_RALLY' || hud.phase === 'SERVE_READY' || hud.phase === 'MATCH_OVER') {
+      toastController.clear();
+      lastAnnouncementRef.current = null;
+      return;
+    }
+    const ann = hud.lineJudgeAnnouncement;
+    if (ann && ann !== lastAnnouncementRef.current) {
+      lastAnnouncementRef.current = ann;
+      const clean = formatUiText(ann, ann, touchActive);
+      const tone = /出界|掛網|違例|OUT/.test(clean) ? 'warning' : 'info';
+      toastController.show(clean, tone);
+    }
+  }, [hud.phase, hud.lineJudgeAnnouncement, touchActive, toastController]);
+
+  useEffect(() => {
     const host = hostRef.current;
     if (!host) return;
     const viewport = new OfflineMatchViewport(
@@ -222,7 +265,9 @@ export function OfflineMatchView({
       initialMatchMode,
     );
     viewportRef.current = viewport;
+    viewport.setAIDifficulty(difficulty);
     viewport.setShuttleScale(shuttleScale);
+    viewport.setLandingIndicatorStyle(landingStyle);
     return () => {
       viewport.attachTouchController(null);
       viewport.dispose();
@@ -251,9 +296,15 @@ export function OfflineMatchView({
     viewportRef.current?.setCameraMode(mode);
   };
 
-  const handleDifficultyChange = (diff: AIDifficulty) => {
+  const handleDifficultyChange = (diff: AiDifficulty) => {
     setDifficulty(diff);
+    saveAiDifficulty(diff);
     viewportRef.current?.setAIDifficulty(diff);
+  };
+
+  const handleLandingStyleChange = (style: LandingIndicatorStyle) => {
+    setLandingStyle(style);
+    viewportRef.current?.setLandingIndicatorStyle(style);
   };
 
   const handleApplyRulesAndRestart = (
@@ -301,12 +352,13 @@ export function OfflineMatchView({
       } else if (e.code === 'Digit1') {
         handleCameraChange('chase');
       } else if (e.code === 'Digit2') {
+        handleCameraChange('first_person');
+      } else if (e.code === 'Digit3') {
         handleCameraChange('broadcast');
       } else if (e.code === 'KeyC') {
+        const cur = viewportRef.current?.getCameraMode() ?? 'chase';
         const next: CameraMode =
-          (viewportRef.current?.getCameraMode() ?? 'chase') === 'chase'
-            ? 'broadcast'
-            : 'chase';
+          cur === 'chase' ? 'first_person' : cur === 'first_person' ? 'broadcast' : 'chase';
         handleCameraChange(next);
       }
     };
@@ -325,7 +377,32 @@ export function OfflineMatchView({
             ? { text: '跨步救球硬直中', cls: 'split-missed' }
             : hud.footworkAction === 'dive'
               ? { text: '魚躍撲救硬直中', cls: 'split-missed' }
-              : { text: '待命（對手擊球瞬間按 Shift / Q）', cls: 'split-idle' };
+              : {
+                  text: formatUiText(
+                    '待命（對手擊球瞬間按 Shift / Q）',
+                    '待命（對手擊球前點啟動步）',
+                    touchActive,
+                  ),
+                  cls: 'split-idle',
+                };
+
+  const activeAiDiff = normalizeAiDifficulty(hud.aiDifficulty);
+  const aiBadgeLabel = AI_DIFFICULTY_META[activeAiDiff].capsuleLabel;
+  const serviceCourt: 'RIGHT' | 'LEFT' =
+    hud.matchMode === 'doubles'
+      ? hud.doublesCourtSide[hud.activeServerSlot] === 'left'
+        ? 'LEFT'
+        : 'RIGHT'
+      : (hud.server === 'human' ? hud.humanScore : hud.aiScore) % 2 === 0
+        ? 'RIGHT'
+        : 'LEFT';
+  const stageStatus = formatStageStatus(
+    hud.phase,
+    hud.isHumanTurnToServe,
+    serviceCourt,
+    hud.lastLineCall,
+    touchActive,
+  );
 
   const lastHit = hud.lastHitFeedback;
   const qMeta = lastHit ? qualityMeta(lastHit.quality) : null;
@@ -352,7 +429,7 @@ export function OfflineMatchView({
             <span className="mobile-capsule-side">
               <span className="mobile-capsule-score">{hud.aiScore}</span>
               <span className="mobile-capsule-games">{hud.aiGamesWon}</span>
-              <span>AI</span>
+              <span>{aiBadgeLabel}</span>
               <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
             </span>
             <span className="mobile-capsule-meta">G{hud.currentGame}</span>
@@ -393,14 +470,21 @@ export function OfflineMatchView({
                   className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
                   onClick={() => handleCameraChange('chase')}
                 >
-                  追尾視角
+                  追尾
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
+                  onClick={() => handleCameraChange('first_person')}
+                >
+                  第一人稱
                 </button>
                 <button
                   type="button"
                   className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
                   onClick={() => handleCameraChange('broadcast')}
                 >
-                  轉播視角
+                  轉播
                 </button>
                 <button
                   type="button"
@@ -408,6 +492,34 @@ export function OfflineMatchView({
                   onClick={() => viewportRef.current?.cycleAssistMode()}
                 >
                   輔助：{formatAssistModeLabel(hud.assistMode)}
+                </button>
+              </div>
+              <div className="cam-row">
+                {AI_DIFFICULTY_ORDER.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`btn btn-compact ${difficulty === d ? 'btn-active' : ''}`}
+                    onClick={() => handleDifficultyChange(d)}
+                  >
+                    {AI_DIFFICULTY_META[d].label}
+                  </button>
+                ))}
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
+                  onClick={() => handleLandingStyleChange('soft_realistic')}
+                >
+                  柔和光暈
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
+                  onClick={() => handleLandingStyleChange('shadow_only')}
+                >
+                  僅真實陰影
                 </button>
               </div>
               <div className="cam-row">
@@ -479,6 +591,7 @@ export function OfflineMatchView({
             {hud.matchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
           </span>
           <span className="rule-pill">{hud.rulePresetId === 'BWF_21' ? 'BWF 21' : 'BWF 15'}</span>
+          <span className="rule-pill">{aiBadgeLabel}</span>
           <span className="fps-badge">{fps} FPS</span>
           {hud.gamepadConnected && <span className="gamepad-badge">手把</span>}
         </div>
@@ -535,46 +648,61 @@ export function OfflineMatchView({
             className={`btn ${cameraMode === 'chase' ? 'btn-active' : ''}`}
             onClick={() => handleCameraChange('chase')}
           >
-            追尾 [1]
+            {formatUiText('追尾 [1]', '追尾', touchActive)}
+          </button>
+          <button
+            type="button"
+            className={`btn ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
+            onClick={() => handleCameraChange('first_person')}
+          >
+            {formatUiText('第一人稱 [2]', '第一人稱', touchActive)}
           </button>
           <button
             type="button"
             className={`btn ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
             onClick={() => handleCameraChange('broadcast')}
           >
-            轉播 [2]
+            {formatUiText('轉播 [3]', '轉播', touchActive)}
           </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => viewportRef.current?.triggerDebugEdgeShot()}
-            title="快速測試邊緣球與鷹眼挑戰"
-          >
-            測邊緣球 [G]
-          </button>
-          <button
-            type="button"
-            className="btn"
-            onClick={() => viewportRef.current?.triggerDebugHighClear()}
-            title="發射 11.5 m 高遠球測試防出框智慧攝影機"
-          >
-            測高遠球 [L]
-          </button>
+          {!touchActive && (
+            <>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => viewportRef.current?.triggerDebugEdgeShot()}
+                title="快速測試邊緣球與鷹眼挑戰"
+              >
+                測邊緣球 [G]
+              </button>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => viewportRef.current?.triggerDebugHighClear()}
+                title="發射 11.5 m 高遠球測試防出框智慧攝影機"
+              >
+                測高遠球 [L]
+              </button>
+            </>
+          )}
           <button
             type="button"
             className={`btn ${hud.assistMode !== 'off' ? 'btn-active' : ''}`}
             onClick={() => viewportRef.current?.cycleAssistMode()}
             title="切換三段式步伐輔助（關閉 / 標準 / 新手）"
           >
-            輔助：{formatAssistModeLabel(hud.assistMode)} [B]
+            {formatUiText(
+              `輔助：${formatAssistModeLabel(hud.assistMode)} [B]`,
+              `輔助：${formatAssistModeLabel(hud.assistMode)}`,
+              touchActive,
+            )}
           </button>
           <button
             type="button"
             className={`btn ${touchActive ? 'btn-active' : ''}`}
             onClick={toggleTouchPreview}
-            title="切換橫屏雙手觸控操作介面預覽 [T]"
+            title="切換橫屏雙手觸控操作介面"
           >
-            觸控 [T]
+            {formatUiText('觸控 [T]', '切回鍵鼠', touchActive)}
           </button>
         </div>
 
@@ -588,7 +716,11 @@ export function OfflineMatchView({
               viewportRef.current?.setAudioMuted(next);
             }}
           >
-            {muted ? '🔇 靜音 [M]' : '🔊 3D 音效 [M]'}
+            {formatUiText(
+              muted ? '🔇 靜音 [M]' : '🔊 3D 音效 [M]',
+              muted ? '🔇 靜音' : '🔊 3D 音效',
+              touchActive,
+            )}
           </button>
           <input
             type="range"
@@ -675,17 +807,38 @@ export function OfflineMatchView({
               </div>
             )}
             <div className="cam-row">
-              <span className="bar-label">AI：</span>
-              {(['easy', 'normal', 'pro'] as const).map((d) => (
+              <span className="bar-label">AI 強度：</span>
+              {AI_DIFFICULTY_ORDER.map((d) => (
                 <button
                   key={d}
                   type="button"
                   className={`btn ${difficulty === d ? 'btn-active' : ''}`}
                   onClick={() => handleDifficultyChange(d)}
+                  title={AI_DIFFICULTY_META[d].description}
                 >
-                  {d === 'easy' ? '初學' : d === 'normal' ? '進階' : '競技'}
+                  {AI_DIFFICULTY_META[d].label}
                 </button>
               ))}
+            </div>
+            <div className="meta-strip">
+              <span>{AI_DIFFICULTY_META[difficulty].description}</span>
+            </div>
+            <div className="cam-row">
+              <span className="bar-label">落點標記：</span>
+              <button
+                type="button"
+                className={`btn ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
+                onClick={() => handleLandingStyleChange('soft_realistic')}
+              >
+                柔和擬真
+              </button>
+              <button
+                type="button"
+                className={`btn ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
+                onClick={() => handleLandingStyleChange('shadow_only')}
+              >
+                僅真實陰影
+              </button>
             </div>
             <div className="cam-row">
               <span className="bar-label">步伐輔助：</span>
@@ -707,7 +860,13 @@ export function OfflineMatchView({
                   checked={hud.autoSplitEnabled}
                   onChange={(e) => viewportRef.current?.setAutoSplitEnabled(e.target.checked)}
                 />
-                <span>基礎自動啟動步（50% 加成；手動 Q/Shift 仍享 100%）</span>
+                <span>
+                  {formatUiText(
+                    '基礎自動啟動步（50% 加成；手動 Q/Shift 仍享 100%）',
+                    '基礎自動啟動步（50% 加成；手動按鈕仍享 100%）',
+                    touchActive,
+                  )}
+                </span>
               </label>
             )}
             <div className="cam-row">
@@ -748,7 +907,7 @@ export function OfflineMatchView({
             </div>
             <div className="cam-row">
               <span className="bar-label">球體縮放：</span>
-              {([1.0, 1.5, 1.85, 2.2] as const).map((sc) => (
+              {([1.0, 1.5, 2.0, 2.2] as const).map((sc) => (
                 <button
                   key={sc}
                   type="button"
@@ -758,7 +917,7 @@ export function OfflineMatchView({
                     viewportRef.current?.setShuttleScale(sc);
                   }}
                 >
-                  {sc === 1.85 ? '1.85x' : `${sc.toFixed(1)}x`}
+                  {`${sc.toFixed(1)}x`}
                 </button>
               ))}
             </div>
@@ -838,7 +997,9 @@ export function OfflineMatchView({
               {hud.lineJudgeAnnouncement}
             </div>
           )}
-          <div className="challenge-sub">{hud.pointBanner}</div>
+          <div className="challenge-sub">
+            {formatUiText(hud.pointBanner ?? '', hud.pointBanner ?? '', touchActive)}
+          </div>
           {hud.lastLineCall?.isChallengeable && (
             <>
               <div className="challenge-timer-bg">
@@ -858,14 +1019,18 @@ export function OfflineMatchView({
                   disabled={!hud.canHumanChallenge}
                   onClick={() => viewportRef.current?.requestHumanChallenge()}
                 >
-                  提出鷹眼挑戰 [V]（剩 {hud.humanChallenges} 次）
+                  {formatUiText(
+                    `提出鷹眼挑戰 [V]（剩 ${hud.humanChallenges} 次）`,
+                    `提出鷹眼挑戰（剩 ${hud.humanChallenges} 次）`,
+                    touchActive,
+                  )}
                 </button>
                 <button
                   type="button"
                   className="btn"
                   onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
                 >
-                  跳過繼續 [Space]
+                  {formatUiText('跳過繼續 [Space]', '跳過繼續', touchActive)}
                 </button>
               </div>
             </>
@@ -916,7 +1081,7 @@ export function OfflineMatchView({
             className="btn btn-primary"
             onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
           >
-            繼續比賽 [Space]
+            {formatUiText('繼續比賽 [Space]', '繼續比賽', touchActive)}
           </button>
         </div>
       )}
@@ -937,8 +1102,12 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {(hud.phase === 'SERVE_READY' || hud.phase === 'IN_RALLY') && hud.pointBanner && (
-        <div className="hud-card center-banner">{hud.pointBanner}</div>
+      {stageStatus && <div className="stage-status-pill">{stageStatus}</div>}
+
+      {toastMsg && (
+        <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
+          {toastMsg.text}
+        </div>
       )}
 
       <ChargeArcHUD
@@ -978,61 +1147,37 @@ export function OfflineMatchView({
           />
         </div>
         <div className={`split-pill ${splitBadge.cls}`}>{splitBadge.text}</div>
-        {hud.isHoldingSwing && (
-          <div className="hold-bar-wrap">
-            <span>
-              {hud.holdPreviewLabel ? `【${hud.holdPreviewLabel}】 ` : ''}
-              {hud.holdChargeZone === 'overcharge'
-                ? '⚠ 過蓄失誤／超程風險'
-                : hud.holdChargeZone === 'sweet_power'
-                  ? '★ 黃金發力區 Sweet Zone'
-                  : `蓄力控點 ${Math.round(hud.holdChargeRatio * 100)}%`}
-            </span>
-            <div className="hold-bar-bg">
-              <div
-                className="hold-bar-fill"
-                style={{
-                  width: `${Math.round(hud.holdChargeRatio * 100)}%`,
-                  background:
-                    hud.holdChargeZone === 'overcharge'
-                      ? '#f97316'
-                      : hud.holdChargeZone === 'sweet_power'
-                        ? '#facc15'
-                        : '#34d399',
-                }}
-              />
-            </div>
-          </div>
-        )}
       </div>
 
-      {/* Bottom-Right: Collapsible Controls Cheat Sheet */}
-      <div className="hud-card hud-bottom-right">
-        <div className="panel-heading">
-          <span>操作按鍵說明（鍵鼠／手把）</span>
-          <button
-            type="button"
-            className="btn btn-compact"
-            onClick={() => setShowKeyGuide((v) => !v)}
-          >
-            {showKeyGuide ? '收合 [H]' : '展開 [H]'}
-          </button>
-        </div>
-        {showKeyGuide && (
-          <div className="key-guide-grid">
-            <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>場地移動（具慣性）</div>
-            <div><kbd>Shift</kbd> / <kbd>Q</kbd></div><div>啟動步 Split-Step / 移動中跨步</div>
-            <div><kbd>E</kbd> / <kbd>Space</kbd></div><div>魚躍撲救 / 跳殺（倒數時跳過）</div>
-            <div><kbd>滑鼠左鍵</kbd></div><div>攻擊（撲球／殺球／平抽）</div>
-            <div><kbd>滑鼠中鍵</kbd> / <kbd>F</kbd></div><div>高遠球／挑球</div>
-            <div><kbd>滑鼠右鍵</kbd> / <kbd>X</kbd></div><div>過渡／小球（依位置判定）</div>
-            <div><kbd>長按蓄力</kbd></div><div>全鍵蓄力＋停頓假動作（切鍵變招）</div>
-            <div><kbd>V</kbd> / <kbd>G</kbd></div><div>鷹眼挑戰 / 3段測試球（含離譜判決）</div>
-            <div><kbd>B</kbd> / <kbd>L</kbd></div><div>切換步伐輔助 / 高遠球視野測試</div>
-            <div><kbd>T</kbd> / <kbd>M</kbd> / <kbd>O</kbd></div><div>觸控疊層預覽 / 靜音 / 效能面板</div>
+      {/* Bottom-Right: Collapsible Controls Cheat Sheet (hidden completely in touch mode) */}
+      {!touchActive && (
+        <div className="hud-card hud-bottom-right">
+          <div className="panel-heading">
+            <span>操作按鍵說明（鍵鼠／手把）</span>
+            <button
+              type="button"
+              className="btn btn-compact"
+              onClick={() => setShowKeyGuide((v) => !v)}
+            >
+              {showKeyGuide ? '收合 [H]' : '展開 [H]'}
+            </button>
           </div>
-        )}
-      </div>
+          {showKeyGuide && (
+            <div className="key-guide-grid">
+              <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>場地移動（具慣性）</div>
+              <div><kbd>Shift</kbd> / <kbd>Q</kbd></div><div>啟動步 Split-Step / 移動中跨步</div>
+              <div><kbd>E</kbd> / <kbd>Space</kbd></div><div>魚躍撲救 / 跳殺（倒數時跳過）</div>
+              <div><kbd>滑鼠左鍵</kbd></div><div>攻擊（撲球／殺球／平抽）</div>
+              <div><kbd>滑鼠中鍵</kbd> / <kbd>F</kbd></div><div>高遠球／挑球</div>
+              <div><kbd>滑鼠右鍵</kbd> / <kbd>X</kbd></div><div>過渡／小球（依位置判定）</div>
+              <div><kbd>長按蓄力</kbd></div><div>全鍵蓄力＋停頓假動作（切鍵變招）</div>
+              <div><kbd>V</kbd> / <kbd>G</kbd></div><div>鷹眼挑戰 / 3段測試球（含離譜判決）</div>
+              <div><kbd>B</kbd> / <kbd>L</kbd></div><div>切換步伐輔助 / 高遠球視野測試</div>
+              <div><kbd>T</kbd> / <kbd>M</kbd> / <kbd>O</kbd></div><div>觸控疊層預覽 / 靜音 / 效能面板</div>
+            </div>
+          )}
+        </div>
+      )}
 
       {touchActive &&
         (hud.phase === 'SERVE_READY' ||

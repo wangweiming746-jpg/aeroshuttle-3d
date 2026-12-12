@@ -1,7 +1,8 @@
-import type { MatchMode } from '@aeroshuttle/shared';
+import type { AiDifficulty, MatchMode } from '@aeroshuttle/shared';
 import { useEffect, useState } from 'react';
 import { OrientationGuard } from './components/OrientationGuard.js';
 import { enterFullscreenLandscape, onHardwareBackButton } from './platform/NativeBridge.js';
+import { loadAiDifficulty, saveAiDifficulty } from './utils/aiDifficultyStorage.js';
 import { LobbyView, type OnlineLaunchIntent } from './views/LobbyView.js';
 import { OfflineMatchView } from './views/OfflineMatchView.js';
 import { OnlineMatchView } from './views/OnlineMatchView.js';
@@ -12,6 +13,7 @@ type ActiveRoute = 'lobby' | 'offline' | 'sandbox' | 'online';
 export function App() {
   const [route, setRoute] = useState<ActiveRoute>('lobby');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
+  const [offlineAiDifficulty, setOfflineAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
   const [onlineIntent, setOnlineIntent] = useState<OnlineLaunchIntent | null>(null);
   const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
 
@@ -54,8 +56,10 @@ export function App() {
 
   let content = (
     <LobbyView
-      onEnterOffline={(mMode) => {
+      onEnterOffline={(mMode, aiDiff) => {
         setOfflineMatchMode(mMode);
+        setOfflineAiDifficulty(aiDiff);
+        saveAiDifficulty(aiDiff);
         setRoute('offline');
       }}
       onEnterSandbox={() => setRoute('sandbox')}
@@ -70,6 +74,7 @@ export function App() {
     content = (
       <OfflineMatchView
         initialMatchMode={offlineMatchMode}
+        initialAiDifficulty={offlineAiDifficulty}
         onSwitchMode={(next) => setRoute(next === 'sandbox' ? 'sandbox' : 'lobby')}
       />
     );

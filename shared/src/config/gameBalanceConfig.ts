@@ -36,6 +36,20 @@ export interface FootworkAndAssistBalanceConfig {
   assistHysteresisM: number;
 }
 
+export type AiDifficulty = 'NOVICE' | 'INTERMEDIATE' | 'PRO' | 'MASTER';
+
+export interface AiDifficultyProfileConfig {
+  reactionDelayMs: number;
+  moveSpeedMult: number;
+  sidelineInsetM: number;
+  smashConvertRate: number;
+  minNetClearanceM: number;
+  netShotMinClearanceM: number;
+  unforcedNetFaultMaxRate: number;
+  recoveryDelaySec: number;
+  sweetSpotJitter: number;
+}
+
 export interface RulesAndJudgeBalanceConfig {
   bwf21Target: number;
   bwf21Cap: number;
@@ -56,10 +70,58 @@ export interface GameBalanceConfig {
   shotBalance: ShotBalanceConfig;
   footworkAndAssist: FootworkAndAssistBalanceConfig;
   rulesAndJudge: RulesAndJudgeBalanceConfig;
+  aiDifficultyProfiles: Record<AiDifficulty, AiDifficultyProfileConfig>;
 }
 
+export const AI_DIFFICULTY_PROFILES_DEFAULT: Record<AiDifficulty, AiDifficultyProfileConfig> = {
+  NOVICE: {
+    reactionDelayMs: 320,
+    moveSpeedMult: 0.72,
+    sidelineInsetM: 0.9,
+    smashConvertRate: 0.15,
+    minNetClearanceM: 0.16,
+    netShotMinClearanceM: 0.08,
+    unforcedNetFaultMaxRate: 0.06,
+    recoveryDelaySec: 0.35,
+    sweetSpotJitter: 0.32,
+  },
+  INTERMEDIATE: {
+    reactionDelayMs: 210,
+    moveSpeedMult: 0.85,
+    sidelineInsetM: 0.55,
+    smashConvertRate: 0.42,
+    minNetClearanceM: 0.12,
+    netShotMinClearanceM: 0.07,
+    unforcedNetFaultMaxRate: 0.035,
+    recoveryDelaySec: 0.16,
+    sweetSpotJitter: 0.2,
+  },
+  PRO: {
+    reactionDelayMs: 125,
+    moveSpeedMult: 0.95,
+    sidelineInsetM: 0.28,
+    smashConvertRate: 0.7,
+    minNetClearanceM: 0.1,
+    netShotMinClearanceM: 0.06,
+    unforcedNetFaultMaxRate: 0.015,
+    recoveryDelaySec: 0.06,
+    sweetSpotJitter: 0.1,
+  },
+  MASTER: {
+    reactionDelayMs: 65,
+    moveSpeedMult: 1.0,
+    sidelineInsetM: 0.14,
+    smashConvertRate: 0.9,
+    minNetClearanceM: 0.08,
+    netShotMinClearanceM: 0.05,
+    unforcedNetFaultMaxRate: 0.005,
+    recoveryDelaySec: 0.0,
+    sweetSpotJitter: 0.04,
+  },
+};
+
 export const DEFAULT_GAME_BALANCE_CONFIG: GameBalanceConfig = {
-  version: 'm7.1.0',
+  version: 'm7.2.0',
   aeroAndCharge: {
     universalChargeFullSec: 0.65,
     maxBaselineOvershootM: 0.35,
@@ -108,6 +170,12 @@ export const DEFAULT_GAME_BALANCE_CONFIG: GameBalanceConfig = {
     egregiousMinRate: 0.0001,
     egregiousMaxRate: 0.001,
   },
+  aiDifficultyProfiles: {
+    NOVICE: { ...AI_DIFFICULTY_PROFILES_DEFAULT.NOVICE },
+    INTERMEDIATE: { ...AI_DIFFICULTY_PROFILES_DEFAULT.INTERMEDIATE },
+    PRO: { ...AI_DIFFICULTY_PROFILES_DEFAULT.PRO },
+    MASTER: { ...AI_DIFFICULTY_PROFILES_DEFAULT.MASTER },
+  },
 };
 
 export function cloneGameBalanceConfig(
@@ -119,6 +187,12 @@ export function cloneGameBalanceConfig(
     shotBalance: { ...src.shotBalance },
     footworkAndAssist: { ...src.footworkAndAssist },
     rulesAndJudge: { ...src.rulesAndJudge },
+    aiDifficultyProfiles: {
+      NOVICE: { ...src.aiDifficultyProfiles.NOVICE },
+      INTERMEDIATE: { ...src.aiDifficultyProfiles.INTERMEDIATE },
+      PRO: { ...src.aiDifficultyProfiles.PRO },
+      MASTER: { ...src.aiDifficultyProfiles.MASTER },
+    },
   };
 }
 
@@ -164,6 +238,7 @@ export function validateGameBalanceConfig(
     shotBalance: Partial<ShotBalanceConfig>;
     footworkAndAssist: Partial<FootworkAndAssistBalanceConfig>;
     rulesAndJudge: Partial<RulesAndJudgeBalanceConfig>;
+    aiDifficultyProfiles: Partial<Record<AiDifficulty, Partial<AiDifficultyProfileConfig>>>;
   }> | null | undefined,
 ): { valid: boolean; errors: string[]; config: GameBalanceConfig } {
   const d = DEFAULT_GAME_BALANCE_CONFIG;
@@ -506,6 +581,23 @@ export function validateGameBalanceConfig(
     egregiousMaxRate,
   };
 
+  const aiIn = input.aiDifficultyProfiles ?? {};
+  const sanitizeTier = (tier: AiDifficulty): AiDifficultyProfileConfig => {
+    const def = d.aiDifficultyProfiles[tier];
+    const src = aiIn[tier] ?? {};
+    return {
+      reactionDelayMs: checkBound(errors, `ai.${tier}.reactionDelayMs`, src.reactionDelayMs ?? def.reactionDelayMs, 40, 600, def.reactionDelayMs),
+      moveSpeedMult: checkBound(errors, `ai.${tier}.moveSpeedMult`, src.moveSpeedMult ?? def.moveSpeedMult, 0.5, 1.0, def.moveSpeedMult),
+      sidelineInsetM: checkBound(errors, `ai.${tier}.sidelineInsetM`, src.sidelineInsetM ?? def.sidelineInsetM, 0.05, 1.5, def.sidelineInsetM),
+      smashConvertRate: checkBound(errors, `ai.${tier}.smashConvertRate`, src.smashConvertRate ?? def.smashConvertRate, 0, 1, def.smashConvertRate),
+      minNetClearanceM: checkBound(errors, `ai.${tier}.minNetClearanceM`, src.minNetClearanceM ?? def.minNetClearanceM, 0.04, 0.4, def.minNetClearanceM),
+      netShotMinClearanceM: checkBound(errors, `ai.${tier}.netShotMinClearanceM`, src.netShotMinClearanceM ?? def.netShotMinClearanceM, 0.02, 0.25, def.netShotMinClearanceM),
+      unforcedNetFaultMaxRate: checkBound(errors, `ai.${tier}.unforcedNetFaultMaxRate`, src.unforcedNetFaultMaxRate ?? def.unforcedNetFaultMaxRate, 0, 0.2, def.unforcedNetFaultMaxRate),
+      recoveryDelaySec: checkBound(errors, `ai.${tier}.recoveryDelaySec`, src.recoveryDelaySec ?? def.recoveryDelaySec, 0, 0.8, def.recoveryDelaySec),
+      sweetSpotJitter: checkBound(errors, `ai.${tier}.sweetSpotJitter`, src.sweetSpotJitter ?? def.sweetSpotJitter, 0, 0.5, def.sweetSpotJitter),
+    };
+  };
+
   return {
     valid: errors.length === 0,
     errors,
@@ -515,6 +607,12 @@ export function validateGameBalanceConfig(
       shotBalance: shotOut,
       footworkAndAssist: footOut,
       rulesAndJudge: rulesOut,
+      aiDifficultyProfiles: {
+        NOVICE: sanitizeTier('NOVICE'),
+        INTERMEDIATE: sanitizeTier('INTERMEDIATE'),
+        PRO: sanitizeTier('PRO'),
+        MASTER: sanitizeTier('MASTER'),
+      },
     },
   };
 }

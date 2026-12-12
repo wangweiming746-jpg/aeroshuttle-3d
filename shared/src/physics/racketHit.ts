@@ -87,6 +87,10 @@ export interface HitParameters {
   reachUsed?: 'normal' | 'lunge' | 'dive';
   matchMode?: MatchMode;
   wind?: Vec3;
+  /** Optional minimum net clearance override enforced by AI difficulty tier (m) */
+  minNetClearanceOverride?: number;
+  /** Optional override (used by AI below 1.75 m) to forbid overhead smash and stay Drive */
+  disableOverheadSmash?: boolean;
   /** Optional RNG for realistic execution dispersion & net-tape risk sampling */
   rng?: () => number;
 }
@@ -277,6 +281,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     reachUsed = 'normal',
     matchMode = 'singles',
     wind,
+    minNetClearanceOverride,
     rng,
   } = params;
 
@@ -308,7 +313,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         : ctxDecision.shotType;
 
   const canOverheadSmash =
-    rawContactPos.y >= cfg.shotBalance.smashMinContactHeightM && foreAft >= -0.45;
+    !params.disableOverheadSmash &&
+    rawContactPos.y >= cfg.shotBalance.smashMinContactHeightM &&
+    foreAft >= -0.45;
   const canNetKill =
     effectiveCtxType === 'NET_KILL' &&
     rawContactPos.y >= netTopHere + 0.08 &&
@@ -519,7 +526,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
 
     if (resolvedServeStyle === 'short_serve') {
       shotCategory = 'short_serve';
-      minNetClearance = 0.045;
+      minNetClearance = Math.max(0.055, minNetClearanceOverride ?? 0);
       const sol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
@@ -538,16 +545,16 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       elevDeg = sol.elevDeg;
     } else if (resolvedServeStyle === 'flick_serve') {
       shotCategory = 'flick_serve';
-      minNetClearance = 0.06;
+      minNetClearance = Math.max(0.08, minNetClearanceOverride ?? 0);
       const sol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 22,
-        maxSpeed: 54,
-        minElevDeg: 12,
-        maxElevDeg: 28,
+        minSpeed: 24,
+        maxSpeed: 48,
+        minElevDeg: 14,
+        maxElevDeg: 32,
         preferFlat: true,
         minNetClearance,
         hitterSide: player.side,
@@ -557,18 +564,19 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       elevDeg = sol.elevDeg;
     } else {
       shotCategory = 'high_serve';
+      minNetClearance = Math.max(0.18, minNetClearanceOverride ?? 0);
       const serveApex = clamp(5.5 + chargeRatio * 3.1, 5.5, 8.85);
       const sol = solveLobBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 28,
-        maxSpeed: 88,
+        minSpeed: 42,
+        maxSpeed: 76,
         minElevDeg: 26,
-        maxElevDeg: 50,
+        maxElevDeg: 52,
         preferredApexY: serveApex,
-        maxApexY: 9.08,
+        maxApexY: 8.95,
         minNetClearance,
         hitterSide: player.side,
         wind,
@@ -580,17 +588,18 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     if (canNetKill) {
       shotCategory = 'net_kill';
       const desiredSmashSpeed = clamp(
-        82 * qualityPowerMult * sliceSpeedFactor * (1 + bodyMomentumBonus) * chargePowerMult,
-        24,
-        106,
+        98 * qualityPowerMult * sliceSpeedFactor * (1 + bodyMomentumBonus) * chargePowerMult,
+        28,
+        118,
       );
+      minNetClearance = Math.max(0.032, minNetClearanceOverride ?? 0);
       const smashSol = solveSmashBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
         desiredSpeed: desiredSmashSpeed,
-        minSpeed: 22,
+        minSpeed: 24,
         minElevDeg: -30,
         maxElevDeg: 2,
         minNetClearance,
@@ -607,12 +616,12 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           dirX: solveDirX,
           dirZ: solveDirZ,
           targetR,
-          minSpeed: 24,
-          maxSpeed: 88,
+          minSpeed: 54,
+          maxSpeed: 74,
           minElevDeg: 2,
           maxElevDeg: 20,
           preferFlat: true,
-          minNetClearance,
+          minNetClearance: Math.max(0.05, minNetClearanceOverride ?? 0),
           hitterSide: player.side,
           wind,
         });
@@ -621,7 +630,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       }
     } else if (effectiveCtxType === 'SMASH' && canOverheadSmash) {
       shotCategory = player.position.y > 0.18 ? 'jump_smash' : 'smash';
-      const nominalSmashSpeed = shotCategory === 'jump_smash' ? 104 : 92;
+      const nominalSmashSpeed = shotCategory === 'jump_smash' ? 114 : 105;
       const momentumScaled =
         bodyMomentumBonus < 0
           ? clamp(1 + bodyMomentumBonus * 1.65, 0.56, 1.0)
@@ -643,7 +652,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           chargePowerMult *
           paceJitter,
         28,
-        112,
+        118,
       );
 
       if (isBackcourtSmash) {
@@ -657,6 +666,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         );
       } else {
         minNetClearance = shotCategory === 'jump_smash' ? 0.024 : 0.036;
+      }
+      if (minNetClearanceOverride !== undefined) {
+        minNetClearance = Math.max(minNetClearance, minNetClearanceOverride);
       }
 
       const maxForwardExtendR =
@@ -694,12 +706,12 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           dirX: solveDirX,
           dirZ: solveDirZ,
           targetR: Math.max(targetR, 4.8),
-          minSpeed: 24,
-          maxSpeed: Math.min(82, desiredSmashSpeed),
+          minSpeed: 54,
+          maxSpeed: Math.min(74, desiredSmashSpeed),
           minElevDeg: heightAboveNet < 0.05 ? 4 : -2,
           maxElevDeg: 22,
           preferFlat: true,
-          minNetClearance: Math.max(minNetClearance, 0.058),
+          minNetClearance: Math.max(minNetClearance, 0.06, minNetClearanceOverride ?? 0),
           hitterSide: player.side,
           wind,
         });
@@ -707,17 +719,18 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         elevDeg = drvSol.elevDeg;
       }
     } else {
-      // Below 2.05 m or behind body -> fast flat drive calibrated to aimed depth
+      // Below smash height or behind body -> crisp flat drive (58–74 m/s)
       shotCategory = 'drive';
+      minNetClearance = Math.max(0.085, minNetClearanceOverride ?? 0);
       const drvSol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 24,
-        maxSpeed: clamp(86 * qualityPowerMult * (1 + bodyMomentumBonus * 0.5) * chargePowerMult, 32, 95),
-        minElevDeg: heightAboveNet < 0.05 ? 5 : 2,
-        maxElevDeg: 26,
+        minSpeed: 48,
+        maxSpeed: clamp(74 * qualityPowerMult * (1 + bodyMomentumBonus * 0.35) * chargePowerMult, 52, 74),
+        minElevDeg: heightAboveNet < 0.1 ? 2.5 : -0.5,
+        maxElevDeg: 22,
         preferFlat: true,
         minNetClearance,
         hitterSide: player.side,
@@ -783,14 +796,18 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       if (!overchargedNet && (veryLowContact || quality === 'off_center')) {
         preferredClearance = quality === 'off_center' ? Math.max(preferredClearance, 0.14) : 0.036;
       }
+      if (minNetClearanceOverride !== undefined) {
+        minNetClearance = Math.max(minNetClearance, minNetClearanceOverride);
+        preferredClearance = Math.max(preferredClearance, minNetClearanceOverride + 0.01);
+      }
 
       const netSol = solveNetShotBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 5.5,
-        maxSpeed: overchargedNet ? 22 : 15.5,
+        minSpeed: 5.8,
+        maxSpeed: overchargedNet ? 18 : 14.0,
         minClearance: minNetClearance,
         preferredClearance,
         hitterSide: player.side,
@@ -799,7 +816,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       launchSpeed = netSol.speed;
       elevDeg = netSol.elevDeg;
 
-      if (!overchargedNet && (veryLowContact || quality === 'off_center')) {
+      if (minNetClearanceOverride === undefined && !overchargedNet && (veryLowContact || quality === 'off_center')) {
         const clipRoll = rng ? rng() : veryLowContact ? 0.5 : 0.5;
         if (clipRoll < 0.16) {
           elevDeg -= 2.2;
@@ -811,15 +828,17 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       shotCategory = 'soft_transition';
       baseSliceSpin = 18 + sliceMag * 8;
       const isOvercharged = chargeRatio >= 0.95;
-      minNetClearance = isOvercharged ? 0.28 : chargeRatio < 0.45 ? 0.05 : 0.07;
-      const maxBlkSpeed = isOvercharged ? 36 : chargeRatio < 0.45 ? 24 : 30;
+      minNetClearance = Math.max(
+        isOvercharged ? 0.28 : chargeRatio < 0.45 ? 0.055 : 0.075,
+        minNetClearanceOverride ?? 0,
+      );
       const blkSol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 8,
-        maxSpeed: maxBlkSpeed,
+        minSpeed: 10,
+        maxSpeed: isOvercharged ? 38 : 34,
         minElevDeg: 4,
         maxElevDeg: isOvercharged ? 32 : 24,
         preferFlat: !isOvercharged,
@@ -833,16 +852,15 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       shotCategory = 'slice_drop';
       baseSliceSpin = 28 + sliceMag * 10;
       const isOvercharged = chargeRatio >= 0.95;
-      const isGoldenChop = chargeRatio >= 0.45 && chargeRatio < 0.95;
-      minNetClearance = isOvercharged ? 0.28 : 0.045;
+      minNetClearance = Math.max(isOvercharged ? 0.28 : 0.055, minNetClearanceOverride ?? 0);
       const dropSol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: isGoldenChop ? 22 : 14,
-        maxSpeed: isOvercharged ? 58 : isGoldenChop ? 56 : 36,
-        minElevDeg: isOvercharged ? 10 : canOverheadSmash ? -6 : 2,
+        minSpeed: 26,
+        maxSpeed: 38,
+        minElevDeg: isOvercharged ? 10 : canOverheadSmash ? -4 : 2,
         maxElevDeg: isOvercharged ? 30 : 22,
         preferFlat: !isOvercharged,
         minNetClearance,
@@ -853,31 +871,36 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       elevDeg = dropSol.elevDeg;
     }
   } else {
-    // CLEAR_LIFT: 4-band charge curve strictly capped to indoor ceiling apex <= 9.2 m
+    // CLEAR_LIFT: explosive 50–66 m/s launch peaking at 6.8–8.4 m then plummeting steeply
     shotCategory = effectiveCtxType === 'LIFT' ? 'lift' : 'clear';
     let preferredApex: number;
     if (chargeRatio < 0.45) {
-      preferredApex = 5.5 + (chargeRatio / 0.45) * 1.5; // 5.5–7.0 m flat attacking clear / lift
+      preferredApex = 5.6 + (chargeRatio / 0.45) * 1.2; // 5.6–6.8 m flat attacking clear
     } else if (chargeRatio < 0.85) {
-      preferredApex = 7.0 + ((chargeRatio - 0.45) / 0.4) * 1.75; // 7.0–8.75 m standard
+      preferredApex = 6.8 + ((chargeRatio - 0.45) / 0.4) * 1.3; // 6.8–8.1 m crisp standard
     } else if (chargeRatio < 0.95) {
-      preferredApex = 8.6 + ((chargeRatio - 0.85) / 0.1) * 0.45; // 8.6–9.05 m deep golden clear
+      preferredApex = 8.1 + ((chargeRatio - 0.85) / 0.1) * 0.3; // 8.1–8.4 m deep golden clear
     } else {
-      preferredApex = 8.92;
+      preferredApex = 8.6;
     }
 
+    if (minNetClearanceOverride !== undefined) {
+      minNetClearance = Math.max(minNetClearance, 0.6, minNetClearanceOverride);
+    }
+    const isFrontLift = shotCategory === 'lift' || targetR < 8.6;
+    const lobMinSpeed = isFrontLift ? 34 : chargeRatio >= 0.45 ? 50 : 44;
     const lobSol = solveLobBallistic({
       startPos: contactPos,
       dirX: solveDirX,
       dirZ: solveDirZ,
       targetR,
-      minSpeed: 24,
-      maxSpeed: 94,
+      minSpeed: lobMinSpeed,
+      maxSpeed: isFrontLift ? 58 : 66,
       minElevDeg: shotCategory === 'lift' ? 28 : 22,
       maxElevDeg:
-        chargeRatio < 0.45 ? (targetR < 7.6 && chargeRatio < 0.2 ? 44 : 51) : 58,
+        chargeRatio < 0.45 ? (targetR < 7.6 && chargeRatio < 0.2 ? 54 : 64) : 74,
       preferredApexY: preferredApex,
-      maxApexY: 9.12,
+      maxApexY: 8.85,
       minNetClearance,
       hitterSide: player.side,
       wind,
@@ -896,7 +919,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   } else {
     // Enforce hard landing boundary caps (<= +0.35 m beyond baseline, <= +0.35 m beyond sideline)
     const capZ =
-      effectiveCtxType === 'SMASH' && canOverheadSmash && chargeRatio <= 0.95
+      ((effectiveCtxType === 'SMASH' && canOverheadSmash) || intent === 'serve') && chargeRatio <= 0.95
         ? BWF_COURT.HALF_COURT_LENGTH - 0.05
         : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
     const capX =

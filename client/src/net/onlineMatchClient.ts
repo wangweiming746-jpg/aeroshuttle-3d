@@ -12,6 +12,7 @@ import {
   createShuttleState,
   intentToTacticalCategory,
   normalizeChargeFromHold,
+  normalizeAiDifficulty,
   predictShuttleLookahead,
   resolveContextualShot,
   resolveRacketHit,
@@ -22,6 +23,7 @@ import {
   stepPlayerFootwork,
   stepShuttle,
   validateGameBalanceConfig,
+  type AiDifficulty,
   type ChargeZone,
   type CompetitorId,
   type ContextualShotDecision,
@@ -87,6 +89,7 @@ export interface OnlineHUDState {
   rulePresetId: RulePresetId;
   lineJudgeMode: LineJudgeMode;
   debugEdgeEnabled: boolean;
+  aiDifficulty: AiDifficulty;
   phase: OnlineMatchPhase;
   server: CompetitorId;
   activeServerSlot: PlayerSlotId;
@@ -138,7 +141,8 @@ const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 
 const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
 const INTERPOLATION_DELAY_MS = 80;
-const MAX_TRAIL_POINTS = 1500;
+const MAX_TRAIL_POINTS = 28;
+const MAX_TRAIL_AGE_SEC = 0.3;
 const HAWKEYE_TOTAL_SEC = 5.4;
 
 export class OnlineMatchClient {
@@ -471,6 +475,7 @@ export class OnlineMatchClient {
           this.optimisticHitFeedback = msg.feedback;
           const hitterSlotId = msg.hitterSlotId ?? (msg.hitter === 'playerA' ? 'playerA1' : 'playerB1');
           if (hitterSlotId !== this.mySlotId) {
+            this.trailPoints.length = 0;
             this.audioEvents.push({
               type: 'hit',
               pos: Vec3Math.clone(msg.shuttle.position),
@@ -521,6 +526,7 @@ export class OnlineMatchClient {
       this.hawkEyeReplay = null;
     }
     if (prevPhase !== snap.phase && snap.phase === 'CHALLENGE_WINDOW') {
+      this.trailPoints.length = 0;
       const winnerIsMe =
         snap.scores[this.mySlot] > prevMyScore || snap.gamesWon[this.mySlot] > prevMyGames;
       this.audioEvents.push({ type: 'point', winnerIsMe });
@@ -879,13 +885,22 @@ export class OnlineMatchClient {
           });
         }
 
-        if (this.simTime - this.lastTrailTime >= 1 / 120 && this.trailPoints.length < MAX_TRAIL_POINTS) {
+        if (this.localShuttle.isGrounded) {
+          this.trailPoints.length = 0;
+        } else if (this.simTime - this.lastTrailTime >= 1 / 120) {
           this.trailPoints.push({
             position: Vec3Math.clone(this.localShuttle.position),
             speed: Vec3Math.length(this.localShuttle.velocity),
             time: this.simTime,
           });
           this.lastTrailTime = this.simTime;
+          const cutoff = this.simTime - MAX_TRAIL_AGE_SEC;
+          while (
+            this.trailPoints.length > MAX_TRAIL_POINTS ||
+            (this.trailPoints.length > 0 && this.trailPoints[0].time < cutoff)
+          ) {
+            this.trailPoints.shift();
+          }
         }
 
         this.tryOptimisticHit(nowMs);
@@ -947,6 +962,7 @@ export class OnlineMatchClient {
       matchMode,
     });
 
+    this.trailPoints.length = 0;
     this.localShuttle = hitRes.shuttle;
     this.lastOurShotTarget = { x: targetX, y: 0, z: targetZ };
     this.audioEvents.push({
@@ -1041,6 +1057,7 @@ export class OnlineMatchClient {
       matchMode,
     });
 
+    this.trailPoints.length = 0;
     this.localShuttle = hitRes.shuttle;
     this.localSwingWindow = 0;
     this.lastOurShotTarget = Vec3Math.clone(this.localAimTarget);
@@ -1183,6 +1200,9 @@ export class OnlineMatchClient {
       assistPolicy: this.options.assistPolicy ?? 'open',
       autoSplitEnabled: this.assistEngine.isAutoSplitEnabled(),
       doublesOwnership: this.lastAssistOutput?.doublesOwnership ?? null,
+      aiDifficulty: normalizeAiDifficulty(
+        snap?.aiDifficulty ?? this.options.aiDifficulty ?? 'INTERMEDIATE',
+      ),
     };
   }
 

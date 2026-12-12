@@ -1,3 +1,8 @@
+import {
+  getActiveBalanceConfig,
+  type AiDifficulty,
+  type AiDifficultyProfileConfig,
+} from '../config/gameBalanceConfig.js';
 import { FIXED_DT } from '../physics/constants.js';
 import {
   LUNGE_REACH,
@@ -5,6 +10,7 @@ import {
   type PlayerMoveInput,
   type PlayerState,
 } from '../physics/playerFootwork.js';
+import type { TacticalShotCategory } from '../physics/contextualShot.js';
 import {
   computeContactSweetSpotOffset,
   resolveRacketHit,
@@ -17,7 +23,55 @@ import { BWF_COURT } from '../rules/bwfConstants.js';
 import type { MatchMode } from '../rules/courtGeometry.js';
 import type { PlayerSlotId } from '../rules/matchStateMachine.js';
 
-export type AIDifficulty = 'easy' | 'normal' | 'pro';
+export type AIDifficulty = AiDifficulty | 'easy' | 'normal' | 'pro';
+
+export const AI_DIFFICULTY_ORDER: readonly AiDifficulty[] = [
+  'NOVICE',
+  'INTERMEDIATE',
+  'PRO',
+  'MASTER',
+];
+
+export interface AiDifficultyMetaInfo {
+  id: AiDifficulty;
+  label: string;
+  capsuleLabel: string;
+  description: string;
+}
+
+export const AI_DIFFICULTY_META: Record<AiDifficulty, AiDifficultyMetaInfo> = {
+  NOVICE: {
+    id: 'NOVICE',
+    label: '入門',
+    capsuleLabel: 'AI·入門',
+    description: '回球偏中場、反應較慢且極少強攻，適合熟悉步法與基礎控球。',
+  },
+  INTERMEDIATE: {
+    id: 'INTERMEDIATE',
+    label: '進階',
+    capsuleLabel: 'AI·進階',
+    description: '具備標準回中、網前小球與高球下壓，呈現均衡實戰節奏。',
+  },
+  PRO: {
+    id: 'PRO',
+    label: '高手',
+    capsuleLabel: 'AI·高手',
+    description: '高壓拉吊與反向調動四角空檔，抓高點積極下壓進攻。',
+  },
+  MASTER: {
+    id: 'MASTER',
+    label: '球王',
+    capsuleLabel: 'AI·球王',
+    description: '65 ms 極速啟動與貼邊線壓迫調動，極低失誤高頻搶點撲壓。',
+  },
+};
+
+export function normalizeAiDifficulty(raw?: AIDifficulty | string | null): AiDifficulty {
+  if (raw === 'NOVICE' || raw === 'easy') return 'NOVICE';
+  if (raw === 'PRO' || raw === 'pro') return 'PRO';
+  if (raw === 'MASTER') return 'MASTER';
+  return 'INTERMEDIATE';
+}
 
 export type AIState = 'IDLE_BASE' | 'SPLIT_STEP' | 'INTERCEPT' | 'SWING' | 'SERVE';
 
@@ -206,34 +260,6 @@ export function shouldPartnerIntercept(
   }).meClaims;
 }
 
-interface DifficultyProfile {
-  reactionDelaySec: number;
-  baseSweetSpotJitter: number;
-  maxAttackRate: number;
-  basePositionZ: number;
-}
-
-const PROFILES: Record<AIDifficulty, DifficultyProfile> = {
-  easy: {
-    reactionDelaySec: 0.24,
-    baseSweetSpotJitter: 0.34,
-    maxAttackRate: 0.28,
-    basePositionZ: 3.9,
-  },
-  normal: {
-    reactionDelaySec: 0.145,
-    baseSweetSpotJitter: 0.2,
-    maxAttackRate: 0.55,
-    basePositionZ: 3.7,
-  },
-  pro: {
-    reactionDelaySec: 0.085,
-    baseSweetSpotJitter: 0.08,
-    maxAttackRate: 0.8,
-    basePositionZ: 3.55,
-  },
-};
-
 export interface AIUpdateOutput {
   moveInput: PlayerMoveInput;
   hitResult: HitResolutionResult | null;
@@ -242,9 +268,10 @@ export interface AIUpdateOutput {
 }
 
 export class SparringAI {
-  private difficulty: AIDifficulty;
+  private difficulty: AiDifficulty;
   private state: AIState = 'IDLE_BASE';
   private reactionRemaining = 0;
+  private recoveryDelayRemaining = 0;
   private predictedTarget: Vec3 | null = null;
   private predictCacheTimer = 0;
   private cachedIntercept: Vec3 | null = null;
@@ -253,16 +280,20 @@ export class SparringAI {
   private swingCooldown = 0;
   private rallyCounter = 0;
 
-  constructor(difficulty: AIDifficulty = 'normal') {
-    this.difficulty = difficulty;
+  constructor(difficulty: AIDifficulty = 'INTERMEDIATE') {
+    this.difficulty = normalizeAiDifficulty(difficulty);
   }
 
   public setDifficulty(difficulty: AIDifficulty): void {
-    this.difficulty = difficulty;
+    this.difficulty = normalizeAiDifficulty(difficulty);
   }
 
-  public getDifficulty(): AIDifficulty {
+  public getDifficulty(): AiDifficulty {
     return this.difficulty;
+  }
+
+  public getProfile(): AiDifficultyProfileConfig {
+    return getActiveBalanceConfig().aiDifficultyProfiles[this.difficulty];
   }
 
   public getState(): AIState {
@@ -272,6 +303,7 @@ export class SparringAI {
   public reset(): void {
     this.state = 'IDLE_BASE';
     this.reactionRemaining = 0;
+    this.recoveryDelayRemaining = 0;
     this.predictedTarget = null;
     this.predictCacheTimer = 0;
     this.cachedIntercept = null;
@@ -281,11 +313,11 @@ export class SparringAI {
   }
 
   /**
-   * Notify AI that the human player just struck the shuttle with optional hold deception.
+   * Notify AI that the opponent just struck the shuttle with optional hold deception.
    */
   public onOpponentHit(hitTime: number, deceptionFactor: number): void {
-    const profile = PROFILES[this.difficulty];
-    this.reactionRemaining = profile.reactionDelaySec + deceptionFactor * 0.11;
+    const profile = this.getProfile();
+    this.reactionRemaining = profile.reactionDelayMs / 1000 + deceptionFactor * 0.1;
     this.predictedTarget = null;
     this.predictCacheTimer = 0;
     this.cachedIntercept = null;
@@ -367,12 +399,13 @@ export class SparringAI {
     this.rallyCounter += 1;
 
     // Serve diagonally into opponent's half (-aiPlayer.side)
+    const profile = this.getProfile();
     const oppSide = -aiPlayer.side;
     const targetSign = (serveFromRight ? 1 : -1) * oppSide;
-    const isFlickServe = this.difficulty !== 'easy' && this.rallyCounter % 4 === 0;
+    const isFlickServe = this.difficulty !== 'NOVICE' && this.rallyCounter % 4 === 0;
     const flickDepth = matchMode === 'doubles' ? 5.35 : 5.85;
     const aimTarget: Vec3 = isFlickServe
-      ? { x: targetSign * 1.45, y: 0, z: oppSide * flickDepth }
+      ? { x: targetSign * Math.max(0.8, 1.85 - profile.sidelineInsetM * 0.5), y: 0, z: oppSide * flickDepth }
       : { x: targetSign * 0.95, y: 0, z: oppSide * 2.45 };
 
     // Keep shuttle strictly below BWF 1.15 m service limit
@@ -397,12 +430,16 @@ export class SparringAI {
       player: aiPlayer,
       shuttle: dummyShuttle,
       intent: 'serve',
+      shotCategory: isFlickServe ? 'ATTACK' : 'TRANSITION_NET',
+      serveStyle: isFlickServe ? 'flick_serve' : 'short_serve',
       aimTarget,
       sliceVelocity: { x: 0, y: 0, z: 0 },
       holdDurationSec: 0,
-      sweetSpotOffset: PROFILES[this.difficulty].baseSweetSpotJitter * 0.5,
+      charge: isFlickServe ? 0.65 : 0.25,
+      sweetSpotOffset: Math.min(0.45, profile.sweetSpotJitter * 0.5),
       reachUsed: 'normal',
       matchMode,
+      minNetClearanceOverride: profile.minNetClearanceM,
     });
   }
 
@@ -426,9 +463,12 @@ export class SparringAI {
     dt?: number;
   }): AIUpdateOutput {
     const dt = params.dt ?? FIXED_DT;
-    const profile = PROFILES[this.difficulty];
+    const profile = this.getProfile();
     if (this.swingCooldown > 0) {
       this.swingCooldown = Math.max(0, this.swingCooldown - dt);
+    }
+    if (this.recoveryDelayRemaining > 0) {
+      this.recoveryDelayRemaining = Math.max(0, this.recoveryDelayRemaining - dt);
     }
 
     const {
@@ -453,7 +493,7 @@ export class SparringAI {
       this.cachedInterceptTime = -1;
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, false, lastTeamShotWasHighDefense);
       return {
-        moveInput: this.steerToward(me, cover.target, false, false, true, opponentLastHitTime),
+        moveInput: this.steerToward(me, cover.target, false, false, true, opponentLastHitTime, 1.0),
         hitResult: null,
         aiState: this.state,
         predictedIntercept: null,
@@ -471,9 +511,34 @@ export class SparringAI {
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      if (this.recoveryDelayRemaining > 0) {
+        return {
+          moveInput: {
+            moveX: 0,
+            moveZ: 0,
+            splitStepPressed: false,
+            lungePressed: false,
+            divePressed: false,
+            jumpPressed: false,
+            isDeadBall: false,
+            opponentLastHitTime,
+          },
+          hitResult: null,
+          aiState: this.state,
+          predictedIntercept: null,
+        };
+      }
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, true, lastTeamShotWasHighDefense);
       return {
-        moveInput: this.steerToward(me, cover.target, false, false, false, opponentLastHitTime),
+        moveInput: this.steerToward(
+          me,
+          cover.target,
+          false,
+          false,
+          false,
+          opponentLastHitTime,
+          profile.moveSpeedMult,
+        ),
         hitResult: null,
         aiState: this.state,
         predictedIntercept: null,
@@ -517,7 +582,15 @@ export class SparringAI {
       this.state = 'IDLE_BASE';
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, false);
       return {
-        moveInput: this.steerToward(me, cover.target, splitStepPressed, false, false, opponentLastHitTime),
+        moveInput: this.steerToward(
+          me,
+          cover.target,
+          splitStepPressed,
+          false,
+          false,
+          opponentLastHitTime,
+          profile.moveSpeedMult,
+        ),
         hitResult: null,
         aiState: this.state,
         predictedIntercept: predicted,
@@ -547,6 +620,7 @@ export class SparringAI {
     ) {
       this.state = 'SWING';
       this.swingCooldown = 0.28;
+      this.recoveryDelayRemaining = profile.recoveryDelaySec;
       this.rallyCounter += 1;
 
       const avgOpp = {
@@ -557,24 +631,18 @@ export class SparringAI {
           z: (opponents[0].position.z + opponents[1].position.z) * 0.5,
         },
       };
-      const { intent, aimTarget, sliceVel } = this.chooseTacticalReturn(me, shuttle, avgOpp, profile);
-      const sweetSpotOffset = Math.min(1.1, contact.offset + profile.baseSweetSpotJitter * 0.45);
-      const hitResult = resolveRacketHit({
-        player: me,
-        shuttle,
-        intent,
-        aimTarget,
-        sliceVelocity: sliceVel,
-        holdDurationSec: 0,
-        sweetSpotOffset,
-        localOffsetX: contact.localX,
-        localOffsetY: contact.localY,
-        reachUsed: contact.reachUsed,
-        matchMode: 'doubles',
-      });
+      const hitResult = this.executeTacticalReturn(me, shuttle, avgOpp, 'doubles', undefined, contact);
 
       return {
-        moveInput: this.steerToward(me, targetPos, splitStepPressed, contact.reachUsed === 'lunge', false, opponentLastHitTime),
+        moveInput: this.steerToward(
+          me,
+          targetPos,
+          splitStepPressed,
+          contact.reachUsed === 'lunge',
+          false,
+          opponentLastHitTime,
+          profile.moveSpeedMult,
+        ),
         hitResult,
         aiState: this.state,
         predictedIntercept: predicted,
@@ -586,7 +654,15 @@ export class SparringAI {
 
     this.state = 'INTERCEPT';
     return {
-      moveInput: this.steerToward(me, targetPos, splitStepPressed, needLunge, false, opponentLastHitTime),
+      moveInput: this.steerToward(
+        me,
+        targetPos,
+        splitStepPressed,
+        needLunge,
+        false,
+        opponentLastHitTime,
+        profile.moveSpeedMult,
+      ),
       hitResult: null,
       aiState: this.state,
       predictedIntercept: predicted,
@@ -606,12 +682,23 @@ export class SparringAI {
     simOptions?: ShuttleSimOptions,
     dt: number = FIXED_DT,
   ): AIUpdateOutput {
-    const profile = PROFILES[this.difficulty];
+    const profile = this.getProfile();
     if (this.swingCooldown > 0) {
       this.swingCooldown = Math.max(0, this.swingCooldown - dt);
     }
+    if (this.recoveryDelayRemaining > 0) {
+      this.recoveryDelayRemaining = Math.max(0, this.recoveryDelayRemaining - dt);
+    }
 
-    const baseZ = aiPlayer.side * profile.basePositionZ;
+    const baseDepth =
+      this.difficulty === 'NOVICE'
+        ? 4.05
+        : this.difficulty === 'INTERMEDIATE'
+          ? 3.75
+          : this.difficulty === 'PRO'
+            ? 3.55
+            : 3.45;
+    const baseZ = aiPlayer.side * baseDepth;
 
     if (isDeadBall) {
       this.state = 'IDLE_BASE';
@@ -619,29 +706,62 @@ export class SparringAI {
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
       return {
-        moveInput: this.steerToward(aiPlayer, { x: 0, y: 0, z: baseZ }, false, false, true, opponentLastHitTime),
+        moveInput: this.steerToward(
+          aiPlayer,
+          { x: 0, y: 0, z: baseZ },
+          false,
+          false,
+          true,
+          opponentLastHitTime,
+          1.0,
+        ),
         hitResult: null,
         aiState: this.state,
         predictedIntercept: null,
       };
     }
 
-    // If AI hit last, recover smoothly back to center base
+    // If AI hit last, wait reaction/recovery delay (longer for Novice, zero for Master) before recovering
     if (lastHitter === 'ai') {
       this.state = 'IDLE_BASE';
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      if (this.recoveryDelayRemaining > 0) {
+        return {
+          moveInput: {
+            moveX: 0,
+            moveZ: 0,
+            splitStepPressed: false,
+            lungePressed: false,
+            divePressed: false,
+            jumpPressed: false,
+            isDeadBall: false,
+            opponentLastHitTime,
+          },
+          hitResult: null,
+          aiState: this.state,
+          predictedIntercept: null,
+        };
+      }
       const basePos: Vec3 = { x: 0, y: 0, z: baseZ };
       return {
-        moveInput: this.steerToward(aiPlayer, basePos, false, false, false, opponentLastHitTime),
+        moveInput: this.steerToward(
+          aiPlayer,
+          basePos,
+          false,
+          false,
+          false,
+          opponentLastHitTime,
+          profile.moveSpeedMult,
+        ),
         hitResult: null,
         aiState: this.state,
         predictedIntercept: null,
       };
     }
 
-    // Human hit last -> react, trigger Split-Step, predict intercept, move & strike
+    // Opponent hit last -> react, trigger Split-Step, predict intercept, move & strike
     let splitStepPressed = false;
     if (this.state === 'SPLIT_STEP') {
       splitStepPressed = true;
@@ -682,16 +802,14 @@ export class SparringAI {
       z: aiPlayer.side * targetDepth,
     };
 
-    // Check if shuttle is currently inside AI strike window
     const contact = computeContactSweetSpotOffset(aiPlayer, shuttle.position, 0);
     const shuttleInAiHalf = shuttle.position.z * aiPlayer.side > 0.25;
-    const shuttleHittableHeight = shuttle.position.y >= 0.28 && shuttle.position.y <= 2.95;
+    const shuttleHittableHeight = shuttle.position.y >= 0.28 && shuttle.position.y <= 3.05;
     const horizontalDist = Math.hypot(
       shuttle.position.x - aiPlayer.position.x,
       shuttle.position.z - aiPlayer.position.z,
     );
 
-    // Wait for comfortable sweet-spot contact unless shuttle is about to drop low or fly past
     const urgentContact = shuttle.position.y < 1.15 || shuttle.velocity.y < -3.5 || horizontalDist <= 0.85;
 
     if (
@@ -700,35 +818,32 @@ export class SparringAI {
       shuttleInAiHalf &&
       shuttleHittableHeight &&
       contact.reachable &&
-      (horizontalDist <= NORMAL_REACH * 0.92 || (urgentContact && horizontalDist <= LUNGE_REACH))
+      (horizontalDist <= NORMAL_REACH * 0.95 || (urgentContact && horizontalDist <= LUNGE_REACH))
     ) {
       this.state = 'SWING';
       this.swingCooldown = 0.28;
+      this.recoveryDelayRemaining = profile.recoveryDelaySec;
       this.rallyCounter += 1;
 
-      const { intent, aimTarget, sliceVel } = this.chooseTacticalReturn(
+      const hitResult = this.executeTacticalReturn(
         aiPlayer,
         shuttle,
         humanPlayer,
-        profile,
+        'singles',
+        undefined,
+        contact,
       );
 
-      const sweetSpotOffset = Math.min(1.1, contact.offset + profile.baseSweetSpotJitter * 0.5);
-      const hitResult = resolveRacketHit({
-        player: aiPlayer,
-        shuttle,
-        intent,
-        aimTarget,
-        sliceVelocity: sliceVel,
-        holdDurationSec: 0,
-        sweetSpotOffset,
-        localOffsetX: contact.localX,
-        localOffsetY: contact.localY,
-        reachUsed: contact.reachUsed,
-      });
-
       return {
-        moveInput: this.steerToward(aiPlayer, targetPos, splitStepPressed, contact.reachUsed === 'lunge', false, opponentLastHitTime),
+        moveInput: this.steerToward(
+          aiPlayer,
+          targetPos,
+          splitStepPressed,
+          contact.reachUsed === 'lunge',
+          false,
+          opponentLastHitTime,
+          profile.moveSpeedMult,
+        ),
         hitResult,
         aiState: this.state,
         predictedIntercept: this.predictedTarget,
@@ -742,64 +857,195 @@ export class SparringAI {
 
     this.state = 'INTERCEPT';
     return {
-      moveInput: this.steerToward(aiPlayer, targetPos, splitStepPressed, needLunge, false, opponentLastHitTime),
+      moveInput: this.steerToward(
+        aiPlayer,
+        targetPos,
+        splitStepPressed,
+        needLunge,
+        false,
+        opponentLastHitTime,
+        profile.moveSpeedMult,
+      ),
       hitResult: null,
       aiState: this.state,
       predictedIntercept: this.predictedTarget,
     };
   }
 
+  /**
+   * Physics-driven tactical return selector shared by live singles/doubles AI and regression tests.
+   * Enforces:
+   *  - No forced downward smash below 1.75 m contact height
+   *  - Strict tier-based net-clearance floor (>= +0.60 m on clears/lifts, tier floor on others)
+   *  - Independent rare unforced net-fault roll bounded strictly under tier ceiling
+   */
+  public executeTacticalReturn(
+    aiPlayer: PlayerState,
+    shuttle: ShuttleState,
+    humanPlayer: PlayerState,
+    matchMode: MatchMode = 'singles',
+    rng?: () => number,
+    precomputedContact?: ReturnType<typeof computeContactSweetSpotOffset>,
+  ): HitResolutionResult {
+    const profile = this.getProfile();
+    const contact = precomputedContact ?? computeContactSweetSpotOffset(aiPlayer, shuttle.position, 0);
+    const { intent, tacticalCategory, aimTarget, sliceVel, charge, clearanceFloor } =
+      this.chooseTacticalReturn(aiPlayer, shuttle, humanPlayer, matchMode, profile, rng);
+
+    // Normal swings never dip into frame_hit mishit territory; unforced errors are rolled independently
+    const safeOffset = Math.min(0.6, Math.max(0.08, contact.offset * 0.45 + profile.sweetSpotJitter * 0.55));
+    const hit = resolveRacketHit({
+      player: aiPlayer,
+      shuttle,
+      intent,
+      shotCategory: tacticalCategory,
+      aimTarget,
+      sliceVelocity: sliceVel,
+      holdDurationSec: charge * 0.65,
+      charge,
+      sweetSpotOffset: safeOffset,
+      localOffsetX: contact.localX,
+      localOffsetY: contact.localY,
+      reachUsed: contact.reachUsed,
+      matchMode,
+      minNetClearanceOverride: clearanceFloor,
+      disableOverheadSmash: shuttle.position.y < 1.75,
+      rng,
+    });
+
+    // Rare independent unforced error into net tape strictly bounded within tier unforcedNetFaultMaxRate
+    const blunderRoll = rng ? rng() : ((this.rallyCounter * 7919 + 104729) % 10000) / 10000;
+    const blunderProb = profile.unforcedNetFaultMaxRate * 0.55;
+    if (blunderRoll < blunderProb) {
+      const targetNetZ = 0;
+      const dx = aimTarget.x * 0.5 - hit.shuttle.position.x;
+      const dz = targetNetZ - hit.shuttle.position.z;
+      const horiz = Math.max(0.4, Math.hypot(dx, dz));
+      const spd = Math.min(28, Math.max(14, hit.launchSpeedMs * 0.55));
+      const aimNetY = 1.24;
+      const dy = aimNetY - hit.shuttle.position.y;
+      const len = Math.max(0.4, Math.hypot(horiz, dy));
+      return {
+        ...hit,
+        shuttle: {
+          ...hit.shuttle,
+          velocity: {
+            x: (dx / len) * spd,
+            y: (dy / len) * spd,
+            z: (dz / len) * spd,
+          },
+        },
+      };
+    }
+
+    return hit;
+  }
+
   private chooseTacticalReturn(
     aiPlayer: PlayerState,
     shuttle: ShuttleState,
     humanPlayer: PlayerState,
-    profile: DifficultyProfile,
-  ): { intent: ShotIntent; aimTarget: Vec3; sliceVel: Vec3 } {
+    matchMode: MatchMode,
+    profile: AiDifficultyProfileConfig,
+    rng?: () => number,
+  ): {
+    intent: ShotIntent;
+    tacticalCategory: TacticalShotCategory;
+    aimTarget: Vec3;
+    sliceVel: Vec3;
+    charge: number;
+    clearanceFloor: number;
+  } {
     const oppSide = -aiPlayer.side;
     const aiDepth = shuttle.position.z * aiPlayer.side;
     const oppDepth = humanPlayer.position.z * oppSide;
+    const courtHalfW =
+      matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+    const safeMaxX = Math.max(0.5, courtHalfW - profile.sidelineInsetM);
 
-    // Target away from human player's current X and exploit front/back gaps
-    const openSideX = humanPlayer.position.x >= 0 ? -1.75 : 1.75;
-    const humanInBack = oppDepth > 4.2;
-    const humanInFront = oppDepth < 2.5;
+    // NOVICE plays mostly safe center-ish targets; PRO/MASTER push corners away from player
+    const rawSideSign =
+      this.difficulty === 'NOVICE'
+        ? 0.25 * (this.rallyCounter % 2 === 0 ? 1 : -1)
+        : humanPlayer.position.x >= 0
+          ? -1
+          : 1;
+    const targetX = Math.max(-safeMaxX, Math.min(safeMaxX, rawSideSign * safeMaxX * 0.92));
+    const humanInBack = oppDepth > 4.1;
+    const humanInFront = oppDepth < 2.6;
+
+    const roll = rng ? rng() : ((this.rallyCounter * 37) % 100) / 100;
+    const secondRoll = rng ? rng() : ((this.rallyCounter * 73 + 17) % 100) / 100;
 
     let intent: ShotIntent = 'defense';
-    let targetDepth = 5.75;
+    let tacticalCategory: TacticalShotCategory = 'CLEAR_LIFT';
+    let targetDepth = 5.65;
+    let charge = 0.68;
     let sliceVel: Vec3 = { x: 0, y: 0, z: 0 };
+    let clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
 
-    const roll = ((this.rallyCounter * 37) % 100) / 100;
-
-    if (shuttle.position.y >= 2.02 && aiDepth < 5.0 && roll < profile.maxAttackRate) {
+    if (shuttle.position.y >= 1.75 && aiDepth < 5.35 && roll < profile.smashConvertRate) {
+      // High overhead attack (strictly forbidden below 1.75 m)
       intent = 'attack';
-      targetDepth = 4.2;
-    } else if (aiDepth < 2.25 && shuttle.position.y < 1.8) {
-      // Net-play duel: counter with tight Net Shot (straight or cross-court) when arriving high enough,
-      // or lift deep to the baseline when stretched/low
-      if (shuttle.position.y >= 1.12 && (humanInBack || roll < 0.58)) {
+      tacticalCategory = 'ATTACK';
+      targetDepth = this.difficulty === 'MASTER' ? 5.2 : 4.65;
+      charge = this.difficulty === 'NOVICE' ? 0.52 : this.difficulty === 'INTERMEDIATE' ? 0.68 : 0.82;
+      clearanceFloor = profile.minNetClearanceM;
+    } else if (aiDepth < 2.3 && shuttle.position.y < 1.75) {
+      // Frontcourt transition: tight net shot when Novice rarely/higher tiers often, else deep defensive lift
+      const netChance = this.difficulty === 'NOVICE' ? 0.22 : this.difficulty === 'INTERMEDIATE' ? 0.48 : 0.62;
+      if (shuttle.position.y >= 0.85 && (humanInBack || secondRoll < netChance)) {
         intent = 'net_shot';
-        targetDepth = 0.95;
-        sliceVel = { x: Math.sign(openSideX) * 2.2, y: 0, z: oppSide * 0.4 };
+        tacticalCategory = 'TRANSITION_NET';
+        targetDepth = 1.05;
+        charge = 0.25;
+        sliceVel = { x: Math.sign(targetX) * 2.0, y: 0, z: oppSide * 0.35 };
+        clearanceFloor = profile.netShotMinClearanceM;
       } else {
         intent = 'defense';
-        targetDepth = 6.05;
+        tacticalCategory = 'CLEAR_LIFT';
+        targetDepth = 5.85;
+        charge = 0.72;
+        clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
       }
-    } else if (humanInBack && roll < 0.65) {
+    } else if (shuttle.position.y >= 1.65 && humanInBack && this.difficulty !== 'NOVICE' && secondRoll < 0.58) {
       intent = 'control';
-      targetDepth = 1.85;
-      sliceVel = { x: Math.sign(openSideX) * 2.6, y: 0, z: oppSide * 0.5 };
-    } else if (humanInFront) {
+      tacticalCategory = 'TRANSITION_NET';
+      targetDepth = 1.95;
+      charge = 0.7;
+      sliceVel = { x: Math.sign(targetX) * 2.2, y: 0, z: oppSide * 0.45 };
+      clearanceFloor = profile.minNetClearanceM;
+    } else if (shuttle.position.y >= 1.15 && shuttle.position.y < 1.75 && secondRoll < 0.35 && this.difficulty !== 'NOVICE') {
+      // Crisp mid-low flat drive
+      intent = 'attack';
+      tacticalCategory = 'ATTACK';
+      targetDepth = 5.1;
+      charge = 0.62;
+      clearanceFloor = profile.minNetClearanceM;
+    } else if (humanInFront || this.difficulty === 'NOVICE') {
       intent = 'defense';
-      targetDepth = 6.0;
+      tacticalCategory = 'CLEAR_LIFT';
+      targetDepth = this.difficulty === 'NOVICE' ? 5.15 : 5.95;
+      charge = 0.68;
+      clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
     } else {
-      intent = roll < 0.45 ? 'control' : 'defense';
-      targetDepth = intent === 'control' ? 2.0 : 5.85;
+      intent = secondRoll < 0.35 ? 'control' : 'defense';
+      tacticalCategory = intent === 'control' ? 'TRANSITION_NET' : 'CLEAR_LIFT';
+      targetDepth = intent === 'control' ? 2.15 : 5.75;
+      charge = 0.68;
+      clearanceFloor =
+        tacticalCategory === 'CLEAR_LIFT'
+          ? Math.max(0.6, profile.minNetClearanceM)
+          : profile.minNetClearanceM;
     }
 
     return {
       intent,
-      aimTarget: { x: openSideX, y: 0, z: oppSide * targetDepth },
+      tacticalCategory,
+      aimTarget: { x: targetX, y: 0, z: oppSide * targetDepth },
       sliceVel,
+      charge,
+      clearanceFloor,
     };
   }
 
@@ -810,6 +1056,7 @@ export class SparringAI {
     lungePressed: boolean,
     isDeadBall: boolean,
     opponentLastHitTime: number,
+    speedMult = 1.0,
   ): PlayerMoveInput {
     const dx = target.x - player.position.x;
     const dz = target.z - player.position.z;
@@ -828,9 +1075,10 @@ export class SparringAI {
       };
     }
 
+    const scale = Math.max(0.4, Math.min(1.0, speedMult));
     return {
-      moveX: dx / dist,
-      moveZ: dz / dist,
+      moveX: (dx / dist) * scale,
+      moveZ: (dz / dist) * scale,
       splitStepPressed,
       lungePressed,
       divePressed: false,

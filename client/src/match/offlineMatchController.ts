@@ -145,7 +145,6 @@ export interface MatchHUDState {
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
 const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
-const MAX_TRAIL_POINTS = 1500;
 const NON_CHALLENGEABLE_PAUSE_SEC = 1.65;
 export const HAWKEYE_REPLAY_TOTAL_SEC = 5.4;
 
@@ -983,6 +982,7 @@ export class OfflineMatchController {
   }
 
   private handleNonChallengeableFault(faultWho: CompetitorId, reason: string): void {
+    this.trailPoints = [];
     this.ruleMachine.recordNonChallengeableFault(faultWho, reason);
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
     this.pointBanner = reason;
@@ -1083,15 +1083,18 @@ export class OfflineMatchController {
       this.axialSpinAngle,
     );
 
-    if (
-      this.simTime - this.lastTrailTime >= 1 / 120 &&
-      this.trailPoints.length < MAX_TRAIL_POINTS
-    ) {
+    if (this.simTime - this.lastTrailTime >= 1 / 90) {
       this.trailPoints.push({
         position: Vec3Math.clone(this.shuttle.position),
         speed: Vec3Math.length(this.shuttle.velocity),
         time: this.simTime,
       });
+      while (
+        this.trailPoints.length > 28 ||
+        (this.trailPoints.length > 0 && this.simTime - this.trailPoints[0].time > 0.3)
+      ) {
+        this.trailPoints.shift();
+      }
       this.lastTrailTime = this.simTime;
     }
 
@@ -1261,6 +1264,7 @@ export class OfflineMatchController {
 
     // Ground impact -> Line Judge initial call + Challenge Window
     if (shuttleRes.groundImpact) {
+      this.trailPoints = [];
       const impact = shuttleRes.groundImpact;
       const forceErr = this.debugEdgeActive && this.debugForceError;
       const forceBlunder = this.debugEdgeActive && this.debugForceBlunder;

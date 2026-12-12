@@ -12,11 +12,12 @@ import {
 } from '../index.js';
 
 describe('Aerodynamics & 240 Hz RK4 Shuttlecock Physics', () => {
-  it('matches theoretical terminal velocity (~6.78 m/s) and characteristic drag length (~4.69 m)', () => {
+  it('matches theoretical terminal velocity (6.95 m/s) and characteristic drag length (~4.925 m)', () => {
+    expect(GRAVITY_MAGNITUDE).toBe(9.80665);
     expect(THEORETICAL_TERMINAL_VELOCITY).toBeGreaterThanOrEqual(6.5);
     expect(THEORETICAL_TERMINAL_VELOCITY).toBeLessThanOrEqual(7.0);
-    expect(THEORETICAL_TERMINAL_VELOCITY).toBeCloseTo(6.784, 2);
-    expect(CHARACTERISTIC_DRAG_LENGTH).toBeCloseTo(4.692, 2);
+    expect(THEORETICAL_TERMINAL_VELOCITY).toBeCloseTo(6.95, 3);
+    expect(CHARACTERISTIC_DRAG_LENGTH).toBeCloseTo(4.9255, 2);
   });
 
   it('vertical free fall converges to analytical terminal velocity v_T * tanh(g*t/v_T)', () => {

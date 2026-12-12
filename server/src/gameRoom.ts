@@ -19,6 +19,7 @@ import {
   createShuttleState,
   getTeamSlots,
   intentToTacticalCategory,
+  normalizeAiDifficulty,
   normalizeChargeFromHold,
   resolveRacketHit,
   resolveServeTarget,
@@ -197,6 +198,7 @@ export class GameRoom {
       matchMode: this.matchMode,
       assistPolicy: options.assistPolicy ?? 'open',
       egregiousErrorRate: blunderRate,
+      aiDifficulty: normalizeAiDifficulty(options.aiDifficulty),
     };
     this.activeSlots = this.matchMode === 'doubles' ? ALL_SLOTS : SINGLES_SLOTS;
     this.callbacks = callbacks;
@@ -373,7 +375,7 @@ export class GameRoom {
         this.connected[s] = true;
         this.isBotSlot[s] = true;
         this.playerNames[s] = `AI ${s.replace('player', '')}`;
-        this.botControllers[s] = new SparringAI('normal');
+        this.botControllers[s] = new SparringAI(this.options.aiDifficulty ?? 'INTERMEDIATE');
       }
     }
 
@@ -1367,6 +1369,7 @@ export class GameRoom {
       matchWinner: rs.matchWinner,
       lastLineCall: rs.lastLineCall,
       lastHitFeedback: this.lastHitFeedback ? { ...this.lastHitFeedback } : null,
+      aiDifficulty: this.options.aiDifficulty ?? 'INTERMEDIATE',
     };
   }
 

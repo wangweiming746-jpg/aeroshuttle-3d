@@ -3,9 +3,12 @@ import type { GhostSnapshot, TrailSample } from '../sandbox/sandboxController.js
 import { disposeObject3D } from './objectPool.js';
 import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
 
-const MAX_TRAIL_POINTS = 3000;
+const MAX_RIBBON_SAMPLES = 28;
+const MAX_RIBBON_VERTS = MAX_RIBBON_SAMPLES * 2;
+const RIBBON_WINDOW_SEC = 0.28;
 const MAX_GHOSTS = 40;
 const MAX_HISTORY_LINES = 3;
+const MAX_SANDBOX_POINTS = 1200;
 
 export type TrailShotTint = 'smash' | 'clear' | 'net' | 'default';
 
@@ -41,47 +44,97 @@ function resolveTrailRgb(speed: number, tint: TrailShotTint): [number, number, n
   return [0.22, 0.82, 0.98];
 }
 
+const _segTangent = new THREE.Vector3();
+const _segSide = new THREE.Vector3();
+const _fallbackUp = new THREE.Vector3(0, 1, 0);
+
 export class TrailRenderer {
   private readonly group = new THREE.Group();
-  private readonly trailPositions = new Float32Array(MAX_TRAIL_POINTS * 3);
-  private readonly trailColors = new Float32Array(MAX_TRAIL_POINTS * 3);
-  private readonly trailGeo = new THREE.BufferGeometry();
-  private readonly trailLine: THREE.Line;
 
+  // Single pre-allocated fading ribbon mesh (<= 28 samples, Zero-GC, depthWrite: false)
+  private readonly ribbonPositions = new Float32Array(MAX_RIBBON_VERTS * 3);
+  private readonly ribbonColors = new Float32Array(MAX_RIBBON_VERTS * 4);
+  private readonly ribbonIndices = new Uint16Array((MAX_RIBBON_SAMPLES - 1) * 6);
+  private readonly ribbonGeo = new THREE.BufferGeometry();
+  private readonly ribbonMat: THREE.ShaderMaterial;
+  private readonly ribbonMesh: THREE.Mesh;
+
+  // Sandbox optional archival & ghost poses (strictly hidden in match mode)
   private readonly historyLines: THREE.Line[] = [];
   private readonly ghostPool: THREE.Group[] = [];
 
+  private activeSampleCount = 0;
+  private strikeFadeTimerSec = 0;
+  private lastSampleCountSeen = 0;
+
   constructor(scene: THREE.Scene) {
-    const posAttr = new THREE.BufferAttribute(this.trailPositions, 3);
+    for (let i = 0; i < MAX_RIBBON_SAMPLES - 1; i++) {
+      const v0 = i * 2;
+      const v1 = v0 + 1;
+      const v2 = v0 + 2;
+      const v3 = v0 + 3;
+      const base = i * 6;
+      this.ribbonIndices[base] = v0;
+      this.ribbonIndices[base + 1] = v2;
+      this.ribbonIndices[base + 2] = v1;
+      this.ribbonIndices[base + 3] = v1;
+      this.ribbonIndices[base + 4] = v2;
+      this.ribbonIndices[base + 5] = v3;
+    }
+
+    const posAttr = new THREE.BufferAttribute(this.ribbonPositions, 3);
     posAttr.setUsage(THREE.DynamicDrawUsage);
-    const colAttr = new THREE.BufferAttribute(this.trailColors, 3);
+    const colAttr = new THREE.BufferAttribute(this.ribbonColors, 4);
     colAttr.setUsage(THREE.DynamicDrawUsage);
 
-    this.trailGeo.setAttribute('position', posAttr);
-    this.trailGeo.setAttribute('color', colAttr);
-    this.trailGeo.setDrawRange(0, 0);
+    this.ribbonGeo.setAttribute('position', posAttr);
+    this.ribbonGeo.setAttribute('color', colAttr);
+    this.ribbonGeo.setIndex(new THREE.BufferAttribute(this.ribbonIndices, 1));
+    this.ribbonGeo.setDrawRange(0, 0);
 
-    const trailMat = new THREE.LineBasicMaterial({
-      vertexColors: true,
+    this.ribbonMat = new THREE.ShaderMaterial({
+      uniforms: {
+        uFade: { value: 1.0 },
+      },
+      vertexShader: `
+        attribute vec4 color;
+        varying vec4 vColor;
+        void main() {
+          vColor = color;
+          gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        }
+      `,
+      fragmentShader: `
+        uniform float uFade;
+        varying vec4 vColor;
+        void main() {
+          gl_FragColor = vec4(vColor.rgb, vColor.a * uFade);
+        }
+      `,
       transparent: true,
-      opacity: 0.95,
+      depthWrite: false,
+      side: THREE.DoubleSide,
     });
-    this.trailLine = new THREE.Line(this.trailGeo, trailMat);
-    this.trailLine.frustumCulled = false;
-    this.group.add(this.trailLine);
+
+    this.ribbonMesh = new THREE.Mesh(this.ribbonGeo, this.ribbonMat);
+    this.ribbonMesh.frustumCulled = false;
+    this.ribbonMesh.visible = false;
+    this.group.add(this.ribbonMesh);
 
     for (let i = 0; i < MAX_HISTORY_LINES; i++) {
       const geo = new THREE.BufferGeometry();
-      const buf = new Float32Array(MAX_TRAIL_POINTS * 3);
+      const buf = new Float32Array(MAX_SANDBOX_POINTS * 3);
       geo.setAttribute('position', new THREE.BufferAttribute(buf, 3));
       geo.setDrawRange(0, 0);
       const mat = new THREE.LineBasicMaterial({
         color: 0x94a3b8,
         transparent: true,
-        opacity: 0.32,
+        opacity: 0.28,
+        depthWrite: false,
       });
       const line = new THREE.Line(geo, mat);
       line.frustumCulled = false;
+      line.visible = false;
       this.historyLines.push(line);
       this.group.add(line);
     }
@@ -96,50 +149,136 @@ export class TrailRenderer {
     scene.add(this.group);
   }
 
+  /**
+   * Called on every racket strike: clears old ribbon vertices cleanly and restarts
+   * a quick 180 ms smooth transition so old trajectories never linger across shots.
+   */
+  public notifyStrike(): void {
+    this.activeSampleCount = 0;
+    this.lastSampleCountSeen = 0;
+    this.strikeFadeTimerSec = 0.18;
+    this.ribbonGeo.setDrawRange(0, 0);
+    this.ribbonMesh.visible = false;
+  }
+
+  /**
+   * Immediately wipes active ribbon vertices (on ground contact, dead ball, serve, camera change, restart).
+   */
+  public clearImmediate(): void {
+    this.activeSampleCount = 0;
+    this.lastSampleCountSeen = 0;
+    this.strikeFadeTimerSec = 0;
+    this.ribbonGeo.setDrawRange(0, 0);
+    this.ribbonMesh.visible = false;
+  }
+
+  public getActiveTrailMetrics(): { activeTrailCount: number; vertexSampleCount: number } {
+    return {
+      activeTrailCount: 1,
+      vertexSampleCount: this.activeSampleCount,
+    };
+  }
+
   public sync(
     trailPoints: readonly TrailSample[],
     previousTrails: readonly (readonly TrailSample[])[],
     ghosts: readonly GhostSnapshot[],
     opts: TrailRenderOptions,
+    deltaSec = 1 / 60,
   ): void {
-    // 1. Primary speed-colored trajectory line (subsampled by trailDensity on mobile GPU presets)
-    this.trailLine.visible = opts.showTrail && trailPoints.length >= 2;
-    if (this.trailLine.visible) {
-      const density = opts.trailDensity ?? 1;
-      const tint = opts.shotTint ?? 'default';
-      const stride = density <= 0.45 ? 3 : density <= 0.75 ? 2 : 1;
-      let writeIdx = 0;
-      for (let i = 0; i < trailPoints.length && writeIdx < MAX_TRAIL_POINTS; i += stride) {
-        const pt = trailPoints[i];
-        const i3 = writeIdx * 3;
-        this.trailPositions[i3] = pt.position.x;
-        this.trailPositions[i3 + 1] = pt.position.y;
-        this.trailPositions[i3 + 2] = pt.position.z;
+    if (!opts.showTrail || trailPoints.length < 2) {
+      this.activeSampleCount = 0;
+      this.ribbonGeo.setDrawRange(0, 0);
+      this.ribbonMesh.visible = false;
+    } else {
+      // Detect reset/new rally automatically if trail shrank sharply
+      if (trailPoints.length < this.lastSampleCountSeen && trailPoints.length <= 2) {
+        this.strikeFadeTimerSec = 0.18;
+      }
+      this.lastSampleCountSeen = trailPoints.length;
 
+      const latestTime = trailPoints[trailPoints.length - 1].time;
+      const minTime = latestTime - RIBBON_WINDOW_SEC;
+      let startIdx = trailPoints.length - 1;
+      while (startIdx > 0 && trailPoints[startIdx - 1].time >= minTime) {
+        startIdx -= 1;
+      }
+
+      const spanCount = trailPoints.length - startIdx;
+      const stride = spanCount > MAX_RIBBON_SAMPLES ? Math.ceil(spanCount / MAX_RIBBON_SAMPLES) : 1;
+      const tint = opts.shotTint ?? 'default';
+
+      let count = 0;
+      for (let i = startIdx; i < trailPoints.length && count < MAX_RIBBON_SAMPLES; i += stride) {
+        const pt = trailPoints[i];
+        const nextPt = trailPoints[Math.min(trailPoints.length - 1, i + stride)];
+        const prevPt = trailPoints[Math.max(startIdx, i - stride)];
+
+        _segTangent.set(
+          nextPt.position.x - prevPt.position.x,
+          nextPt.position.y - prevPt.position.y,
+          nextPt.position.z - prevPt.position.z,
+        );
+        if (_segTangent.lengthSq() < 1e-8) {
+          _segTangent.set(0, 0, 1);
+        } else {
+          _segTangent.normalize();
+        }
+        _segSide.crossVectors(_segTangent, _fallbackUp);
+        if (_segSide.lengthSq() < 1e-6) {
+          _segSide.set(1, 0, 0);
+        } else {
+          _segSide.normalize();
+        }
+
+        const tHead = count / Math.max(1, Math.min(spanCount, MAX_RIBBON_SAMPLES) - 1);
+        const halfWidth = (0.002 + (0.022 - 0.002) * tHead) * 0.5;
+        const alpha = 0.55 * tHead;
         const [r, g, b] = resolveTrailRgb(pt.speed, tint);
-        this.trailColors[i3] = r;
-        this.trailColors[i3 + 1] = g;
-        this.trailColors[i3 + 2] = b;
-        writeIdx += 1;
+
+        const vBasePos = count * 6;
+        const vBaseCol = count * 8;
+        this.ribbonPositions[vBasePos] = pt.position.x - _segSide.x * halfWidth;
+        this.ribbonPositions[vBasePos + 1] = pt.position.y - _segSide.y * halfWidth;
+        this.ribbonPositions[vBasePos + 2] = pt.position.z - _segSide.z * halfWidth;
+
+        this.ribbonPositions[vBasePos + 3] = pt.position.x + _segSide.x * halfWidth;
+        this.ribbonPositions[vBasePos + 4] = pt.position.y + _segSide.y * halfWidth;
+        this.ribbonPositions[vBasePos + 5] = pt.position.z + _segSide.z * halfWidth;
+
+        this.ribbonColors[vBaseCol] = r;
+        this.ribbonColors[vBaseCol + 1] = g;
+        this.ribbonColors[vBaseCol + 2] = b;
+        this.ribbonColors[vBaseCol + 3] = alpha;
+
+        this.ribbonColors[vBaseCol + 4] = r;
+        this.ribbonColors[vBaseCol + 5] = g;
+        this.ribbonColors[vBaseCol + 6] = b;
+        this.ribbonColors[vBaseCol + 7] = alpha;
+
+        count += 1;
       }
-      if (stride > 1 && writeIdx < MAX_TRAIL_POINTS && trailPoints.length > 0) {
-        const lastPt = trailPoints[trailPoints.length - 1];
-        const i3 = writeIdx * 3;
-        this.trailPositions[i3] = lastPt.position.x;
-        this.trailPositions[i3 + 1] = lastPt.position.y;
-        this.trailPositions[i3 + 2] = lastPt.position.z;
-        const [r, g, b] = resolveTrailRgb(lastPt.speed, tint);
-        this.trailColors[i3] = r;
-        this.trailColors[i3 + 1] = g;
-        this.trailColors[i3 + 2] = b;
-        writeIdx += 1;
+
+      this.activeSampleCount = count;
+      if (this.strikeFadeTimerSec > 0) {
+        this.strikeFadeTimerSec = Math.max(0, this.strikeFadeTimerSec - deltaSec);
+        this.ribbonMat.uniforms.uFade.value = Math.min(1, 0.35 + (1 - this.strikeFadeTimerSec / 0.18) * 0.65);
+      } else {
+        this.ribbonMat.uniforms.uFade.value = 1.0;
       }
-      (this.trailGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
-      (this.trailGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
-      this.trailGeo.setDrawRange(0, writeIdx);
+
+      if (count >= 2) {
+        (this.ribbonGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        (this.ribbonGeo.getAttribute('color') as THREE.BufferAttribute).needsUpdate = true;
+        this.ribbonGeo.setDrawRange(0, (count - 1) * 6);
+        this.ribbonMesh.visible = true;
+      } else {
+        this.ribbonGeo.setDrawRange(0, 0);
+        this.ribbonMesh.visible = false;
+      }
     }
 
-    // 2. Archived previous trails for wind/parameter comparison
+    // Optional Sandbox previous-shot overlays (strictly hidden unless opts.showHistory === true)
     for (let h = 0; h < MAX_HISTORY_LINES; h++) {
       const line = this.historyLines[h];
       const samples = previousTrails[h];
@@ -149,7 +288,7 @@ export class TrailRenderer {
       }
       const posAttr = line.geometry.getAttribute('position') as THREE.BufferAttribute;
       const arr = posAttr.array as Float32Array;
-      const count = Math.min(samples.length, MAX_TRAIL_POINTS);
+      const count = Math.min(samples.length, MAX_SANDBOX_POINTS);
       for (let i = 0; i < count; i++) {
         const p = samples[i].position;
         arr[i * 3] = p.x;
@@ -161,7 +300,7 @@ export class TrailRenderer {
       line.visible = true;
     }
 
-    // 3. 3D Shuttlecock Pose Afterimages (showing 180° flip & steep drop orientation)
+    // Optional 3D pose afterimages (Sandbox)
     const ghostCap = Math.min(MAX_GHOSTS, opts.maxGhosts ?? MAX_GHOSTS);
     for (let i = 0; i < MAX_GHOSTS; i++) {
       const mesh = this.ghostPool[i];
@@ -178,8 +317,8 @@ export class TrailRenderer {
   }
 
   public dispose(): void {
-    this.trailGeo.dispose();
-    (this.trailLine.material as THREE.Material).dispose();
+    this.ribbonGeo.dispose();
+    this.ribbonMat.dispose();
     for (const line of this.historyLines) {
       line.geometry.dispose();
       (line.material as THREE.Material).dispose();
