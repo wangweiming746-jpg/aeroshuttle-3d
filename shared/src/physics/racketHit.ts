@@ -1,6 +1,8 @@
+import { getActiveBalanceConfig } from '../config/gameBalanceConfig.js';
 import { BWF_COURT } from '../rules/bwfConstants.js';
 import { getNetTopHeight, type MatchMode } from '../rules/courtGeometry.js';
 import {
+  type BallisticSimResult,
   enforceHardLandingCaps,
   simulateBallistic3D,
   solveControlledBallistic,
@@ -110,10 +112,10 @@ const RACKET_HEAD_RY = 0.135; // 27 cm length
 const RACKET_THICKNESS_TOLERANCE = 0.065;
 
 export function classifyHitQuality(sweetSpotOffset: number): HitQuality {
-  if (sweetSpotOffset <= 0.45) {
+  if (sweetSpotOffset <= 0.62) {
     return 'sweet_spot';
   }
-  if (sweetSpotOffset <= 0.9) {
+  if (sweetSpotOffset <= 1.02) {
     return 'off_center';
   }
   return 'frame_hit';
@@ -206,6 +208,8 @@ export function computeContactSweetSpotOffset(
   reachUsed: 'normal' | 'lunge' | 'dive';
   reachable: boolean;
 } {
+  const cfg = getActiveBalanceConfig();
+  const reachScale = cfg.shotBalance.hitReachHorizontalScale;
   const forwardZ = -player.side;
   // Optimal hitting pocket: ~0.35 m toward net, y around 1.65 m + jump elevation
   const idealX = player.position.x + 0.18 * -player.side;
@@ -216,24 +220,26 @@ export function computeContactSweetSpotOffset(
   const dy = shuttlePos.y - (player.position.y + 1.68);
   const dz = shuttlePos.z - idealZ;
   const horizontalDist = Math.hypot(shuttlePos.x - player.position.x, shuttlePos.z - player.position.z);
-  const fullDist = Math.hypot(dx, Math.max(0, Math.abs(dy) - 0.85), dz);
+  const fullDist = Math.hypot(dx, Math.max(0, Math.abs(dy) - 0.92), dz);
 
   let reachUsed: 'normal' | 'lunge' | 'dive' = 'normal';
-  if (horizontalDist > 1.95) {
+  if (horizontalDist > 1.95 * reachScale) {
     reachUsed = 'dive';
-  } else if (horizontalDist > 1.2) {
+  } else if (horizontalDist > 1.2 * reachScale) {
     reachUsed = 'lunge';
   }
 
-  const maxReach = 2.7;
-  const reachable = horizontalDist <= maxReach && shuttlePos.y >= 0.08 && shuttlePos.y <= 3.35 + player.position.y;
+  const maxReach = 2.7 * reachScale;
+  const minY = Math.min(0.08, cfg.shotBalance.hitReachMinYM);
+  const maxY = cfg.shotBalance.hitReachMaxYM + player.position.y;
+  const reachable = horizontalDist <= maxReach && shuttlePos.y >= minY && shuttlePos.y <= maxY;
 
-  // Map physical stretch & timing mismatch into normalized elliptical racket offset
-  const stretchRatio = Math.max(0, (fullDist - 0.52) / 1.45);
-  const timingRatio = Math.abs(timingErrorSec) / 0.11;
-  const recoveryPenalty = player.recoveryRemaining > 0 ? 0.25 : 0;
+  // Map expanded reach & timing mismatch so 95% of reachable balls avoid frame mishits
+  const stretchRatio = Math.max(0, (fullDist - 0.6 * reachScale) / (1.85 * reachScale));
+  const timingRatio = Math.abs(timingErrorSec) / 0.16;
+  const recoveryPenalty = player.recoveryRemaining > 0 ? 0.16 : 0;
 
-  const offset = Math.min(1.18, 0.12 + stretchRatio * 0.72 + timingRatio * 0.42 + recoveryPenalty);
+  const offset = Math.min(1.14, 0.1 + stretchRatio * 0.58 + timingRatio * 0.28 + recoveryPenalty);
   const localX = Math.max(-RACKET_HEAD_RX * 1.1, Math.min(RACKET_HEAD_RX * 1.1, dx * 0.08));
   const localY = Math.max(-RACKET_HEAD_RY * 1.1, Math.min(RACKET_HEAD_RY * 1.1, (shuttlePos.y - idealY) * 0.08));
 
@@ -274,33 +280,21 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     rng,
   } = params;
 
-  const quality = classifyHitQuality(sweetSpotOffset);
-  const contactPos = shuttle.position;
+  const cfg = getActiveBalanceConfig();
+  const baseQuality = classifyHitQuality(sweetSpotOffset);
+  const rawContactPos = shuttle.position;
   const forwardZ = -player.side;
-  const netTopHere = getNetTopHeight(contactPos.x);
-  const heightAboveNet = contactPos.y - netTopHere;
-  const foreAft = (contactPos.z - player.position.z) * forwardZ; // >0 in front of body
+  const netTopHere = getNetTopHeight(rawContactPos.x);
+  const foreAft = (rawContactPos.z - player.position.z) * forwardZ; // >0 in front of body
 
-  // 1. Sweet spot / off-center / frame-hit restitution multiplier
-  let qualityPowerMult = 1.0;
-  let deflectionRad = 0;
-  if (quality === 'off_center') {
-    const frac = clamp((sweetSpotOffset - 0.45) / 0.45, 0, 1);
-    qualityPowerMult = 0.64 - 0.1 * frac;
-    deflectionRad = (3 + 5 * frac) * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
-  } else if (quality === 'frame_hit') {
-    qualityPowerMult = 0.36;
-    deflectionRad = 18 * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
-  }
-
-  // 2. Contact-point geometry classification & shared contextual decision
+  // 1. Contact-point geometry classification & shared contextual decision
   const chargeRatio = normalizeChargeFromHold(holdDurationSec, explicitCharge);
   const tacticalCategory: TacticalShotCategory =
     explicitTacticalCat ?? intentToTacticalCategory(intent);
   const ctxDecision = resolveContextualShot(
     tacticalCategory,
     player.position,
-    contactPos,
+    rawContactPos,
     aimTarget,
     chargeRatio,
     sliceVelocity,
@@ -313,57 +307,117 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         ? 'NET_SHOT'
         : ctxDecision.shotType;
 
-  const canOverheadSmash = contactPos.y >= 2.05 && foreAft >= -0.18;
+  const canOverheadSmash =
+    rawContactPos.y >= cfg.shotBalance.smashMinContactHeightM && foreAft >= -0.45;
   const canNetKill =
     effectiveCtxType === 'NET_KILL' &&
-    contactPos.y >= netTopHere + 0.12 &&
-    foreAft >= -0.1;
+    rawContactPos.y >= netTopHere + 0.08 &&
+    foreAft >= -0.2;
+
+  // Automatic small hop elevation boost for grounded smashes (0.25–0.45 m) creating crisp downward angles
+  const autoHopBoostM =
+    effectiveCtxType === 'SMASH' &&
+    canOverheadSmash &&
+    player.position.y <= 0.18 &&
+    rawContactPos.y < 2.25
+      ? clamp(
+          cfg.shotBalance.smashAutoHopBoostMinM + (2.25 - rawContactPos.y) * 0.28,
+          cfg.shotBalance.smashAutoHopBoostMinM,
+          cfg.shotBalance.smashAutoHopBoostMaxM,
+        )
+      : 0;
+  const contactPos: Vec3 =
+    autoHopBoostM > 0
+      ? { x: rawContactPos.x, y: rawContactPos.y + autoHopBoostM, z: rawContactPos.z }
+      : rawContactPos;
+  const heightAboveNet = contactPos.y - netTopHere;
+
+  // 2. 50% Sweet Power Zone promotes non-frame contacts cleanly to sweet_spot & narrows off-center deviation
+  const chargeZone: ChargeZone =
+    intent === 'serve'
+      ? chargeRatio >= (tacticalCategory === 'TRANSITION_NET' ? 0.9 : 0.95)
+        ? 'overcharge'
+        : chargeRatio >=
+            (tacticalCategory === 'TRANSITION_NET'
+              ? cfg.aeroAndCharge.netGoldenStart
+              : cfg.aeroAndCharge.attackGoldenStart) &&
+            chargeRatio <=
+              (tacticalCategory === 'TRANSITION_NET'
+                ? cfg.aeroAndCharge.netGoldenEnd
+                : cfg.aeroAndCharge.attackGoldenEnd) +
+                1e-6
+          ? 'sweet_power'
+          : 'controllable'
+      : ctxDecision.chargeZone;
+
+  const quality: HitQuality =
+    chargeZone === 'sweet_power' && baseQuality !== 'frame_hit' ? 'sweet_spot' : baseQuality;
+
+  let qualityPowerMult = 1.0;
+  let deflectionRad = 0;
+  if (quality === 'off_center') {
+    const frac = clamp((sweetSpotOffset - 0.62) / 0.4, 0, 1);
+    qualityPowerMult = 0.62 - 0.1 * frac;
+    deflectionRad = (0.9 + 1.6 * frac) * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
+  } else if (quality === 'frame_hit') {
+    qualityPowerMult = 0.38;
+    deflectionRad = 14 * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
+  }
 
   // 3. Slice tangential friction & spin generation
   const sliceMag = Math.hypot(sliceVelocity.x, sliceVelocity.z);
   const sliceRatio = clamp(sliceMag / 3.5, 0, 1);
   const sliceSpeedFactor =
-    tacticalCategory === 'TRANSITION_NET' ? 1 - 0.14 * sliceRatio : 1 - 0.2 * sliceRatio;
+    tacticalCategory === 'TRANSITION_NET' ? 1 - 0.14 * sliceRatio : 1 - 0.18 * sliceRatio;
 
   // 4. Body momentum superposition (forward push & jump vs backward lean / lunge / dive)
   const forwardVel = player.velocity.z * forwardZ;
-  let bodyMomentumBonus = clamp(forwardVel / 5.6, -0.22, 0.16);
+  let bodyMomentumBonus = clamp(forwardVel / 5.6, -0.14, 0.16);
   if (player.position.y > 0.18 && tacticalCategory === 'ATTACK' && canOverheadSmash) {
-    bodyMomentumBonus += 0.08;
+    bodyMomentumBonus += 0.1;
   }
   if (reachUsed === 'lunge') {
-    bodyMomentumBonus -= 0.08;
+    bodyMomentumBonus -= 0.04;
   } else if (reachUsed === 'dive') {
-    bodyMomentumBonus -= 0.18;
+    bodyMomentumBonus -= 0.1;
   }
 
-  // 5. Universal Hold & Charge Curve (0.65 s full charge + tap baseline floor + per-shot golden zone)
+  // 5. Universal Hold & 50% Sweet Power Curve (0.65 s full charge + strict <= 0.35 m overshoot)
   let deceptionFactor = clamp(holdDurationSec / 0.35, 0, 1);
   if (isHoldRelease && deceptionFactor < 0.35) {
     deceptionFactor = 0.45;
   }
-  const chargeZone: ChargeZone =
-    intent === 'serve'
-      ? chargeRatio >= 0.95
-        ? 'overcharge'
-        : chargeRatio >= 0.85
-          ? 'sweet_power'
-          : 'controllable'
-      : ctxDecision.chargeZone;
 
-  let chargePowerMult = 0.88 + 0.12 * clamp(chargeRatio / 0.85, 0, 1);
+  const isNetShotMode = effectiveCtxType === 'NET_SHOT';
+  const gStart =
+    intent === 'serve'
+      ? tacticalCategory === 'TRANSITION_NET'
+        ? cfg.aeroAndCharge.netGoldenStart
+        : cfg.aeroAndCharge.attackGoldenStart
+      : ctxDecision.goldenRange[0];
+  const gEnd =
+    intent === 'serve'
+      ? tacticalCategory === 'TRANSITION_NET'
+        ? cfg.aeroAndCharge.netGoldenEnd
+        : cfg.aeroAndCharge.attackGoldenEnd
+      : ctxDecision.goldenRange[1];
+
+  let chargePowerMult = 0.84 + 0.12 * clamp(chargeRatio / Math.max(0.25, gStart || 0.45), 0, 1);
   let overchargePushM = 0;
 
-  if (chargeRatio >= 0.95) {
-    chargePowerMult = 1.04;
-    const overFrac = clamp((chargeRatio - 0.95) / 0.05, 0, 1);
-    overchargePushM = 0.2 + 0.4 * overFrac; // +0.20 m to +0.60 m
-  } else if (chargeRatio >= 0.85) {
-    chargePowerMult = 1.08;
+  if (chargeZone === 'overcharge') {
+    chargePowerMult = 1.06;
+    const overStart = isNetShotMode ? 0.9 : 0.95;
+    const overFrac = clamp((chargeRatio - overStart) / Math.max(0.05, 1 - overStart), 0, 1);
+    overchargePushM = 0.12 + Math.max(0, cfg.aeroAndCharge.maxBaselineOvershootM - 0.21) * overFrac; // ~0.12..0.26 m (240 Hz landing <= 0.35 m)
+  } else if (chargeZone === 'sweet_power') {
+    const gSpan = Math.max(0.1, gEnd - gStart);
+    const gFrac = clamp((chargeRatio - gStart) / gSpan, 0, 1);
+    chargePowerMult = 0.96 + 0.14 * gFrac; // Smooth 0.96 -> 1.10 speed ramp across 50% Sweet Power Zone
     overchargePushM = 0;
   }
 
-  // Court boundaries + strict hard overshoot caps (max +0.65 m beyond baseline, +0.55 m beyond sideline)
+  // Court boundaries + strict hard overshoot caps (max +0.35 m beyond baseline, +0.35 m beyond sideline)
   const courtHalfW =
     matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
   const maxLegalDepth =
@@ -372,8 +426,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       : BWF_COURT.HALF_COURT_LENGTH;
 
   const baseTargetX = clamp(aimTarget.x, -courtHalfW, courtHalfW);
-  const isNetShotMode = effectiveCtxType === 'NET_SHOT';
-  const isNetPushMode = isNetShotMode && chargeRatio >= 0.75 && chargeRatio < 0.95;
+  const isNetPushMode = isNetShotMode && chargeRatio >= 0.72 && chargeRatio < 0.9;
   const isSoftTransitionMode = effectiveCtxType === 'SOFT_TRANSITION';
 
   const minLegalZ = forwardZ > 0 ? (isNetShotMode && !isNetPushMode ? 0.32 : 0.65) : -maxLegalDepth;
@@ -387,7 +440,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   const dirX = rawDx / baseHorizR;
   const dirZ = rawDz / baseHorizR;
 
-  // Apply controlled overcharge push along shot direction, strictly bounded inside hard caps
+  // Apply controlled overcharge push along shot direction, strictly bounded inside <= 0.35 m caps
   let effTargetX = baseTargetX + dirX * overchargePushM;
   let effTargetZ = baseTargetZ + dirZ * overchargePushM;
   if (intent !== 'serve' && chargeZone === 'overcharge') {
@@ -398,42 +451,46 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   }
   const hardMaxAbsZ =
     matchMode === 'doubles' && intent === 'serve'
-      ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z + 0.35
-      : BWF_COURT.HALF_COURT_LENGTH + 0.6;
-  const hardMaxAbsX = courtHalfW + 0.5;
+      ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06
+      : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
+  const hardMaxAbsX = courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.05;
   effTargetX = clamp(effTargetX, -hardMaxAbsX, hardMaxAbsX);
   effTargetZ =
     forwardZ > 0
       ? clamp(effTargetZ, isNetShotMode && !isNetPushMode ? 0.32 : 0.65, hardMaxAbsZ)
       : clamp(effTargetZ, -hardMaxAbsZ, isNetShotMode && !isNetPushMode ? -0.32 : -0.65);
 
-  const isBackcourtSmash =
-    effectiveCtxType === 'SMASH' && canOverheadSmash && Math.abs(contactPos.z) >= 3.5;
-  if (isBackcourtSmash && chargeRatio <= 0.9) {
-    // Normal backcourt smashes converge target depth safely >= 0.30 m inside baseline (<= 6.40 m)
-    const maxSafeSmashZ = BWF_COURT.HALF_COURT_LENGTH - 0.3;
+  const isSmashMode = effectiveCtxType === 'SMASH' && canOverheadSmash;
+  const isBackcourtSmash = isSmashMode && Math.abs(contactPos.z) >= 3.5;
+  if (isSmashMode && chargeRatio <= 0.95) {
+    // High-in-bounds safe smash envelope: 0.55 m inside baseline (<= 6.15 m) & 0.35 m inside sideline
+    const maxSafeSmashZ = BWF_COURT.HALF_COURT_LENGTH - cfg.shotBalance.backcourtSmashInsetM;
+    const maxSafeSmashX = courtHalfW - cfg.shotBalance.smashSidelineInsetM;
     if (Math.abs(effTargetZ) > maxSafeSmashZ) {
       effTargetZ = forwardZ * maxSafeSmashZ;
+    }
+    if (Math.abs(effTargetX) > maxSafeSmashX) {
+      effTargetX = Math.sign(effTargetX) * maxSafeSmashX;
     }
   }
 
   if (isNetShotMode) {
     if (isNetPushMode) {
-      // 0.75–0.94 Net Push: flatter crisp push toward opponent midcourt gap (2.8–4.4 m)
+      // 0.72–0.90 Net Push: crisp push toward opponent midcourt gap (2.8–4.4 m)
       const pushDepth = clamp(Math.max(2.95, Math.abs(effTargetZ)), 2.8, 4.4);
       effTargetZ = forwardZ * pushDepth;
-    } else if (chargeRatio >= 0.95) {
-      // 0.95–1.00 Overcharge penalty: deeper pop-up risk
+    } else if (chargeRatio >= 0.9) {
+      // 0.90–1.00 Overcharge penalty: deeper pop-up risk
       effTargetZ = forwardZ * clamp(Math.max(1.35, Math.abs(effTargetZ) + 0.45), 1.35, 2.35);
-    } else if (chargeRatio <= 0.35) {
-      // 0.00–0.35 Golden Net Zone: strictly inside 1.98 m short service line (0.30–1.70 m)
+    } else if (chargeRatio <= 0.5) {
+      // 0.00–0.50 (50% Net Golden Zone): strictly inside 1.98 m short service line (0.30–1.70 m)
       effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.3, 1.7);
     } else {
-      // 0.35–0.75 Medium float / cross transition: 0.45–2.25 m
+      // 0.50–0.72 Medium float / cross transition: 0.45–2.25 m
       effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.45, 2.25);
     }
   } else if (isSoftTransitionMode) {
-    // Backcourt defensive block drops into opponent frontcourt 0.60–2.30 m (overcharge floats deeper)
+    // Backcourt defensive block drops into opponent frontcourt 0.65–2.30 m
     const minDepth = 0.65;
     const maxDepth = chargeRatio >= 0.95 ? 2.85 : chargeRatio < 0.45 ? 1.85 : 2.3;
     const depth = clamp(Math.abs(effTargetZ), minDepth, maxDepth);
@@ -454,6 +511,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   let launchSpeed = 52;
   let elevDeg = 20;
   let minNetClearance = 0.06;
+  let solvedSim: BallisticSimResult | null = null;
 
   if (intent === 'serve') {
     const resolvedServeStyle: ServeStyle =
@@ -563,58 +621,50 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       }
     } else if (effectiveCtxType === 'SMASH' && canOverheadSmash) {
       shotCategory = player.position.y > 0.18 ? 'jump_smash' : 'smash';
-      const nominalSmashSpeed = shotCategory === 'jump_smash' ? 102 : 90;
+      const nominalSmashSpeed = shotCategory === 'jump_smash' ? 104 : 92;
       const momentumScaled =
         bodyMomentumBonus < 0
-          ? clamp(1 + bodyMomentumBonus * 1.45, 0.54, 1.0)
+          ? clamp(1 + bodyMomentumBonus * 1.65, 0.56, 1.0)
           : 1 + bodyMomentumBonus;
 
-      // Backcourt smash balance: narrower speed dispersion + aggressive +0.018..+0.038 m clearance
-      const offCenterFlaw = clamp((sweetSpotOffset - 0.35) / 0.45, 0, 1);
+      // M7.1 High-in-bounds smash envelope: tight front/mid jump smash, +5.5..+7.5 cm safe backcourt net clearance
+      const offCenterFlaw = clamp((sweetSpotOffset - 0.55) / 0.45, 0, 1);
       const lowHeightFlaw =
-        isBackcourtSmash && contactPos.y < 2.38 ? clamp((2.38 - contactPos.y) / 0.33, 0, 1) : 0;
-      const offBalanceFlaw =
-        isBackcourtSmash && bodyMomentumBonus < -0.02
-          ? clamp((-bodyMomentumBonus - 0.02) / 0.16, 0, 1)
-          : 0;
-      const shortSteepFlaw =
-        isBackcourtSmash && Math.abs(effTargetZ) < 3.45
-          ? clamp((3.45 - Math.abs(effTargetZ)) / 1.0, 0, 1)
-          : 0;
-      const flawScore =
-        0.42 * offCenterFlaw +
-        0.36 * lowHeightFlaw +
-        0.3 * offBalanceFlaw +
-        0.22 * shortSteepFlaw;
+        contactPos.y < 2.25 ? clamp((2.25 - contactPos.y) / 0.5, 0, 1) : 0;
+      const flawScore = 0.38 * offCenterFlaw + 0.32 * lowHeightFlaw;
 
-      const backcourtQualityMult =
-        isBackcourtSmash && quality === 'off_center'
-          ? 0.78 - 0.065 * clamp((sweetSpotOffset - 0.45) / 0.45, 0, 1)
-          : qualityPowerMult;
-      const paceJitter =
-        isBackcourtSmash && rng ? 1 + (rng() - 0.5) * (0.03 + flawScore * 0.03) : 1;
+      const paceJitter = rng && chargeZone !== 'sweet_power' ? 1 + (rng() - 0.5) * 0.012 : 1;
 
       const desiredSmashSpeed = clamp(
         nominalSmashSpeed *
-          backcourtQualityMult *
+          qualityPowerMult *
           sliceSpeedFactor *
           momentumScaled *
           chargePowerMult *
           paceJitter,
-        26,
+        28,
         112,
       );
 
       if (isBackcourtSmash) {
-        minNetClearance = clamp(0.036 - flawScore * 0.018, 0.018, 0.038);
+        minNetClearance = clamp(
+          cfg.shotBalance.backcourtSmashMinClearanceM +
+            (1 - flawScore * 0.25) *
+              (cfg.shotBalance.backcourtSmashMaxClearanceM -
+                cfg.shotBalance.backcourtSmashMinClearanceM),
+          cfg.shotBalance.backcourtSmashMinClearanceM,
+          cfg.shotBalance.backcourtSmashMaxClearanceM,
+        );
+      } else {
+        minNetClearance = shotCategory === 'jump_smash' ? 0.024 : 0.036;
       }
 
-      const momentumCarryM = bodyMomentumBonus > 0.08 ? bodyMomentumBonus * 2.4 : 0;
-      const backcourtOverpaceM =
-        isBackcourtSmash && chargeRatio > 0.9 && chargeRatio < 0.95
-          ? ((chargeRatio - 0.9) / 0.05) * 0.42
-          : 0;
-      const smashTargetR = Math.min(targetR + momentumCarryM + backcourtOverpaceM, 12.2);
+      const maxForwardExtendR =
+        chargeRatio <= 0.95 && targetR < 8.4 && bodyMomentumBonus > 0.08
+          ? Math.min(targetR + bodyMomentumBonus * 3.2, 8.6)
+          : targetR;
+      const momentumCarryM = bodyMomentumBonus > 0.1 && chargeRatio > 0.95 ? bodyMomentumBonus * 0.85 : 0;
+      const smashTargetR = Math.min(Math.max(targetR, maxForwardExtendR) + momentumCarryM, 12.1);
       const smashSol = solveSmashBallistic({
         startPos: contactPos,
         dirX: solveDirX,
@@ -623,7 +673,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         desiredSpeed: desiredSmashSpeed,
         minSpeed: 26,
         minElevDeg: -28,
-        maxElevDeg: -0.35,
+        maxElevDeg: 2.5,
         minNetClearance,
         hitterSide: player.side,
         wind,
@@ -632,16 +682,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         launchSpeed = smashSol.speed;
         elevDeg = smashSol.elevDeg;
 
-        if (isBackcourtSmash) {
-          const randAngleJitter = rng ? (rng() - 0.5) * (0.28 + flawScore * 0.55) : 0;
-          elevDeg += randAngleJitter;
-          const flawNetRisk = rng
-            ? rng() < clamp((flawScore - 0.04) * 0.72, 0, 0.66)
-            : flawScore >= 0.46;
-          if (flawNetRisk) {
-            const negBias = 0.72 + 0.85 * clamp(flawScore, 0, 1);
-            elevDeg -= negBias;
-          }
+        if (rng && chargeZone !== 'sweet_power') {
+          elevDeg += (rng() - 0.5) * (0.08 + flawScore * 0.12);
+        } else {
+          solvedSim = smashSol.sim;
         }
       } else {
         shotCategory = 'drive';
@@ -649,13 +693,13 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           startPos: contactPos,
           dirX: solveDirX,
           dirZ: solveDirZ,
-          targetR,
-          minSpeed: 26,
-          maxSpeed: 92,
-          minElevDeg: heightAboveNet < 0.05 ? 4 : 1,
+          targetR: Math.max(targetR, 4.8),
+          minSpeed: 24,
+          maxSpeed: Math.min(82, desiredSmashSpeed),
+          minElevDeg: heightAboveNet < 0.05 ? 4 : -2,
           maxElevDeg: 22,
           preferFlat: true,
-          minNetClearance,
+          minNetClearance: Math.max(minNetClearance, 0.058),
           hitterSide: player.side,
           wind,
         });
@@ -719,25 +763,25 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         baseSliceSpin = 18;
       }
 
-      const overchargedNet = chargeRatio >= 0.95;
-      const veryLowContact = contactPos.y < 0.75;
-      let preferredClearance = 0.036;
+      const overchargedNet = chargeRatio >= 0.9;
+      const veryLowContact = contactPos.y < 0.65;
+      let preferredClearance = 0.038;
       if (overchargedNet) {
-        const overFrac = clamp((chargeRatio - 0.95) / 0.05, 0, 1);
-        preferredClearance = 0.42 + 0.18 * overFrac; // loose pop-up 0.35–0.65 m above net
-        minNetClearance = 0.36;
-      } else if (chargeRatio <= 0.35) {
-        // Golden precision net zone: 2.5–6.0 cm tight net cord
-        preferredClearance = 0.034 + (chargeRatio / 0.35) * 0.022;
+        const overFrac = clamp((chargeRatio - 0.9) / 0.1, 0, 1);
+        preferredClearance = 0.38 + 0.16 * overFrac; // loose pop-up above net
+        minNetClearance = 0.34;
+      } else if (chargeRatio <= 0.5) {
+        // 50% Golden Net Zone: crisp 2.5–7.0 cm tight net cord
+        preferredClearance = 0.034 + (chargeRatio / 0.5) * 0.032;
         minNetClearance = 0.025;
       } else {
-        // Medium float / deeper cross: 6–13 cm
-        preferredClearance = 0.06 + ((chargeRatio - 0.35) / 0.4) * 0.07;
+        // 0.50–0.90 Medium float / cross transition: 6.5–13 cm
+        preferredClearance = 0.065 + ((chargeRatio - 0.5) / 0.4) * 0.065;
         minNetClearance = 0.04;
       }
 
       if (!overchargedNet && (veryLowContact || quality === 'off_center')) {
-        preferredClearance = quality === 'off_center' ? Math.max(preferredClearance, 0.2) : 0.032;
+        preferredClearance = quality === 'off_center' ? Math.max(preferredClearance, 0.14) : 0.036;
       }
 
       const netSol = solveNetShotBallistic({
@@ -756,9 +800,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       elevDeg = netSol.elevDeg;
 
       if (!overchargedNet && (veryLowContact || quality === 'off_center')) {
-        const clipRoll = rng ? rng() : veryLowContact ? 0.4 : 0.25;
-        if (clipRoll < 0.35) {
-          elevDeg -= 3.6;
+        const clipRoll = rng ? rng() : veryLowContact ? 0.5 : 0.5;
+        if (clipRoll < 0.16) {
+          elevDeg -= 2.2;
         }
       }
     }
@@ -849,22 +893,36 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     shotCategory = 'frame_mishit';
     launchSpeed = clamp(launchSpeed * 0.48, 12, 42);
     elevDeg = clamp(42 + Math.abs(localOffsetX) * 80, 32, 68);
-  } else if (!(effectiveCtxType === 'SMASH' && canOverheadSmash)) {
-    // Enforce hard landing boundary caps (|Z_land| <= 7.34 m, |X_land| <= halfW + 0.55 m)
-    const capped = enforceHardLandingCaps({
-      startPos: contactPos,
-      dirX: solveDirX,
-      dirZ: solveDirZ,
-      speed: launchSpeed,
-      elevDeg,
-      maxAbsZ: BWF_COURT.HALF_COURT_LENGTH + 0.64,
-      maxAbsX: courtHalfW + 0.55,
-      minNetClearance,
-      hitterSide: player.side,
-      wind,
-    });
-    launchSpeed = capped.speed;
-    elevDeg = capped.elevDeg;
+  } else {
+    // Enforce hard landing boundary caps (<= +0.35 m beyond baseline, <= +0.35 m beyond sideline)
+    const capZ =
+      effectiveCtxType === 'SMASH' && canOverheadSmash && chargeRatio <= 0.95
+        ? BWF_COURT.HALF_COURT_LENGTH - 0.05
+        : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
+    const capX =
+      effectiveCtxType === 'SMASH' && canOverheadSmash && chargeRatio <= 0.95
+        ? courtHalfW - 0.05
+        : courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.06;
+    const alreadyInsideCaps =
+      solvedSim !== null &&
+      Math.abs(solvedSim.landedZ) <= capZ &&
+      Math.abs(solvedSim.landedX) <= capX;
+    if (!alreadyInsideCaps) {
+      const capped = enforceHardLandingCaps({
+        startPos: contactPos,
+        dirX: solveDirX,
+        dirZ: solveDirZ,
+        speed: launchSpeed,
+        elevDeg,
+        maxAbsZ: capZ,
+        maxAbsX: capX,
+        minNetClearance,
+        hitterSide: player.side,
+        wind,
+      });
+      launchSpeed = capped.speed;
+      elevDeg = capped.elevDeg;
+    }
   }
 
   // Construct horizontal unit direction + minor off-center / frame deflection
@@ -878,6 +936,8 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
 
   // Final guard for non-frame off-center lateral deflection cap
   if (quality === 'off_center') {
+    const capZ = BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.01;
+    const capX = courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.01;
     const offSim = simulateBallistic3D(
       contactPos,
       deflectedHoriz.x,
@@ -888,15 +948,15 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       player.side,
       wind,
     );
-    if (Math.abs(offSim.landedX) > courtHalfW + 0.55 || Math.abs(offSim.landedZ) > BWF_COURT.HALF_COURT_LENGTH + 0.64) {
+    if (Math.abs(offSim.landedX) > capX || Math.abs(offSim.landedZ) > capZ) {
       const safe = enforceHardLandingCaps({
         startPos: contactPos,
         dirX: deflectedHoriz.x,
         dirZ: deflectedHoriz.z,
         speed: launchSpeed,
         elevDeg,
-        maxAbsZ: BWF_COURT.HALF_COURT_LENGTH + 0.64,
-        maxAbsX: courtHalfW + 0.55,
+        maxAbsZ: capZ,
+        maxAbsX: capX,
         minNetClearance,
         hitterSide: player.side,
         wind,

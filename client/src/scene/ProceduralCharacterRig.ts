@@ -488,16 +488,17 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
           };
         }
 
-        if (p <= 0.45) {
-          // Track straight into the shuttle contact point over the active swing window
-          const tTrack = p / 0.45;
-          const startPose: Vec3 = { x: -0.34, y: hipY + 0.66, z: -0.18 };
+        if (p <= 0.36) {
+          // Explosive cubic whip acceleration from coiled backswing into shuttle contact
+          const rawT = p / 0.36;
+          const tTrack = 1 - Math.pow(1 - rawT, 3);
+          const startPose: Vec3 = { x: -0.36, y: hipY + 0.68, z: -0.22 };
           wristTarget = Vec3Math.lerp(startPose, contactWrist, tTrack);
-          racketPitch = isNetShot ? 0.65 : -0.25 + tTrack * 0.7;
-          racketYaw = -0.3 + tTrack * 0.35;
+          racketPitch = isNetShot ? 0.65 : -0.38 + tTrack * 0.88;
+          racketYaw = -0.34 + tTrack * 0.4;
         } else {
-          // Post-impact biomechanical follow-through by shot family
-          const tFollow = (p - 0.45) / 0.55;
+          // Expansive biomechanical follow-through by shot family
+          const tFollow = (p - 0.36) / 0.64;
           if (isNetShot) {
             wristTarget = Vec3Math.lerp(
               contactWrist,

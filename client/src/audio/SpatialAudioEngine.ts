@@ -224,31 +224,45 @@ export class SpatialAudioEngine {
     }
 
     if (quality === 'sweet_spot') {
-      // Crisp 1.8 - 4.5 kHz stringbed snap transient
+      // Crisp 2.2 - 4.8 kHz explosive stringbed crack
       const noise = this.ctx.createBufferSource();
       noise.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(2950, now);
-      bp.Q.value = 1.6;
+      bp.frequency.setValueAtTime(3250, now);
+      bp.Q.value = 1.45;
       const ng = this.ctx.createGain();
-      ng.gain.setValueAtTime(0.86 * energy, now);
-      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.062);
+      ng.gain.setValueAtTime(0.95 * energy, now);
+      ng.gain.exponentialRampToValueAtTime(0.001, now + 0.068);
       noise.connect(bp).connect(ng).connect(panner);
       noise.start(now);
-      noise.stop(now + 0.068);
+      noise.stop(now + 0.074);
 
-      // Punchy 180 - 350 Hz stringbed resonance
+      // Punchy 160 - 320 Hz impact thump body
       const osc = this.ctx.createOscillator();
       osc.type = 'triangle';
-      osc.frequency.setValueAtTime(340, now);
-      osc.frequency.exponentialRampToValueAtTime(182, now + 0.048);
+      osc.frequency.setValueAtTime(320, now);
+      osc.frequency.exponentialRampToValueAtTime(160, now + 0.054);
       const og = this.ctx.createGain();
-      og.gain.setValueAtTime(0.76 * energy, now);
-      og.gain.exponentialRampToValueAtTime(0.001, now + 0.052);
+      og.gain.setValueAtTime(0.88 * energy, now);
+      og.gain.exponentialRampToValueAtTime(0.001, now + 0.058);
       osc.connect(og).connect(panner);
       osc.start(now);
-      osc.stop(now + 0.056);
+      osc.stop(now + 0.062);
+
+      // Crisp harmonic whip ping for heavy sweet-spot smashes
+      if (speedMs >= 50) {
+        const ping = this.ctx.createOscillator();
+        ping.type = 'sine';
+        ping.frequency.setValueAtTime(1320, now);
+        ping.frequency.exponentialRampToValueAtTime(880, now + 0.042);
+        const pg = this.ctx.createGain();
+        pg.gain.setValueAtTime(0.32 * energy, now);
+        pg.gain.exponentialRampToValueAtTime(0.001, now + 0.046);
+        ping.connect(pg).connect(panner);
+        ping.start(now);
+        ping.stop(now + 0.05);
+      }
     } else {
       // Off-center: damped thud centered 250 - 800 Hz
       const noise = this.ctx.createBufferSource();

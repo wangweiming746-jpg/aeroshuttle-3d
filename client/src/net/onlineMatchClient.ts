@@ -138,7 +138,6 @@ const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 
 const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
 const INTERPOLATION_DELAY_MS = 80;
-const SWING_WINDOW_SEC = 0.16;
 const MAX_TRAIL_POINTS = 1500;
 const HAWKEYE_TOTAL_SEC = 5.4;
 
@@ -704,8 +703,8 @@ export class OnlineMatchClient {
           relIsHold,
           nowMs,
         );
-      } else if (phase === 'IN_RALLY' && this.localPlayer.swingCooldown === 0) {
-        this.localSwingWindow = SWING_WINDOW_SEC;
+      } else if (phase === 'IN_RALLY' && this.localPlayer.swingCooldown <= 0.08) {
+        this.localSwingWindow = this.activeBalanceConfig.shotBalance.inputBufferSec;
         this.localSwingIntent = intent;
         this.localSwingCategory = frameInput.releaseCategory ?? undefined;
         this.localSwingChargeLevel = relCharge;
@@ -713,7 +712,7 @@ export class OnlineMatchClient {
         this.localSwingHoldSec = frameInput.holdDurationSec;
         this.localSwingSlice = frameInput.sliceVelocity;
         this.localPlayer.swingTimer = 0.22;
-        this.localPlayer.swingCooldown = 0.24;
+        this.localPlayer.swingCooldown = 0.2;
       }
     }
 
@@ -1002,22 +1001,26 @@ export class OnlineMatchClient {
       this.localShuttle.position.x - this.localPlayer.position.x,
       this.localShuttle.position.z - this.localPlayer.position.z,
     );
-    const onMySide = this.localShuttle.position.z * this.localPlayer.side > -0.35;
-    const timingErr = SWING_WINDOW_SEC * 0.5 - this.localSwingWindow;
+    const reachScale = this.activeBalanceConfig.shotBalance.hitReachHorizontalScale;
+    const expandedNormal = NORMAL_REACH * reachScale;
+    const expandedLunge = LUNGE_REACH * reachScale;
+    const expandedDive = DIVE_REACH * reachScale;
+    const onMySide = this.localShuttle.position.z * this.localPlayer.side > -0.55;
+    const timingErr = this.activeBalanceConfig.shotBalance.inputBufferSec * 0.5 - this.localSwingWindow;
     const contact = computeContactSweetSpotOffset(this.localPlayer, this.localShuttle.position, timingErr);
 
-    if (!onMySide || !contact.reachable || horizDist > DIVE_REACH) {
+    if (!onMySide || !contact.reachable || horizDist > expandedDive) {
       return;
     }
 
-    if (horizDist > NORMAL_REACH && horizDist <= LUNGE_REACH && this.localPlayer.action === 'normal') {
+    if (horizDist > expandedNormal && horizDist <= expandedLunge && this.localPlayer.action === 'normal') {
       this.localPlayer.action = 'lunge';
-      this.localPlayer.recoveryRemaining = 0.28;
-      this.localPlayer.recoveryDuration = 0.28;
-    } else if (horizDist > LUNGE_REACH && this.localPlayer.action === 'normal') {
+      this.localPlayer.recoveryRemaining = 0.18;
+      this.localPlayer.recoveryDuration = 0.18;
+    } else if (horizDist > expandedLunge && this.localPlayer.action === 'normal') {
       this.localPlayer.action = 'dive';
-      this.localPlayer.recoveryRemaining = 0.55;
-      this.localPlayer.recoveryDuration = 0.55;
+      this.localPlayer.recoveryRemaining = 0.36;
+      this.localPlayer.recoveryDuration = 0.36;
     }
 
     const matchMode = this.options.matchMode ?? 'singles';

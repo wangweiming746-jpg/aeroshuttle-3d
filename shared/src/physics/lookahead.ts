@@ -89,7 +89,10 @@ export function predictShuttleLookahead(
         bestPeakOnSide = clone(cur.position);
         bestPeakOnSideTime = elapsed;
       }
-      if (!interceptPos && cur.velocity.y <= 0.4 && cur.position.y <= 2.15 && cur.position.y >= 0.6) {
+      if (!interceptPos && cur.velocity.y <= 0.4 && cur.position.y <= 2.25 && cur.position.y >= 1.45) {
+        interceptPos = clone(cur.position);
+        timeToInterceptSec = elapsed;
+      } else if (!interceptPos && cur.velocity.y <= 0.4 && cur.position.y < 1.45 && cur.position.y >= 0.6) {
         interceptPos = clone(cur.position);
         timeToInterceptSec = elapsed;
       }
@@ -120,11 +123,12 @@ export function predictShuttleLookahead(
   }
 
   const landsInMyHalf = landingPos.z * targetSide > 0;
-  // Stand slightly behind the shuttle (toward baseline = +targetSide * 0.32 m) so contact stays in front-overhead zone
-  const standZRaw = interceptPos.z + targetSide * 0.32;
+  // Stand slightly behind & racket-side offset so full-auto positioning sets up a clean overhead pocket
+  const racketSideOffsetX = -0.14 * targetSide;
+  const standZRaw = interceptPos.z + targetSide * 0.34;
   const clampedAbsZ = clamp(Math.abs(standZRaw), 0.45, 6.85);
   const optimalHitPos: Vec3 = {
-    x: clamp(interceptPos.x, -3.55, 3.55),
+    x: clamp(interceptPos.x + racketSideOffsetX, -3.55, 3.55),
     y: 0,
     z: targetSide * clampedAbsZ,
   };

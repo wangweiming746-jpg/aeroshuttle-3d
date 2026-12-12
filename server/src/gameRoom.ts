@@ -685,38 +685,57 @@ export class GameRoom {
       return;
     }
 
-    // Hit-Window Lag Compensation: rewind up to MAX_LAG_COMP_TICKS (120 ms)
+    // Hit-Window Lag Compensation: rewind up to MAX_LAG_COMP_TICKS (120 ms), with expanded reach tolerance
     const minValidTick = Math.max(0, this.tick - MAX_LAG_COMP_TICKS);
     const targetTick = Math.max(minValidTick, Math.min(this.tick, claim.tick));
-    const hist = this.history.findAtTick(targetTick);
+    let hist = this.history.findAtTick(targetTick);
 
-    const shuttleAtHit = hist ? hist.shuttle : this.shuttle;
-    const playerAtHit = hist ? hist.roster[slotId] : this.players[slotId];
-    const hitTime = hist ? hist.simTime : this.simTime;
+    let shuttleAtHit = hist ? hist.shuttle : this.shuttle;
+    let playerAtHit = hist ? hist.roster[slotId] : this.players[slotId];
+    let hitTime = hist ? hist.simTime : this.simTime;
+
+    const reachScale = this.balanceConfig.shotBalance.hitReachHorizontalScale;
+    const expandedNormal = NORMAL_REACH * reachScale;
+    const expandedLunge = LUNGE_REACH * reachScale;
+    const maxAllowedReach = DIVE_REACH * reachScale + 0.65;
+
+    let horizDist = Math.hypot(
+      shuttleAtHit.position.x - playerAtHit.position.x,
+      shuttleAtHit.position.z - playerAtHit.position.z,
+    );
+    if (horizDist > maxAllowedReach) {
+      const nearby = this.history.findClosestNearTick(targetTick, 24, slotId);
+      if (nearby) {
+        hist = nearby;
+        shuttleAtHit = nearby.shuttle;
+        playerAtHit = nearby.roster[slotId];
+        hitTime = nearby.simTime;
+        horizDist = Math.hypot(
+          shuttleAtHit.position.x - playerAtHit.position.x,
+          shuttleAtHit.position.z - playerAtHit.position.z,
+        );
+      }
+    }
 
     if (shuttleAtHit.isGrounded) {
       this.sendRejectHit(slotId, claim.sequence, '球已落地', 'UNAUTHORIZED_ACTION');
       return;
     }
 
-    const onHitterHalf = shuttleAtHit.position.z * playerAtHit.side > -0.45;
-    const horizDist = Math.hypot(
-      shuttleAtHit.position.x - playerAtHit.position.x,
-      shuttleAtHit.position.z - playerAtHit.position.z,
-    );
+    const onHitterHalf = shuttleAtHit.position.z * playerAtHit.side > -0.6;
     const playerDrift = Math.hypot(
       claim.clientPlayerPos.x - playerAtHit.position.x,
       claim.clientPlayerPos.z - playerAtHit.position.z,
     );
 
-    if (playerDrift > 1.8) {
+    if (playerDrift > 1.95) {
       this.recordViolation(slotId, 'TELEPORT_REJECTED', `擊球座標瞬移偏差 ${playerDrift.toFixed(2)} m`);
       this.sendRejectHit(slotId, claim.sequence, '擊球瞬間座標偏移過大（已強制校正）', 'TELEPORT_REJECTED');
       this.emitSnapshot();
       return;
     }
 
-    if (!onHitterHalf || horizDist > DIVE_REACH + 0.55) {
+    if (!onHitterHalf || horizDist > maxAllowedReach) {
       this.recordViolation(slotId, 'OUT_OF_REACH_HIT', `超距遠程擊球請求 (${horizDist.toFixed(2)} m)`);
       this.sendRejectHit(slotId, claim.sequence, '擊球距離超出合法揮拍半徑', 'OUT_OF_REACH_HIT');
       return;
@@ -731,19 +750,19 @@ export class GameRoom {
 
     const boundedOffset = Math.max(
       0.05,
-      Math.min(1.18, Math.max(contact.offset - 0.22, Math.min(contact.offset + 0.22, claim.clientSweetSpotOffset))),
+      Math.min(1.14, Math.max(contact.offset - 0.22, Math.min(contact.offset + 0.22, claim.clientSweetSpotOffset))),
     );
 
-    if (horizDist > NORMAL_REACH && horizDist <= LUNGE_REACH && this.players[slotId].action === 'normal') {
+    if (horizDist > expandedNormal && horizDist <= expandedLunge && this.players[slotId].action === 'normal') {
       this.players[slotId].action = 'lunge';
-      this.players[slotId].recoveryRemaining = 0.28;
-      this.players[slotId].recoveryDuration = 0.28;
-      this.players[slotId].burstStamina = Math.max(0, this.players[slotId].burstStamina - 14);
-    } else if (horizDist > LUNGE_REACH && this.players[slotId].action === 'normal') {
+      this.players[slotId].recoveryRemaining = 0.18;
+      this.players[slotId].recoveryDuration = 0.18;
+      this.players[slotId].burstStamina = Math.max(0, this.players[slotId].burstStamina - 10);
+    } else if (horizDist > expandedLunge && this.players[slotId].action === 'normal') {
       this.players[slotId].action = 'dive';
-      this.players[slotId].recoveryRemaining = 0.55;
-      this.players[slotId].recoveryDuration = 0.55;
-      this.players[slotId].burstStamina = Math.max(0, this.players[slotId].burstStamina - 24);
+      this.players[slotId].recoveryRemaining = 0.36;
+      this.players[slotId].recoveryDuration = 0.36;
+      this.players[slotId].burstStamina = Math.max(0, this.players[slotId].burstStamina - 18);
     }
 
     const rallyCharge = normalizeChargeFromHold(claim.holdDurationSec, claim.chargeLevel);

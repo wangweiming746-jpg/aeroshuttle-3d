@@ -122,6 +122,11 @@ export class CameraRig {
   private smoothedPullBack = 0;
   private wasExternalControl = false;
   private inspectInitialized = false;
+  private mobileMode = false;
+  private viewportWidth = 1280;
+  private impactPunchFovDeg = 0;
+  private impactShakeAmpM = 0;
+  private impactShakePhase = 0;
 
   private telemetry: SmartCameraTelemetry = {
     shuttleHeightM: 0,
@@ -166,6 +171,17 @@ export class CameraRig {
 
   public notifyExternalControlActive(): void {
     this.wasExternalControl = true;
+  }
+
+  public setMobileMode(enabled: boolean): void {
+    this.mobileMode = enabled;
+  }
+
+  public triggerImpactPunch(intensity = 1.0): void {
+    const clamped = clamp(intensity, 0.2, 1.4);
+    this.impactPunchFovDeg = Math.max(this.impactPunchFovDeg, 2.5 * clamped);
+    this.impactShakeAmpM = Math.max(this.impactShakeAmpM, 0.042 * clamped);
+    this.impactShakePhase += 1.7;
   }
 
   public setMode(mode: CameraMode): void {
@@ -229,11 +245,20 @@ export class CameraRig {
     if (width <= 0 || height <= 0) {
       return;
     }
+    this.viewportWidth = width;
     const aspect = width / height;
     this.camera.aspect = aspect;
     this.camera.updateProjectionMatrix();
     this.solverCam.aspect = aspect;
     this.solverCam.updateProjectionMatrix();
+  }
+
+  private isPortraitFraming(): boolean {
+    return this.camera.aspect < 1.0;
+  }
+
+  private isMobileLandscapeFraming(): boolean {
+    return this.camera.aspect >= 1.0 && (this.mobileMode || this.camera.aspect > 1.85 || this.viewportWidth <= 960);
   }
 
   public update(deltaSec: number, shuttlePos: Vec3): void {
@@ -295,38 +320,82 @@ export class CameraRig {
       dt,
     );
 
+    const portrait = this.isPortraitFraming();
+    const mobileLand = this.isMobileLandscapeFraming();
+    const minBaseFov = portrait ? 66 : mobileLand ? 58 : BASE_FOV_DEG;
     let targetFov =
-      BASE_FOV_DEG + (MAX_FOV_DEG - BASE_FOV_DEG) * clamp(heightRatio * 1.15, 0, 1);
+      minBaseFov + (MAX_FOV_DEG - minBaseFov) * clamp(heightRatio * 1.15, 0, 1);
 
     if (this.mode === 'chase') {
       const zProgress = clamp(shuttlePos.z, -6.7, 6.7);
-      const baseZ =
-        s > 0
-          ? Math.min(-9.2, this.anchorPos.z - 6.3)
-          : Math.max(9.2, this.anchorPos.z + 6.3);
-      const zShift = (zProgress + s * 2.5) * 0.22;
-      const camZ =
-        (s > 0 ? Math.min(baseZ, zShift - 8.6) : Math.max(baseZ, zShift + 8.6)) -
-        s * this.smoothedPullBack;
-      const camY = 2.65 + heightRatio * 1.25;
-      const camX = this.anchorPos.x * 0.42 + shuttlePos.x * 0.22;
+      if (portrait) {
+        // Portrait phone: elevated & pulled back proportionally to narrow aspect so full court fits
+        const aspectPull = clamp((1.0 - this.camera.aspect) * 14.5, 2.5, 11.5);
+        const camZ = -s * (10.5 + aspectPull + this.smoothedPullBack);
+        const camY = 5.4 + aspectPull * 0.42 + heightRatio * 1.1;
+        this.targetPos.set(shuttlePos.x * 0.18, camY, camZ);
+        this.targetLookAt.set(
+          shuttlePos.x * 0.25,
+          Math.max(0.25, 0.25 + heightRatio * 1.6),
+          0.35 * s + shuttlePos.z * 0.2,
+        );
+      } else if (mobileLand) {
+        // Ultra-wide / compact landscape phone: extra pullback & vantage showing both baselines
+        const baseZ =
+          s > 0
+            ? Math.min(-11.2, this.anchorPos.z - 7.6)
+            : Math.max(11.2, this.anchorPos.z + 7.6);
+        const zShift = (zProgress + s * 2.0) * 0.18;
+        const camZ =
+          (s > 0 ? Math.min(baseZ, zShift - 10.6) : Math.max(baseZ, zShift + 10.6)) -
+          s * this.smoothedPullBack;
+        const camY = 4.2 + heightRatio * 1.25;
+        const camX = this.anchorPos.x * 0.35 + shuttlePos.x * 0.18;
+        this.targetPos.set(camX, camY, camZ);
 
-      this.targetPos.set(camX, camY, camZ);
+        const weightShuttleY = 0.24 + 0.5 * heightRatio;
+        const desiredLookY = Math.max(
+          0.85,
+          0.95 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
+        );
+        const desiredLookZ =
+          s > 0
+            ? clamp(this.anchorPos.z * 0.2 + zProgress * 0.45 + 0.6, -2.5, 4.0)
+            : clamp(this.anchorPos.z * 0.2 + zProgress * 0.45 - 0.6, -4.0, 2.5);
+        this.targetLookAt.set(
+          this.anchorPos.x * 0.3 + shuttlePos.x * 0.38,
+          desiredLookY,
+          desiredLookZ,
+        );
+      } else {
+        const baseZ =
+          s > 0
+            ? Math.min(-9.2, this.anchorPos.z - 6.3)
+            : Math.max(9.2, this.anchorPos.z + 6.3);
+        const zShift = (zProgress + s * 2.5) * 0.22;
+        const camZ =
+          (s > 0 ? Math.min(baseZ, zShift - 8.6) : Math.max(baseZ, zShift + 8.6)) -
+          s * this.smoothedPullBack;
+        const camY = 2.65 + heightRatio * 1.25;
+        const camX = this.anchorPos.x * 0.42 + shuttlePos.x * 0.22;
 
-      const weightShuttleY = 0.28 + 0.52 * heightRatio;
-      const desiredLookY = Math.max(
-        1.25,
-        1.35 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
-      );
-      const desiredLookZ =
-        s > 0
-          ? clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 + 0.8, -2.5, 4.5)
-          : clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 - 0.8, -4.5, 2.5);
-      this.targetLookAt.set(
-        this.anchorPos.x * 0.35 + shuttlePos.x * 0.45,
-        desiredLookY,
-        desiredLookZ,
-      );
+        this.targetPos.set(camX, camY, camZ);
+
+        const weightShuttleY = 0.28 + 0.52 * heightRatio;
+        const desiredLookY = Math.max(
+          1.25,
+          1.35 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
+        );
+        const desiredLookZ =
+          s > 0
+            ? clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 + 0.8, -2.5, 4.5)
+            : clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 - 0.8, -4.5, 2.5);
+        this.targetLookAt.set(
+          this.anchorPos.x * 0.35 + shuttlePos.x * 0.45,
+          desiredLookY,
+          desiredLookZ,
+        );
+      }
     } else {
       const camZ = -13.0 * s - s * (this.smoothedPullBack * 1.05);
       const camY = 8.0 + heightRatio * 0.95;
@@ -352,9 +421,10 @@ export class CameraRig {
     const SAFE_SIDE = 0.81;
     const SAFE_FEET = -0.86;
 
-    for (let iter = 0; iter < 3; iter++) {
+    const enforceFullCourt = (portrait || mobileLand) && this.mode === 'chase';
+    for (let iter = 0; iter < (enforceFullCourt ? 4 : 3); iter++) {
       this.solverCam.position.copy(this.targetPos);
-      this.solverCam.fov = clamp(targetFov, BASE_FOV_DEG, MAX_FOV_DEG);
+      this.solverCam.fov = clamp(targetFov, minBaseFov, MAX_FOV_DEG);
       this.solverCam.lookAt(this.targetLookAt);
       this.solverCam.updateProjectionMatrix();
       this.solverCam.updateMatrixWorld();
@@ -362,10 +432,24 @@ export class CameraRig {
       _projShuttle.set(shuttlePos.x, shuttlePos.y, shuttlePos.z).project(this.solverCam);
       _projFeet.set(feetPos.x, feetPos.y, feetPos.z).project(this.solverCam);
 
-      const topExcess = _projShuttle.y - SAFE_TOP;
-      const sideExcess = Math.abs(_projShuttle.x) - SAFE_SIDE;
-      const feetDeficit = SAFE_FEET - _projFeet.y;
-      const behindCam = _projShuttle.z > 1 || _projFeet.z > 1;
+      let topExcess = _projShuttle.y - SAFE_TOP;
+      let sideExcess = Math.abs(_projShuttle.x) - SAFE_SIDE;
+      let feetDeficit = SAFE_FEET - _projFeet.y;
+      let behindCam = _projShuttle.z > 1 || _projFeet.z > 1;
+
+      if (enforceFullCourt) {
+        for (const cx of [-3.05, 3.05]) {
+          for (const cz of [-6.7, 6.7]) {
+            _viewBack.set(cx, 0, cz).project(this.solverCam);
+            if (_viewBack.z > 1) {
+              behindCam = true;
+            }
+            sideExcess = Math.max(sideExcess, Math.abs(_viewBack.x) - 0.92);
+            feetDeficit = Math.max(feetDeficit, -0.92 - _viewBack.y);
+            topExcess = Math.max(topExcess, _viewBack.y - 0.88);
+          }
+        }
+      }
 
       if (!behindCam && topExcess <= 0 && sideExcess <= 0 && feetDeficit <= 0) {
         break;
@@ -503,14 +587,34 @@ export class CameraRig {
     _prevDir.normalize();
     const prevPitch = Math.asin(clamp(_prevDir.y, -0.999, 0.999));
 
+    // Decay impact punch FOV kick & micro-shake exponentially (~120 ms recovery)
+    if (this.impactPunchFovDeg > 0.01) {
+      this.impactPunchFovDeg *= Math.exp(-dt / 0.065);
+    } else {
+      this.impactPunchFovDeg = 0;
+    }
+    if (this.impactShakeAmpM > 0.0005) {
+      this.impactShakeAmpM *= Math.exp(-dt / 0.055);
+      this.impactShakePhase += dt * 52;
+    } else {
+      this.impactShakeAmpM = 0;
+    }
+
+    const desiredFovWithPunch = clamp(targetFov + this.impactPunchFovDeg, BASE_FOV_DEG, MAX_FOV_DEG);
+
     // Unified single-pass SmoothDamp on position, lookAtTarget, and FOV
     smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, smoothTau, dt);
     smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, smoothTau, dt);
     this.camera.fov = clamp(
-      smoothDampScalar(this.camera.fov, targetFov, this.fovVel, smoothTau, dt),
+      smoothDampScalar(this.camera.fov, desiredFovWithPunch, this.fovVel, smoothTau, dt),
       BASE_FOV_DEG,
       MAX_FOV_DEG,
     );
+
+    if (this.impactShakeAmpM > 0.0005) {
+      this.camera.position.x += Math.sin(this.impactShakePhase) * this.impactShakeAmpM;
+      this.camera.position.y += Math.cos(this.impactShakePhase * 1.3) * this.impactShakeAmpM * 0.65;
+    }
 
     // Angular rate clamp (prevents sudden vertical pitch snaps during non-clipping phases)
     _nextDir.subVectors(this.lookAtTarget, this.camera.position);

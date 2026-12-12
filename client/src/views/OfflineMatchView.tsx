@@ -18,7 +18,7 @@ import {
   resolveEffectiveInputMode,
   saveInputModePreference,
 } from '../input/TouchInputController.js';
-import { triggerHaptic } from '../platform/NativeBridge.js';
+import { enterFullscreenLandscape, triggerHaptic } from '../platform/NativeBridge.js';
 import {
   type GraphicsQualityTier,
   QUALITY_TIER_LABELS,
@@ -148,15 +148,63 @@ export function OfflineMatchView({
   const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
     () => !detectTouchDevice() && (typeof window === 'undefined' || window.innerWidth >= 900),
   );
-  const [shuttleScale, setShuttleScale] = useState<number>(1.5);
-  const [volume, setVolume] = useState<number>(0.75);
-  const [muted, setMuted] = useState<boolean>(false);
-  const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
-  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
   const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
   const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
   const touchController = useMemo(() => new TouchInputController(), []);
   const touchActive = resolveEffectiveInputMode(inputPref) === 'touch';
+  const [isCompactMobile, setIsCompactMobile] = useState<boolean>(
+    () =>
+      resolveEffectiveInputMode(loadInputModePreference()) === 'touch' ||
+      (typeof window !== 'undefined' && (window.innerWidth <= 960 || window.innerHeight <= 540)),
+  );
+  const [mobileMenuOpen, setMobileMenuOpen] = useState<boolean>(false);
+  const [isFullscreen, setIsFullscreen] = useState<boolean>(
+    () => typeof document !== 'undefined' && Boolean(document.fullscreenElement),
+  );
+  const [shuttleScale, setShuttleScale] = useState<number>(() =>
+    resolveEffectiveInputMode(loadInputModePreference()) === 'touch' ||
+    (typeof window !== 'undefined' && (window.innerWidth <= 960 || window.innerHeight <= 540))
+      ? 1.85
+      : 1.5,
+  );
+
+  useEffect(() => {
+    const syncCompact = () => {
+      const compact =
+        touchActive ||
+        (typeof window !== 'undefined' && (window.innerWidth <= 960 || window.innerHeight <= 540));
+      setIsCompactMobile(compact);
+    };
+    syncCompact();
+    const onFullscreen = () => {
+      setIsFullscreen(Boolean(document.fullscreenElement));
+    };
+    window.addEventListener('resize', syncCompact);
+    window.addEventListener('orientationchange', syncCompact);
+    document.addEventListener('fullscreenchange', onFullscreen);
+    return () => {
+      window.removeEventListener('resize', syncCompact);
+      window.removeEventListener('orientationchange', syncCompact);
+      document.removeEventListener('fullscreenchange', onFullscreen);
+    };
+  }, [touchActive]);
+
+  const toggleFullscreen = async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen?.();
+      } else {
+        await enterFullscreenLandscape();
+      }
+    } catch {
+      // ignore fullscreen denial in restricted browsers
+    }
+  };
+
+  const [volume, setVolume] = useState<number>(0.75);
+  const [muted, setMuted] = useState<boolean>(false);
+  const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
+  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
 
   useEffect(() => {
     const host = hostRef.current;
@@ -174,6 +222,7 @@ export function OfflineMatchView({
       initialMatchMode,
     );
     viewportRef.current = viewport;
+    viewport.setShuttleScale(shuttleScale);
     return () => {
       viewport.attachTouchController(null);
       viewport.dispose();
@@ -283,8 +332,144 @@ export function OfflineMatchView({
   const replay = hud.hawkEyeReplay;
 
   return (
-    <div className={`viewport-root ${touchActive ? 'touch-active-layout' : ''}`}>
+    <div
+      className={`viewport-root ${touchActive ? 'touch-active-layout' : ''} ${
+        isCompactMobile ? 'compact-mobile-layout' : ''
+      }`}
+    >
       <div className="canvas-host" ref={hostRef} />
+
+      {isCompactMobile && (
+        <>
+          <div className="mobile-score-capsule">
+            <span className="mobile-capsule-side">
+              <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
+              <span>{hud.matchMode === 'doubles' ? '我方' : '你'}</span>
+              <span className="mobile-capsule-games">{hud.humanGamesWon}</span>
+              <span className="mobile-capsule-score">{hud.humanScore}</span>
+            </span>
+            <span className="score-vs">:</span>
+            <span className="mobile-capsule-side">
+              <span className="mobile-capsule-score">{hud.aiScore}</span>
+              <span className="mobile-capsule-games">{hud.aiGamesWon}</span>
+              <span>AI</span>
+              <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
+            </span>
+            <span className="mobile-capsule-meta">G{hud.currentGame}</span>
+          </div>
+
+          <div className="mobile-top-actions">
+            <button
+              type="button"
+              className="mobile-icon-btn"
+              onClick={() => void toggleFullscreen()}
+              title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+              aria-label="全螢幕切換"
+            >
+              {isFullscreen ? '⤫' : '⛶'}
+            </button>
+            <button
+              type="button"
+              className="mobile-icon-btn"
+              onClick={() => setMobileMenuOpen((v) => !v)}
+              title="展開對戰選單與設定"
+              aria-label="設定選單"
+            >
+              ⚙
+            </button>
+          </div>
+
+          {mobileMenuOpen && (
+            <div className="hud-card mobile-menu-drawer">
+              <div className="panel-heading">
+                <span>
+                  {hud.matchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'} · {hud.ruleLabel}
+                </span>
+                <span>{fps} FPS</span>
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
+                  onClick={() => handleCameraChange('chase')}
+                >
+                  追尾視角
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
+                  onClick={() => handleCameraChange('broadcast')}
+                >
+                  轉播視角
+                </button>
+                <button
+                  type="button"
+                  className={`btn btn-compact ${hud.assistMode !== 'off' ? 'btn-active' : ''}`}
+                  onClick={() => viewportRef.current?.cycleAssistMode()}
+                >
+                  輔助：{formatAssistModeLabel(hud.assistMode)}
+                </button>
+              </div>
+              <div className="cam-row">
+                {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
+                  <button
+                    key={tier}
+                    type="button"
+                    className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      setQualityTier(tier);
+                      saveGraphicsQuality(tier);
+                      viewportRef.current?.setGraphicsQuality(tier);
+                    }}
+                  >
+                    {QUALITY_TIER_LABELS[tier]}
+                  </button>
+                ))}
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    const next = !muted;
+                    setMuted(next);
+                    viewportRef.current?.setAudioMuted(next);
+                  }}
+                >
+                  {muted ? '🔇 靜音' : '🔊 音效'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => {
+                    toggleTouchPreview();
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  {touchActive ? '切回鍵鼠' : '開啟觸控'}
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact btn-primary"
+                  onClick={() => {
+                    viewportRef.current?.resetMatch();
+                    setMobileMenuOpen(false);
+                  }}
+                >
+                  重開一局
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => onSwitchMode('lobby')}
+                >
+                  回大廳
+                </button>
+              </div>
+            </div>
+          )}
+        </>
+      )}
 
       {/* Top-Left: BWF Broadcast Scoreboard, Doubles Role Badge & Audio */}
       <div className="hud-card hud-top-left">
@@ -563,7 +748,7 @@ export function OfflineMatchView({
             </div>
             <div className="cam-row">
               <span className="bar-label">球體縮放：</span>
-              {([1.0, 1.5, 2.2] as const).map((sc) => (
+              {([1.0, 1.5, 1.85, 2.2] as const).map((sc) => (
                 <button
                   key={sc}
                   type="button"
@@ -573,7 +758,7 @@ export function OfflineMatchView({
                     viewportRef.current?.setShuttleScale(sc);
                   }}
                 >
-                  {sc.toFixed(1)}x
+                  {sc === 1.85 ? '1.85x' : `${sc.toFixed(1)}x`}
                 </button>
               ))}
             </div>

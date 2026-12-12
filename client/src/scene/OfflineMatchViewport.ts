@@ -11,7 +11,7 @@ import {
 import * as THREE from 'three';
 import { SpatialAudioEngine } from '../audio/spatialAudio.js';
 import { InputManager } from '../input/inputManager.js';
-import type { TouchInputController } from '../input/TouchInputController.js';
+import { detectTouchDevice, type TouchInputController } from '../input/TouchInputController.js';
 import { OfflineMatchController, type MatchHUDState } from '../match/offlineMatchController.js';
 import { triggerHaptic } from '../platform/NativeBridge.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
@@ -29,7 +29,7 @@ import { HawkEyeReplayVisuals } from './hawkEyeReplay.js';
 import { ImpactVfxPool, disposeObject3D } from './objectPool.js';
 import { createPlayerAvatar, type PlayerAvatar } from './playerAvatar.js';
 import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
-import { TrailRenderer } from './trailRenderer.js';
+import { TrailRenderer, type TrailShotTint } from './trailRenderer.js';
 import { PerfTracker, type PerfMetrics } from '../utils/perfTracker.js';
 
 export interface OfflineViewportCallbacks {
@@ -59,7 +59,10 @@ export class OfflineMatchViewport {
   private readonly avatars: Record<PlayerSlotId, PlayerAvatar>;
   private readonly aimReticle: THREE.Group;
   private readonly shuttleDropRing: THREE.Mesh;
-  private shuttleVisualScale = 1.5;
+  private readonly shuttleHaloRing: THREE.Mesh;
+  private shuttleVisualScale =
+    detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 1.85 : 1.5;
+  private hitstopRemainingSec = 0;
 
   private readonly inputManager: InputManager;
   private readonly spatialAudio = new SpatialAudioEngine();
@@ -113,6 +116,7 @@ export class OfflineMatchViewport {
     this.scene.fog = new THREE.Fog(0x0b1119, 22, 48);
 
     this.cameraRig = new CameraRig(this.renderer.domElement, width / height);
+    this.cameraRig.setMobileMode(detectTouchDevice() || width <= 960);
     this.arena = buildBwfArena(this.scene);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
     this.arena.updateLauncherRig({
@@ -131,6 +135,18 @@ export class OfflineMatchViewport {
 
     this.shuttleMesh = createShuttlecockGroup({ ghost: false });
     this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
+    this.shuttleHaloRing = new THREE.Mesh(
+      new THREE.RingGeometry(0.042, 0.056, 20),
+      new THREE.MeshBasicMaterial({
+        color: 0xfef08a,
+        transparent: true,
+        opacity: 0.42,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      }),
+    );
+    this.shuttleHaloRing.visible = detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960);
+    this.shuttleMesh.add(this.shuttleHaloRing);
     this.scene.add(this.shuttleMesh);
     this.trailRenderer = new TrailRenderer(this.scene);
     this.assistVisuals = new FootworkAssistVisuals(this.scene);
@@ -205,13 +221,13 @@ export class OfflineMatchViewport {
     this.shuttleDropRing.position.y = 0.005;
     this.scene.add(this.shuttleDropRing);
 
-    this.resizeObserver = new ResizeObserver(() => {
-      const w = Math.max(this.container.clientWidth, 1);
-      const h = Math.max(this.container.clientHeight, 1);
-      this.renderer.setSize(w, h);
-      this.cameraRig.resize(w, h);
-    });
+    this.resizeObserver = new ResizeObserver(this.handleViewportResize);
     this.resizeObserver.observe(container);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', this.handleViewportResize);
+      window.addEventListener('orientationchange', this.handleViewportResize);
+      window.visualViewport?.addEventListener('resize', this.handleViewportResize);
+    }
 
     this.lastFrameMs = performance.now();
     this.fpsWindowStartMs = this.lastFrameMs;
@@ -219,6 +235,20 @@ export class OfflineMatchViewport {
     this.emitHudNow();
     this.rafId = requestAnimationFrame(this.loop);
   }
+
+  public readonly handleViewportResize = (): void => {
+    const w = Math.max(this.container.clientWidth, typeof window !== 'undefined' ? window.innerWidth : 1, 1);
+    const h = Math.max(
+      this.container.clientHeight,
+      typeof window !== 'undefined' ? window.visualViewport?.height ?? window.innerHeight : 1,
+      1,
+    );
+    const actualW = this.container.clientWidth > 0 ? this.container.clientWidth : w;
+    const actualH = this.container.clientHeight > 0 ? this.container.clientHeight : h;
+    this.renderer.setSize(actualW, actualH);
+    this.cameraRig.setMobileMode(detectTouchDevice() || actualW <= 960);
+    this.cameraRig.resize(actualW, actualH);
+  };
 
   public readonly unlockAudio = (): void => {
     this.spatialAudio.unlock();
@@ -410,17 +440,33 @@ export class OfflineMatchViewport {
             evt.quality === 'frame_hit',
           );
         }
-        if (evt.quality === 'sweet_spot' && evt.speedMs > 55) {
+        const isHeavyAttack =
+          evt.quality === 'sweet_spot' &&
+          (evt.shotCategory === 'smash' ||
+            evt.shotCategory === 'jump_smash' ||
+            evt.shotCategory === 'net_kill' ||
+            evt.speedMs > 55);
+        if (isHeavyAttack) {
+          this.hitstopRemainingSec = 0.034; // Render-only 34 ms micro hitstop
+          this.cameraRig.triggerImpactPunch(1.0);
           void triggerHaptic('heavy');
         } else if (evt.shotCategory === 'net_drop' || evt.shotCategory === 'net_tumble') {
           void triggerHaptic('light');
         } else {
+          if (evt.quality === 'sweet_spot') {
+            this.cameraRig.triggerImpactPunch(0.5);
+          }
           void triggerHaptic('medium');
         }
       } else if (evt.type === 'squeak' && preset.vfxEnabled) {
         this.vfxPool.spawnShoeScuff(evt.pos, evt.intensity);
       } else if (evt.type === 'verdict') {
         void triggerHaptic('heavy');
+      }
+    }
+    for (const ripple of this.match.consumeGroundRipples()) {
+      if (preset.vfxEnabled) {
+        this.vfxPool.spawnGroundRipple(ripple.pos, ripple.inBounds);
       }
     }
     this.vfxPool.update(deltaSec, this.cameraRig.camera);
@@ -431,8 +477,10 @@ export class OfflineMatchViewport {
     }
 
     if (hud.phase === 'HAWKEYE_REPLAY' && hud.hawkEyeReplay) {
+      this.hitstopRemainingSec = 0;
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
+      this.shuttleHaloRing.visible = false;
       this.assistVisuals.hideAll();
       this.cameraRig.notifyExternalControlActive();
       this.trailRenderer.sync([], [], [], {
@@ -453,33 +501,52 @@ export class OfflineMatchViewport {
       this.hawkEyeVisuals.hide();
       this.aimReticle.visible = true;
       this.shuttleDropRing.visible = true;
+      this.shuttleHaloRing.visible = detectTouchDevice() || this.container.clientWidth <= 960;
+      this.shuttleHaloRing.quaternion.copy(this.cameraRig.camera.quaternion);
       this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
 
       const shuttle = this.match.getShuttle();
       const roster = this.match.getRosterPlayers();
       const activeSet = new Set(roster.map((r) => r.slot));
 
+      if (this.hitstopRemainingSec > 0) {
+        this.hitstopRemainingSec = Math.max(0, this.hitstopRemainingSec - deltaSec);
+      }
+      const inHitstop = this.hitstopRemainingSec > 0;
+
       for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         this.avatars[slot].root.visible = activeSet.has(slot);
       }
-      for (const entry of roster) {
-        this.avatars[entry.slot].update(entry.state, deltaSec, {
-          shuttlePos: shuttle.position,
-          roleBadge: entry.roleBadge,
-          holdShotCategory: entry.slot === 'playerA1' ? hud.holdShotCategory : null,
-          lastShotCategory:
-            hud.lastHitFeedback?.hitterSlotId === entry.slot
-              ? hud.lastHitFeedback.shotCategory
-              : undefined,
-        });
-      }
+      if (!inHitstop) {
+        for (const entry of roster) {
+          this.avatars[entry.slot].update(entry.state, deltaSec, {
+            shuttlePos: shuttle.position,
+            roleBadge: entry.roleBadge,
+            holdShotCategory: entry.slot === 'playerA1' ? hud.holdShotCategory : null,
+            lastShotCategory:
+              hud.lastHitFeedback?.hitterSlotId === entry.slot
+                ? hud.lastHitFeedback.shotCategory
+                : undefined,
+          });
+        }
 
-      this.shuttleMesh.position.set(shuttle.position.x, shuttle.position.y, shuttle.position.z);
-      applyShuttleOrientation(this.shuttleMesh, shuttle.noseAxis, this.match.getAxialSpinAngle());
+        this.shuttleMesh.position.set(shuttle.position.x, shuttle.position.y, shuttle.position.z);
+        applyShuttleOrientation(this.shuttleMesh, shuttle.noseAxis, this.match.getAxialSpinAngle());
+      }
 
       this.shuttleDropRing.position.set(shuttle.position.x, 0.005, shuttle.position.z);
       const dropScale = Math.max(0.65, 1.4 - shuttle.position.y * 0.16);
       this.shuttleDropRing.scale.setScalar(dropScale);
+
+      const lastCat = hud.lastHitFeedback?.shotCategory;
+      const shotTint: TrailShotTint =
+        lastCat === 'smash' || lastCat === 'jump_smash' || lastCat === 'net_kill'
+          ? 'smash'
+          : lastCat === 'clear' || lastCat === 'lift' || lastCat === 'high_serve'
+            ? 'clear'
+            : lastCat === 'net_drop' || lastCat === 'net_tumble' || lastCat === 'cross_net' || lastCat === 'short_serve'
+              ? 'net'
+              : 'default';
 
       this.trailRenderer.sync(this.match.getTrailPoints(), [], [], {
         showTrail: true,
@@ -488,6 +555,7 @@ export class OfflineMatchViewport {
         shuttleScale: this.shuttleVisualScale,
         maxGhosts: preset.maxGhosts,
         trailDensity: preset.trailDensity,
+        shotTint,
       });
 
       const updatedHuman = this.match.getHumanPlayer();
@@ -521,6 +589,11 @@ export class OfflineMatchViewport {
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.handleViewportResize);
+      window.removeEventListener('orientationchange', this.handleViewportResize);
+      window.visualViewport?.removeEventListener('resize', this.handleViewportResize);
+    }
     this.container.removeEventListener('pointerdown', this.unlockAudio);
     window.removeEventListener('keydown', this.unlockAudio);
     this.inputManager.dispose();

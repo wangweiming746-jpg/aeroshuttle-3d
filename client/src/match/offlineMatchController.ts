@@ -17,6 +17,7 @@ import {
   createMatchRuleConfig,
   createPlayerState,
   createShuttleState,
+  getActiveBalanceConfig,
   intentToTacticalCategory,
   normalizeChargeFromHold,
   predictShuttleLookahead,
@@ -144,10 +145,14 @@ export interface MatchHUDState {
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
 const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
-const SWING_WINDOW_DURATION = 0.16;
 const MAX_TRAIL_POINTS = 1500;
 const NON_CHALLENGEABLE_PAUSE_SEC = 1.65;
 export const HAWKEYE_REPLAY_TOTAL_SEC = 5.4;
+
+export interface GroundRippleEvent {
+  pos: Vec3;
+  inBounds: boolean;
+}
 
 export class OfflineMatchController {
   private simTime = 0;
@@ -162,6 +167,9 @@ export class OfflineMatchController {
   private readonly trajectoryRecorder = new RallyTrajectoryRecorder();
   private readonly assistEngine = new FootworkAssistEngine('standard', true);
   private readonly audioEvents: SpatialAudioEvent[] = [];
+  private readonly groundRipples: GroundRippleEvent[] = [];
+  private lateRescueRemaining = 0;
+  private wasShuttleNearHuman = false;
   private baseWind: Vec3 = { x: 0, y: 0, z: 1.2 };
   private lastAssistOutput: FootworkAssistOutput | null = null;
   private lastHumanShotTarget: Vec3 | null = null;
@@ -756,8 +764,9 @@ export class OfflineMatchController {
 
       if (this.phase === 'SERVE_READY' && isHumanServer) {
         this.executeHumanServe(intent, relCategory, frameInput.aimTarget, frameInput.holdDurationSec, relCharge, relIsHold);
-      } else if (this.phase === 'IN_RALLY' && human.swingCooldown === 0) {
-        this.humanSwingWindow = SWING_WINDOW_DURATION;
+      } else if (this.phase === 'IN_RALLY' && human.swingCooldown <= 0.08) {
+        const cfg = getActiveBalanceConfig();
+        this.humanSwingWindow = cfg.shotBalance.inputBufferSec;
         this.humanSwingIntent = intent;
         this.humanSwingCategory = frameInput.releaseCategory ?? undefined;
         this.humanSwingChargeLevel = relCharge;
@@ -765,7 +774,7 @@ export class OfflineMatchController {
         this.humanSwingHoldSec = frameInput.holdDurationSec;
         this.humanSwingSlice = frameInput.sliceVelocity;
         human.swingTimer = 0.22;
-        human.swingCooldown = 0.24;
+        human.swingCooldown = 0.2;
       }
     }
 
@@ -1086,43 +1095,70 @@ export class OfflineMatchController {
       this.lastTrailTime = this.simTime;
     }
 
-    // Check human active swing window
+    // Check human active 180 ms input-buffered swing window & 100 ms late rescue window
     const human = this.players.playerA1;
+    const cfg = getActiveBalanceConfig();
+    const reachScale = cfg.shotBalance.hitReachHorizontalScale;
+    const expandedDiveReach = DIVE_REACH * reachScale;
+    const expandedLungeReach = LUNGE_REACH * reachScale;
+    const expandedNormalReach = NORMAL_REACH * reachScale;
+    const horizDistNow = Math.hypot(
+      this.shuttle.position.x - human.position.x,
+      this.shuttle.position.z - human.position.z,
+    );
+    const shuttleOnHumanSideNow = this.shuttle.position.z * human.side > -0.55;
+    if (this.lastHitterTeam === 'playerB' && !this.shuttle.isGrounded && shuttleOnHumanSideNow) {
+      const foreAftNow = (this.shuttle.position.z - human.position.z) * -human.side;
+      if (horizDistNow <= expandedDiveReach) {
+        this.wasShuttleNearHuman = true;
+      }
+      if (this.wasShuttleNearHuman && (foreAftNow < -0.15 || this.shuttle.position.y < 0.65)) {
+        if (this.lateRescueRemaining <= 0) {
+          this.lateRescueRemaining = cfg.shotBalance.lateRescueWindowSec;
+        }
+      }
+    } else {
+      this.wasShuttleNearHuman = false;
+      this.lateRescueRemaining = 0;
+    }
+    if (this.lateRescueRemaining > 0) {
+      this.lateRescueRemaining = Math.max(0, this.lateRescueRemaining - FIXED_DT);
+    }
+
     if (this.humanSwingWindow > 0) {
       this.humanSwingWindow = Math.max(0, this.humanSwingWindow - FIXED_DT);
       if (this.lastHitterTeam === 'playerB' && !this.shuttle.isGrounded) {
-        const horizDist = Math.hypot(
-          this.shuttle.position.x - human.position.x,
-          this.shuttle.position.z - human.position.z,
-        );
-        const shuttleOnHumanSide = this.shuttle.position.z * human.side > -0.25;
-        const timingErr = SWING_WINDOW_DURATION * 0.5 - this.humanSwingWindow;
+        const timingErr = cfg.shotBalance.inputBufferSec * 0.5 - this.humanSwingWindow;
         const contact = computeContactSweetSpotOffset(human, this.shuttle.position, timingErr);
+        const inLateRescue =
+          this.lateRescueRemaining > 0 && horizDistNow <= expandedDiveReach + 0.25 && this.shuttle.position.y >= 0.04;
 
-        if (shuttleOnHumanSide && contact.reachable && horizDist <= DIVE_REACH) {
+        if (shuttleOnHumanSideNow && ((contact.reachable && horizDistNow <= expandedDiveReach) || inLateRescue)) {
           const recvCheck = this.ruleMachine.validateServeReturnReceiver('playerA1', this.isServeFlight);
           if (!recvCheck.legal) {
             this.handleNonChallengeableFault('playerA', recvCheck.faultReason ?? '雙打發球違例：非指定接發球員！');
             this.humanSwingWindow = 0;
             return;
           }
-          if (horizDist > NORMAL_REACH && horizDist <= LUNGE_REACH && human.action === 'normal') {
+          if (horizDistNow > expandedNormalReach && horizDistNow <= expandedLungeReach && human.action === 'normal') {
             human.action = 'lunge';
-            human.recoveryRemaining = 0.28;
-            human.recoveryDuration = 0.28;
-            human.burstStamina = Math.max(0, human.burstStamina - 14);
-          } else if (horizDist > LUNGE_REACH && human.action === 'normal') {
+            human.recoveryRemaining = 0.18;
+            human.recoveryDuration = 0.18;
+            human.burstStamina = Math.max(0, human.burstStamina - 10);
+          } else if (horizDistNow > expandedLungeReach && human.action === 'normal') {
             human.action = 'dive';
-            human.recoveryRemaining = 0.55;
-            human.recoveryDuration = 0.55;
-            human.burstStamina = Math.max(0, human.burstStamina - 24);
+            human.recoveryRemaining = 0.36;
+            human.recoveryDuration = 0.36;
+            human.burstStamina = Math.max(0, human.burstStamina - 18);
           }
 
+          const effectiveIntent: ShotIntent =
+            inLateRescue && this.humanSwingIntent === 'attack' ? 'defense' : this.humanSwingIntent;
           const hitRes = resolveRacketHit({
             player: human,
             shuttle: this.shuttle,
-            intent: this.humanSwingIntent,
-            shotCategory: this.humanSwingCategory,
+            intent: effectiveIntent,
+            shotCategory: inLateRescue ? 'CLEAR_LIFT' : this.humanSwingCategory,
             isHoldRelease: this.humanSwingIsHoldRelease,
             aimTarget: this.humanAimTarget,
             sliceVelocity: this.humanSwingSlice,
@@ -1135,6 +1171,8 @@ export class OfflineMatchController {
             matchMode: this.matchMode,
           });
           this.isServeFlight = false;
+          this.wasShuttleNearHuman = false;
+          this.lateRescueRemaining = 0;
           this.lastHumanShotTarget = Vec3Math.clone(this.humanAimTarget);
           this.applyHitResult(hitRes, 'playerA1');
           this.humanSwingWindow = 0;
@@ -1240,6 +1278,10 @@ export class OfflineMatchController {
 
       const updatedRs = this.ruleMachine.getState();
       const lineCall = resolution.lineCall;
+      this.groundRipples.push({
+        pos: Vec3Math.clone(impact.position),
+        inBounds: Boolean(lineCall?.trueInBounds ?? impact.singlesCall.inBounds),
+      });
       this.audioEvents.push({ type: 'point', winnerIsMe: resolution.winner === 'playerA' });
       const callText = lineCall?.calledInBounds ? 'IN（界內）' : 'OUT（出界）';
       const isBlunder = lineCall?.callType === 'EGREGIOUS_BLUNDER';
@@ -1260,6 +1302,13 @@ export class OfflineMatchController {
         this.aiChallengeTimer = -1;
       }
     }
+  }
+
+  public consumeGroundRipples(): GroundRippleEvent[] {
+    if (this.groundRipples.length === 0) return [];
+    const copy = this.groundRipples.slice();
+    this.groundRipples.length = 0;
+    return copy;
   }
 
   public getHUDState(): MatchHUDState {

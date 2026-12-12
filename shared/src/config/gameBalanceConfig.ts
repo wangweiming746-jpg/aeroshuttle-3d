@@ -4,16 +4,29 @@ export interface AeroAndChargeBalanceConfig {
   maxSidelineOvershootM: number;
   clearApexMinM: number;
   clearApexMaxM: number;
+  attackGoldenStart: number;
+  attackGoldenEnd: number;
+  netGoldenStart: number;
+  netGoldenEnd: number;
 }
 
 export interface ShotBalanceConfig {
+  smashMinContactHeightM: number;
+  smashAutoHopBoostMinM: number;
+  smashAutoHopBoostMaxM: number;
   backcourtSmashInsetM: number;
+  smashSidelineInsetM: number;
   backcourtSmashMinClearanceM: number;
   backcourtSmashMaxClearanceM: number;
   netShotMinClearanceM: number;
   netShotMaxClearanceM: number;
   netShotMinSpinRadS: number;
   netShotMaxSpinRadS: number;
+  hitReachHorizontalScale: number;
+  hitReachMinYM: number;
+  hitReachMaxYM: number;
+  inputBufferSec: number;
+  lateRescueWindowSec: number;
 }
 
 export interface FootworkAndAssistBalanceConfig {
@@ -46,22 +59,35 @@ export interface GameBalanceConfig {
 }
 
 export const DEFAULT_GAME_BALANCE_CONFIG: GameBalanceConfig = {
-  version: 'm6.1.0',
+  version: 'm7.1.0',
   aeroAndCharge: {
     universalChargeFullSec: 0.65,
-    maxBaselineOvershootM: 0.65,
-    maxSidelineOvershootM: 0.55,
+    maxBaselineOvershootM: 0.35,
+    maxSidelineOvershootM: 0.35,
     clearApexMinM: 6.5,
     clearApexMaxM: 9.2,
+    attackGoldenStart: 0.45,
+    attackGoldenEnd: 0.95,
+    netGoldenStart: 0.0,
+    netGoldenEnd: 0.5,
   },
   shotBalance: {
-    backcourtSmashInsetM: 0.3,
-    backcourtSmashMinClearanceM: 0.018,
-    backcourtSmashMaxClearanceM: 0.038,
+    smashMinContactHeightM: 1.55,
+    smashAutoHopBoostMinM: 0.25,
+    smashAutoHopBoostMaxM: 0.45,
+    backcourtSmashInsetM: 0.55,
+    smashSidelineInsetM: 0.35,
+    backcourtSmashMinClearanceM: 0.045,
+    backcourtSmashMaxClearanceM: 0.075,
     netShotMinClearanceM: 0.025,
     netShotMaxClearanceM: 0.09,
     netShotMinSpinRadS: 35,
     netShotMaxSpinRadS: 85,
+    hitReachHorizontalScale: 1.45,
+    hitReachMinYM: 0.25,
+    hitReachMaxYM: 3.25,
+    inputBufferSec: 0.18,
+    lateRescueWindowSec: 0.1,
   },
   footworkAndAssist: {
     splitStepBoostWindowSec: 0.35,
@@ -196,20 +222,92 @@ export function validateGameBalanceConfig(
       10.5,
       d.aeroAndCharge.clearApexMaxM,
     ),
+    attackGoldenStart: checkBound(
+      errors,
+      'aeroAndCharge.attackGoldenStart',
+      aero.attackGoldenStart ?? d.aeroAndCharge.attackGoldenStart,
+      0.1,
+      0.85,
+      d.aeroAndCharge.attackGoldenStart,
+    ),
+    attackGoldenEnd: checkBound(
+      errors,
+      'aeroAndCharge.attackGoldenEnd',
+      aero.attackGoldenEnd ?? d.aeroAndCharge.attackGoldenEnd,
+      0.4,
+      0.98,
+      d.aeroAndCharge.attackGoldenEnd,
+    ),
+    netGoldenStart: checkBound(
+      errors,
+      'aeroAndCharge.netGoldenStart',
+      aero.netGoldenStart ?? d.aeroAndCharge.netGoldenStart,
+      0.0,
+      0.35,
+      d.aeroAndCharge.netGoldenStart,
+    ),
+    netGoldenEnd: checkBound(
+      errors,
+      'aeroAndCharge.netGoldenEnd',
+      aero.netGoldenEnd ?? d.aeroAndCharge.netGoldenEnd,
+      0.2,
+      0.8,
+      d.aeroAndCharge.netGoldenEnd,
+    ),
   };
   if (aeroOut.clearApexMinM > aeroOut.clearApexMaxM) {
     errors.push('aeroAndCharge.clearApexMinM cannot exceed clearApexMaxM');
     aeroOut.clearApexMinM = Math.min(aeroOut.clearApexMinM, aeroOut.clearApexMaxM);
   }
+  if (aeroOut.attackGoldenStart > aeroOut.attackGoldenEnd) {
+    errors.push('aeroAndCharge.attackGoldenStart cannot exceed attackGoldenEnd');
+    aeroOut.attackGoldenStart = Math.min(aeroOut.attackGoldenStart, aeroOut.attackGoldenEnd);
+  }
+  if (aeroOut.netGoldenStart > aeroOut.netGoldenEnd) {
+    errors.push('aeroAndCharge.netGoldenStart cannot exceed netGoldenEnd');
+    aeroOut.netGoldenStart = Math.min(aeroOut.netGoldenStart, aeroOut.netGoldenEnd);
+  }
 
   const shotOut: ShotBalanceConfig = {
+    smashMinContactHeightM: checkBound(
+      errors,
+      'shotBalance.smashMinContactHeightM',
+      shot.smashMinContactHeightM ?? d.shotBalance.smashMinContactHeightM,
+      1.2,
+      2.3,
+      d.shotBalance.smashMinContactHeightM,
+    ),
+    smashAutoHopBoostMinM: checkBound(
+      errors,
+      'shotBalance.smashAutoHopBoostMinM',
+      shot.smashAutoHopBoostMinM ?? d.shotBalance.smashAutoHopBoostMinM,
+      0.0,
+      0.6,
+      d.shotBalance.smashAutoHopBoostMinM,
+    ),
+    smashAutoHopBoostMaxM: checkBound(
+      errors,
+      'shotBalance.smashAutoHopBoostMaxM',
+      shot.smashAutoHopBoostMaxM ?? d.shotBalance.smashAutoHopBoostMaxM,
+      0.1,
+      0.8,
+      d.shotBalance.smashAutoHopBoostMaxM,
+    ),
     backcourtSmashInsetM: checkBound(
       errors,
       'shotBalance.backcourtSmashInsetM',
       shot.backcourtSmashInsetM ?? d.shotBalance.backcourtSmashInsetM,
       0.05,
-      0.8,
+      0.9,
       d.shotBalance.backcourtSmashInsetM,
+    ),
+    smashSidelineInsetM: checkBound(
+      errors,
+      'shotBalance.smashSidelineInsetM',
+      shot.smashSidelineInsetM ?? d.shotBalance.smashSidelineInsetM,
+      0.05,
+      0.7,
+      d.shotBalance.smashSidelineInsetM,
     ),
     backcourtSmashMinClearanceM: checkBound(
       errors,
@@ -258,6 +356,46 @@ export function validateGameBalanceConfig(
       40,
       120,
       d.shotBalance.netShotMaxSpinRadS,
+    ),
+    hitReachHorizontalScale: checkBound(
+      errors,
+      'shotBalance.hitReachHorizontalScale',
+      shot.hitReachHorizontalScale ?? d.shotBalance.hitReachHorizontalScale,
+      1.0,
+      1.75,
+      d.shotBalance.hitReachHorizontalScale,
+    ),
+    hitReachMinYM: checkBound(
+      errors,
+      'shotBalance.hitReachMinYM',
+      shot.hitReachMinYM ?? d.shotBalance.hitReachMinYM,
+      0.05,
+      0.6,
+      d.shotBalance.hitReachMinYM,
+    ),
+    hitReachMaxYM: checkBound(
+      errors,
+      'shotBalance.hitReachMaxYM',
+      shot.hitReachMaxYM ?? d.shotBalance.hitReachMaxYM,
+      2.6,
+      3.8,
+      d.shotBalance.hitReachMaxYM,
+    ),
+    inputBufferSec: checkBound(
+      errors,
+      'shotBalance.inputBufferSec',
+      shot.inputBufferSec ?? d.shotBalance.inputBufferSec,
+      0.05,
+      0.35,
+      d.shotBalance.inputBufferSec,
+    ),
+    lateRescueWindowSec: checkBound(
+      errors,
+      'shotBalance.lateRescueWindowSec',
+      shot.lateRescueWindowSec ?? d.shotBalance.lateRescueWindowSec,
+      0.0,
+      0.25,
+      d.shotBalance.lateRescueWindowSec,
     ),
   };
   if (shotOut.backcourtSmashMinClearanceM > shotOut.backcourtSmashMaxClearanceM) {

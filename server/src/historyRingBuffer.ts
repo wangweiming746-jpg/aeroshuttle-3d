@@ -130,4 +130,32 @@ export class HistoryRingBuffer {
     }
     return this.slots[this.head];
   }
+
+  /**
+   * Scan the lag-compensation history window for the closest reachable sample around targetTick.
+   */
+  public findClosestNearTick(
+    targetTick: number,
+    windowRadiusTicks: number,
+    slotId: PlayerSlotId,
+  ): HistoryTickEntry | null {
+    if (this.count === 0) {
+      return null;
+    }
+    let best: HistoryTickEntry | null = null;
+    let bestDist = Number.POSITIVE_INFINITY;
+    for (let i = this.count - 1; i >= 0; i--) {
+      const entry = this.slots[(this.head + i) % this.capacity];
+      if (Math.abs(entry.tick - targetTick) > windowRadiusTicks || entry.shuttle.isGrounded) {
+        continue;
+      }
+      const p = entry.roster[slotId];
+      const d = Math.hypot(entry.shuttle.position.x - p.position.x, entry.shuttle.position.z - p.position.z);
+      if (d < bestDist) {
+        bestDist = d;
+        best = entry;
+      }
+    }
+    return best;
+  }
 }

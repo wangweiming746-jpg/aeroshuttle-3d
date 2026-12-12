@@ -24,6 +24,7 @@ export interface FootworkAssistPreset {
   shortLabel: string;
   magnetRadius: number;
   magnetWeight: number;
+  autoPositioning: boolean;
   autoRecovery: boolean;
   autoSplitAllowed: boolean;
   showVisuals: boolean;
@@ -36,26 +37,29 @@ export const FOOTWORK_ASSIST_PRESETS: Record<FootworkAssistMode, FootworkAssistP
     shortLabel: 'Pro 純手動',
     magnetRadius: 0,
     magnetWeight: 0,
+    autoPositioning: false,
     autoRecovery: false,
     autoSplitAllowed: false,
     showVisuals: false,
   },
   standard: {
     mode: 'standard',
-    label: '標準輔助（半自動 / Standard）',
-    shortLabel: '標準輔助',
-    magnetRadius: 1.2,
-    magnetWeight: 0.35,
+    label: '標準輔助（全自動定點 / Standard）',
+    shortLabel: '全自動定點',
+    magnetRadius: 1.4,
+    magnetWeight: 0.45,
+    autoPositioning: true,
     autoRecovery: true,
     autoSplitAllowed: false,
     showVisuals: true,
   },
   assisted: {
     mode: 'assisted',
-    label: '新手輔助（強輔助 / Assisted）',
-    shortLabel: '新手輔助',
-    magnetRadius: 2.2,
-    magnetWeight: 0.65,
+    label: '新手輔助（全自動定點＋啟動步 / Assisted）',
+    shortLabel: '全自動+啟動步',
+    magnetRadius: 2.4,
+    magnetWeight: 0.72,
+    autoPositioning: true,
     autoRecovery: true,
     autoSplitAllowed: true,
     showVisuals: true,
@@ -123,6 +127,7 @@ export interface FootworkAssistOutput {
   /** 1.0 for manual Q/Shift, 0.5 for Assisted auto Split-Step */
   splitStepPower: number;
   autoSplitTriggered: boolean;
+  autoPositioningActive: boolean;
   autoRecoveryActive: boolean;
   magnetismActive: boolean;
   showVisuals: boolean;
@@ -149,6 +154,7 @@ export class FootworkAssistEngine {
   private smoothedOptimalPos: Vec3 | null = null;
   private smoothedBasePos: Vec3 | null = null;
   private assistPhaseState: 'chase' | 'recover' = 'recover';
+  private chaseSettled = false;
   private recoverySettled = false;
 
   private autoSplitUsedForCue = false;
@@ -186,6 +192,7 @@ export class FootworkAssistEngine {
     this.smoothedOptimalPos = null;
     this.smoothedBasePos = null;
     this.assistPhaseState = 'recover';
+    this.chaseSettled = false;
     this.recoverySettled = false;
     this.autoSplitUsedForCue = false;
   }
@@ -266,6 +273,7 @@ export class FootworkAssistEngine {
         (vzTowardMe > 0.45 || zInMyHalf > HYSTERESIS_BAND_M);
       if (enterChase) {
         this.assistPhaseState = 'chase';
+        this.chaseSettled = false;
         this.recoverySettled = false;
       }
     } else {
@@ -276,6 +284,7 @@ export class FootworkAssistEngine {
         (vzTowardMe < -0.25 && zInMyHalf < -HYSTERESIS_BAND_M);
       if (exitToRecover) {
         this.assistPhaseState = 'recover';
+        this.chaseSettled = false;
         this.smoothedOptimalPos = null;
       }
     }
@@ -399,17 +408,59 @@ export class FootworkAssistEngine {
       }
     }
 
-    // 2. Anti-Oscillation Dynamic Base Recovery:
-    //    - Arrival deadzone < 0.16 m strictly outputs 0 + latches settled with 0.25 m hysteresis
-    //    - Smoothstep braking over 0.16..0.75 m + kinematic stopping-distance coast to prevent overshoot
-    //    - Instant zero-delay cancellation when human presses any direction key
+    // 2. Full-Auto Positioning & Anti-Oscillation Dynamic Base Recovery:
+    //    - Incoming ball: automatically navigates player to predicted optimalHitPos (standard/assisted)
+    //    - Post-hit / partner turn: automatically recovers to base/cover position
+    //    - 0.16 m arrival deadzone + 0.25 m hysteresis + smoothstep braking -> zero oscillation
+    //    - Instant zero-delay cancellation when human presses WASD or drags virtual joystick
+    let autoPositioningActive = false;
     let autoRecoveryActive = false;
     if (hasHumanMoveInput) {
+      this.chaseSettled = false;
       this.recoverySettled = false;
+    } else if (
+      preset.autoPositioning &&
+      ctx.isRallyActive &&
+      this.assistPhaseState === 'chase' &&
+      doublesOwnership !== 'partner' &&
+      prediction &&
+      prediction.isIncoming &&
+      !ctx.player.isAirborne &&
+      ctx.player.recoveryRemaining === 0
+    ) {
+      const tx = prediction.optimalHitPos.x - ctx.player.position.x;
+      const tz = prediction.optimalHitPos.z - ctx.player.position.z;
+      const tDist = Math.hypot(tx, tz);
+
+      if (tDist < ARRIVAL_DEADZONE_M) {
+        this.chaseSettled = true;
+      } else if (this.chaseSettled && tDist >= ARRIVAL_DEADZONE_M + HYSTERESIS_BAND_M) {
+        this.chaseSettled = false;
+      }
+
+      if (!this.chaseSettled && tDist >= ARRIVAL_DEADZONE_M) {
+        const dirX = tx / tDist;
+        const dirZ = tz / tDist;
+        const radialVel = ctx.player.velocity.x * dirX + ctx.player.velocity.z * dirZ;
+        const stoppingDist =
+          radialVel > 0 ? (radialVel * radialVel) / (2 * GROUND_BRAKE_DECEL) : 0;
+
+        if (tDist > stoppingDist + ARRIVAL_DEADZONE_M * 0.5) {
+          const decelFactor = smoothstep(ARRIVAL_DEADZONE_M, SMOOTH_DECEL_OUTER_M, tDist);
+          const throttle = clamp(0.24 + 0.76 * decelFactor, 0, 1.0);
+          moveX = dirX * throttle;
+          moveZ = dirZ * throttle;
+          autoPositioningActive = true;
+        } else {
+          moveX = 0;
+          moveZ = 0;
+          autoPositioningActive = false;
+        }
+      }
     } else if (
       preset.autoRecovery &&
       ctx.isRallyActive &&
-      this.assistPhaseState === 'recover' &&
+      (this.assistPhaseState === 'recover' || doublesOwnership === 'partner') &&
       !ctx.player.isAirborne &&
       ctx.player.recoveryRemaining === 0
     ) {
@@ -496,6 +547,7 @@ export class FootworkAssistEngine {
       splitStepPressed,
       splitStepPower,
       autoSplitTriggered,
+      autoPositioningActive,
       autoRecoveryActive,
       magnetismActive,
       showVisuals: preset.showVisuals,

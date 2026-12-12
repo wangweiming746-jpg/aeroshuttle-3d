@@ -53,19 +53,29 @@ export function ChargeArcHUD({
 
   const statusText =
     chargeZone === 'overcharge'
-      ? '⚠ 過蓄警告'
+      ? '⚠ 過蓄微偏移'
       : chargeZone === 'sweet_power'
-        ? '★ 黃金發力區'
-        : gStart === 0 && gEnd <= 0.4
+        ? '★ 50% 甜蜜力道區'
+        : gStart === 0 && gEnd <= 0.52
           ? '控球過渡段'
-          : '精準控點';
+          : '精準蓄力';
 
   const needleDeg = 205 + c * 130;
-  const needleOuter = polarToCartesian(cx, cy, radius + 7, needleDeg);
-  const needleInner = polarToCartesian(cx, cy, radius - 7, needleDeg);
+  const needleOuter = polarToCartesian(cx, cy, radius + 8, needleDeg);
+  const needleInner = polarToCartesian(cx, cy, radius - 8, needleDeg);
+
+  const gStartDeg = 205 + gStart * 130;
+  const gEndDeg = 205 + gEnd * 130;
+  const tickA1 = polarToCartesian(cx, cy, radius - 7, gStartDeg);
+  const tickA2 = polarToCartesian(cx, cy, radius + 7, gStartDeg);
+  const tickB1 = polarToCartesian(cx, cy, radius - 7, gEndDeg);
+  const tickB2 = polarToCartesian(cx, cy, radius + 7, gEndDeg);
 
   return (
-    <div className="charge-arc-hud" aria-live="polite">
+    <div
+      className={`charge-arc-hud ${chargeZone === 'sweet_power' ? 'charge-arc-sweet-glow' : ''}`}
+      aria-live="polite"
+    >
       <svg width="220" height="88" viewBox="0 0 220 88" className="charge-arc-svg">
         {/* Base dark track */}
         <path
@@ -87,31 +97,49 @@ export function ChargeArcHUD({
           />
         )}
 
-        {/* Dynamic Golden Zone (right for Smash/Clear, mid-right for Drop, left for Net Shot) */}
+        {/* Dynamic 50% Sweet Power Zone */}
         <path
           d={describeArcSegment(cx, cy, radius, gStart, gEnd)}
           fill="none"
-          stroke="rgba(250, 204, 21, 0.65)"
-          strokeWidth="9"
+          stroke={gStart === 0 ? 'rgba(52, 211, 153, 0.78)' : 'rgba(250, 204, 21, 0.82)'}
+          strokeWidth="10"
         />
 
-        {/* Mid transition segment between left net-shot golden zone and 95% overcharge */}
-        {gEnd < 0.94 && (
+        {/* Mid transition segment between left net-shot golden zone and 90% overcharge */}
+        {gEnd < 0.89 && (
           <path
-            d={describeArcSegment(cx, cy, radius, gEnd, 0.945)}
+            d={describeArcSegment(cx, cy, radius, gEnd, 0.895)}
             fill="none"
             stroke="rgba(56, 189, 248, 0.35)"
             strokeWidth="8"
           />
         )}
 
-        {/* Overcharge warning zone [0.95, 1.00] */}
+        {/* Overcharge warning zone */}
         <path
-          d={describeArcSegment(cx, cy, radius, 0.95, 1)}
+          d={describeArcSegment(cx, cy, radius, gStart === 0 ? 0.9 : 0.95, 1)}
           fill="none"
           stroke="rgba(249, 115, 22, 0.72)"
           strokeWidth="9"
           strokeLinecap="round"
+        />
+
+        {/* Crisp Start & End Tick Marks for 50% Sweet Power Zone */}
+        <line
+          x1={tickA1.x}
+          y1={tickA1.y}
+          x2={tickA2.x}
+          y2={tickA2.y}
+          stroke="#fef08a"
+          strokeWidth="2"
+        />
+        <line
+          x1={tickB1.x}
+          y1={tickB1.y}
+          x2={tickB2.x}
+          y2={tickB2.y}
+          stroke="#fef08a"
+          strokeWidth="2"
         />
 
         {/* Active charge fill */}

@@ -11,9 +11,16 @@ function isPortraitTouchViewport(): boolean {
 
 export function OrientationGuard() {
   const [portrait, setPortrait] = useState<boolean>(() => isPortraitTouchViewport());
+  const [dismissed, setDismissed] = useState<boolean>(false);
 
   useEffect(() => {
-    const check = () => setPortrait(isPortraitTouchViewport());
+    const check = () => {
+      const next = isPortraitTouchViewport();
+      setPortrait(next);
+      if (!next) {
+        setDismissed(false);
+      }
+    };
     window.addEventListener('resize', check);
     window.addEventListener('orientationchange', check);
     return () => {
@@ -22,26 +29,31 @@ export function OrientationGuard() {
     };
   }, []);
 
-  if (!portrait) {
+  if (!portrait || dismissed) {
     return null;
   }
 
   return (
-    <div className="orientation-guard-overlay" role="dialog" aria-label="橫屏遊玩提示">
-      <div className="hud-card orientation-guard-card">
-        <div className="orientation-icon">📱 ↻</div>
-        <h2>請將手機橫置遊玩</h2>
-        <p>AeroShuttle 3D 採用橫屏雙手操控設計（左手步法搖桿＋右手三鍵蓄力滑動瞄準）。</p>
-        <button
-          type="button"
-          className="btn btn-primary"
-          onClick={() => {
-            void enterFullscreenLandscape();
-          }}
-        >
-          切換橫屏全螢幕
-        </button>
-      </div>
+    <div className="orientation-toast-banner" role="status" aria-live="polite">
+      <span className="orientation-toast-icon" aria-hidden="true">📱↻</span>
+      <span>建議橫屏全螢幕，雙手操作視野更廣</span>
+      <button
+        type="button"
+        className="btn btn-compact btn-primary"
+        onClick={() => {
+          void enterFullscreenLandscape();
+        }}
+      >
+        切換橫屏
+      </button>
+      <button
+        type="button"
+        className="btn btn-compact"
+        onClick={() => setDismissed(true)}
+        aria-label="關閉提示"
+      >
+        ✕
+      </button>
     </div>
   );
 }

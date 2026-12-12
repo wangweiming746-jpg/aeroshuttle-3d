@@ -246,6 +246,9 @@ export class SparringAI {
   private state: AIState = 'IDLE_BASE';
   private reactionRemaining = 0;
   private predictedTarget: Vec3 | null = null;
+  private predictCacheTimer = 0;
+  private cachedIntercept: Vec3 | null = null;
+  private cachedInterceptTime = -1;
   private splitTriggeredForHitTime = -1;
   private swingCooldown = 0;
   private rallyCounter = 0;
@@ -270,6 +273,9 @@ export class SparringAI {
     this.state = 'IDLE_BASE';
     this.reactionRemaining = 0;
     this.predictedTarget = null;
+    this.predictCacheTimer = 0;
+    this.cachedIntercept = null;
+    this.cachedInterceptTime = -1;
     this.splitTriggeredForHitTime = -1;
     this.swingCooldown = 0;
   }
@@ -281,10 +287,32 @@ export class SparringAI {
     const profile = PROFILES[this.difficulty];
     this.reactionRemaining = profile.reactionDelaySec + deceptionFactor * 0.11;
     this.predictedTarget = null;
+    this.predictCacheTimer = 0;
+    this.cachedIntercept = null;
+    this.cachedInterceptTime = -1;
     if (this.splitTriggeredForHitTime !== hitTime) {
       this.state = 'SPLIT_STEP';
       this.splitTriggeredForHitTime = hitTime;
     }
+  }
+
+  private getCachedIncomingIntercept(
+    shuttle: ShuttleState,
+    aiSide: 1 | -1,
+    simOptions: ShuttleSimOptions | undefined,
+    dt: number,
+  ): Vec3 | null {
+    this.predictCacheTimer -= dt;
+    if (
+      this.predictCacheTimer <= 0 ||
+      this.cachedIntercept === null ||
+      Math.abs(shuttle.time - this.cachedInterceptTime) > 0.06
+    ) {
+      this.cachedIntercept = this.predictIncomingIntercept(shuttle, aiSide, simOptions);
+      this.cachedInterceptTime = shuttle.time;
+      this.predictCacheTimer = 0.04;
+    }
+    return this.cachedIntercept;
   }
 
   private predictIncomingIntercept(
@@ -420,6 +448,9 @@ export class SparringAI {
 
     if (isDeadBall) {
       this.state = 'IDLE_BASE';
+      this.predictCacheTimer = 0;
+      this.cachedIntercept = null;
+      this.cachedInterceptTime = -1;
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, false, lastTeamShotWasHighDefense);
       return {
         moveInput: this.steerToward(me, cover.target, false, false, true, opponentLastHitTime),
@@ -437,6 +468,9 @@ export class SparringAI {
 
     if (myTeamHitLast) {
       this.state = 'IDLE_BASE';
+      this.predictCacheTimer = 0;
+      this.cachedIntercept = null;
+      this.cachedInterceptTime = -1;
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, true, lastTeamShotWasHighDefense);
       return {
         moveInput: this.steerToward(me, cover.target, false, false, false, opponentLastHitTime),
@@ -466,7 +500,7 @@ export class SparringAI {
     }
 
     const predicted =
-      this.predictIncomingIntercept(shuttle, me.side, simOptions) ??
+      this.getCachedIncomingIntercept(shuttle, me.side, simOptions, dt) ??
       (shuttle.position.z * me.side > 0 ? shuttle.position : { x: 0, y: 1.5, z: me.side * 3.6 });
     this.predictedTarget = predicted;
 
@@ -581,6 +615,9 @@ export class SparringAI {
 
     if (isDeadBall) {
       this.state = 'IDLE_BASE';
+      this.predictCacheTimer = 0;
+      this.cachedIntercept = null;
+      this.cachedInterceptTime = -1;
       return {
         moveInput: this.steerToward(aiPlayer, { x: 0, y: 0, z: baseZ }, false, false, true, opponentLastHitTime),
         hitResult: null,
@@ -592,6 +629,9 @@ export class SparringAI {
     // If AI hit last, recover smoothly back to center base
     if (lastHitter === 'ai') {
       this.state = 'IDLE_BASE';
+      this.predictCacheTimer = 0;
+      this.cachedIntercept = null;
+      this.cachedInterceptTime = -1;
       const basePos: Vec3 = { x: 0, y: 0, z: baseZ };
       return {
         moveInput: this.steerToward(aiPlayer, basePos, false, false, false, opponentLastHitTime),
@@ -627,9 +667,9 @@ export class SparringAI {
       };
     }
 
-    // Recompute trajectory prediction periodically
+    // Recompute trajectory prediction periodically (25 Hz cache)
     this.predictedTarget =
-      this.predictIncomingIntercept(shuttle, aiPlayer.side, simOptions) ??
+      this.getCachedIncomingIntercept(shuttle, aiPlayer.side, simOptions, dt) ??
       (shuttle.position.z * aiPlayer.side > 0 ? shuttle.position : { x: 0, y: 1.5, z: baseZ });
 
     const targetDepth = Math.max(

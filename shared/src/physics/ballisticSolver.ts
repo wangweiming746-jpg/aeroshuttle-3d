@@ -41,6 +41,10 @@ const SCRATCH_SOLVER_SIM: BallisticSimResult = {
   flightTime: 0,
 };
 
+const SCRATCH_HI_SIM: BallisticSimResult = { ...SCRATCH_SOLVER_SIM };
+const SCRATCH_LO_SIM: BallisticSimResult = { ...SCRATCH_SOLVER_SIM };
+const SCRATCH_CASE_SIM: BallisticSimResult = { ...SCRATCH_SOLVER_SIM };
+
 function writeSimResult(
   out: BallisticSimResult | undefined,
   hitNet: boolean,
@@ -113,7 +117,7 @@ export function simulateBallistic3D(
     const rvx1 = vx - wx;
     const rvy1 = vy - wy;
     const rvz1 = vz - wz;
-    const sp1 = Math.hypot(rvx1, rvy1, rvz1);
+    const sp1 = Math.sqrt(rvx1 * rvx1 + rvy1 * rvy1 + rvz1 * rvz1);
     const k1vx = -DRAG_ACCEL_COEFF * sp1 * rvx1;
     const k1vy = -GRAVITY_MAGNITUDE - DRAG_ACCEL_COEFF * sp1 * rvy1;
     const k1vz = -DRAG_ACCEL_COEFF * sp1 * rvz1;
@@ -125,7 +129,7 @@ export function simulateBallistic3D(
     const rvx2 = vx2 - wx;
     const rvy2 = vy2 - wy;
     const rvz2 = vz2 - wz;
-    const sp2 = Math.hypot(rvx2, rvy2, rvz2);
+    const sp2 = Math.sqrt(rvx2 * rvx2 + rvy2 * rvy2 + rvz2 * rvz2);
     const k2vx = -DRAG_ACCEL_COEFF * sp2 * rvx2;
     const k2vy = -GRAVITY_MAGNITUDE - DRAG_ACCEL_COEFF * sp2 * rvy2;
     const k2vz = -DRAG_ACCEL_COEFF * sp2 * rvz2;
@@ -137,7 +141,7 @@ export function simulateBallistic3D(
     const rvx3 = vx3 - wx;
     const rvy3 = vy3 - wy;
     const rvz3 = vz3 - wz;
-    const sp3 = Math.hypot(rvx3, rvy3, rvz3);
+    const sp3 = Math.sqrt(rvx3 * rvx3 + rvy3 * rvy3 + rvz3 * rvz3);
     const k3vx = -DRAG_ACCEL_COEFF * sp3 * rvx3;
     const k3vy = -GRAVITY_MAGNITUDE - DRAG_ACCEL_COEFF * sp3 * rvy3;
     const k3vz = -DRAG_ACCEL_COEFF * sp3 * rvz3;
@@ -149,7 +153,7 @@ export function simulateBallistic3D(
     const rvx4 = vx4 - wx;
     const rvy4 = vy4 - wy;
     const rvz4 = vz4 - wz;
-    const sp4 = Math.hypot(rvx4, rvy4, rvz4);
+    const sp4 = Math.sqrt(rvx4 * rvx4 + rvy4 * rvy4 + rvz4 * rvz4);
     const k4vx = -DRAG_ACCEL_COEFF * sp4 * rvx4;
     const k4vy = -GRAVITY_MAGNITUDE - DRAG_ACCEL_COEFF * sp4 * rvy4;
     const k4vz = -DRAG_ACCEL_COEFF * sp4 * rvz4;
@@ -298,7 +302,7 @@ function findLowestSafeElevation(
   let hi = maxElevDeg;
   let bestElev = maxElevDeg;
 
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 6; i++) {
     const mid = (lo + hi) * 0.5;
     const res = simulateBallistic3D(
       startPos,
@@ -332,6 +336,7 @@ function findLowestSafeElevation(
       hitterSide,
       wind,
       false,
+      SCRATCH_HI_SIM,
     ),
   };
 }
@@ -467,8 +472,8 @@ export function solveSmashBallistic(params: {
     return null;
   }
 
-  // Case 1: Steepest safe smash at full desiredSpeed lands at or short of targetR -> bisect angle at desiredSpeed
-  if (safeDesired.sim.landedR <= targetR + 0.03) {
+  // Case 1: Steepest safe smash at full desiredSpeed lands at or near targetR -> bisect angle at desiredSpeed
+  if (safeDesired.sim.landedR <= targetR + 0.14) {
     let lo = safeDesired.elevDeg;
     let hi = maxElevDeg;
     const hiSim = simulateBallistic3D(
@@ -480,16 +485,18 @@ export function solveSmashBallistic(params: {
       minNetClearance,
       hitterSide,
       wind,
+      false,
+      SCRATCH_LO_SIM,
     );
     if (hiSim.landedR <= targetR) {
-      return { speed: desiredSpeed, elevDeg: hi, sim: hiSim };
+      return { speed: desiredSpeed, elevDeg: hi, sim: { ...hiSim } };
     }
 
     let bestElev = safeDesired.elevDeg;
-    let bestSim = safeDesired.sim;
+    let bestSim = { ...safeDesired.sim };
     let bestErr = Math.abs(bestSim.landedR - targetR);
 
-    for (let i = 0; i < 9; i++) {
+    for (let i = 0; i < 7; i++) {
       const mid = (lo + hi) * 0.5;
       const sim = simulateBallistic3D(
         startPos,
@@ -500,6 +507,8 @@ export function solveSmashBallistic(params: {
         minNetClearance,
         hitterSide,
         wind,
+        false,
+        SCRATCH_CASE_SIM,
       );
       if (sim.hitNet) {
         lo = mid;
@@ -509,8 +518,8 @@ export function solveSmashBallistic(params: {
       if (err < bestErr) {
         bestErr = err;
         bestElev = mid;
-        bestSim = sim;
-        if (err < 0.04) break;
+        bestSim = { ...sim };
+        if (err < 0.05) break;
       }
       if (sim.landedR < targetR) {
         lo = mid;
@@ -529,7 +538,7 @@ export function solveSmashBallistic(params: {
   let bestSol: BallisticSolution | null = null;
   let bestErr = Number.POSITIVE_INFINITY;
 
-  for (let i = 0; i < 8; i++) {
+  for (let i = 0; i < 6; i++) {
     const midS = (loS + hiS) * 0.5;
     const safeMid = findLowestSafeElevation(
       startPos,
@@ -549,8 +558,8 @@ export function solveSmashBallistic(params: {
     const err = Math.abs(safeMid.sim.landedR - targetR);
     if (err < bestErr) {
       bestErr = err;
-      bestSol = { speed: midS, elevDeg: safeMid.elevDeg, sim: safeMid.sim };
-      if (err < 0.05) break;
+      bestSol = { speed: midS, elevDeg: safeMid.elevDeg, sim: { ...safeMid.sim } };
+      if (err < 0.06) break;
     }
     if (safeMid.sim.landedR > targetR) {
       hiS = midS;
@@ -898,6 +907,8 @@ export function enforceHardLandingCaps(params: {
     minNetClearance,
     hitterSide,
     wind,
+    false,
+    SCRATCH_SOLVER_SIM,
   );
   if (Math.abs(initial.landedZ) <= maxAbsZ && Math.abs(initial.landedX) <= maxAbsX) {
     return { speed, elevDeg };
@@ -918,6 +929,8 @@ export function enforceHardLandingCaps(params: {
       minNetClearance,
       hitterSide,
       wind,
+      false,
+      SCRATCH_SOLVER_SIM,
     );
     if (res.hitNet) {
       lo = mid;

@@ -69,7 +69,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 1.2,
         charge: 0.88,
         expectedType: 'NET_KILL',
-        expectedGolden: [0.85, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Back High ATTACK -> SMASH',
@@ -79,17 +79,17 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 4.2,
         charge: 0.9,
         expectedType: 'SMASH',
-        expectedGolden: [0.85, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Mid/Low ATTACK -> DRIVE',
         category: 'ATTACK',
         playerZ: 3.5,
-        contactY: 1.55,
+        contactY: 1.3,
         contactZ: 3.3,
-        charge: 0.5,
+        charge: 0.4,
         expectedType: 'DRIVE',
-        expectedGolden: [0.85, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Back High CLEAR_LIFT -> CLEAR',
@@ -99,7 +99,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 4.6,
         charge: 0.88,
         expectedType: 'CLEAR',
-        expectedGolden: [0.85, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Front/Low CLEAR_LIFT -> LIFT',
@@ -109,7 +109,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 1.3,
         charge: 0.88,
         expectedType: 'LIFT',
-        expectedGolden: [0.85, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Front TRANSITION_NET -> NET_SHOT',
@@ -119,7 +119,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 1.2,
         charge: 0.15,
         expectedType: 'NET_SHOT',
-        expectedGolden: [0.0, 0.35],
+        expectedGolden: [0.0, 0.5],
       },
       {
         name: 'Back High TRANSITION_NET -> DROP',
@@ -129,7 +129,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 4.4,
         charge: 0.72,
         expectedType: 'DROP',
-        expectedGolden: [0.45, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
       {
         name: 'Back Low TRANSITION_NET -> SOFT_TRANSITION',
@@ -139,7 +139,7 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         contactZ: 4.1,
         charge: 0.65,
         expectedType: 'SOFT_TRANSITION',
-        expectedGolden: [0.45, 0.94],
+        expectedGolden: [0.45, 0.95],
       },
     ];
 

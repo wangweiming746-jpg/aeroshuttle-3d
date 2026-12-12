@@ -223,7 +223,7 @@ describe('M4.6 RK4 Aerodynamic Ballistic Solver & 3-Zone Charge Curve', () => {
       aimTarget: { x: 0.5, y: 0, z: -6.2 },
       sliceVelocity: { x: 0, y: 0, z: 0 },
       holdDurationSec: 0.2,
-      charge: 0.5,
+      charge: 0.25,
       sweetSpotOffset: 0.12,
     });
     const sweetPower = resolveRacketHit({

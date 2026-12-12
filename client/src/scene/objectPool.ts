@@ -93,18 +93,32 @@ interface RingVfxSlot {
   endScale: number;
 }
 
+interface SparkVfxSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  ageSec: number;
+  durationSec: number;
+}
+
 const IMPACT_POOL_CAP = 16;
 const SCUFF_POOL_CAP = 16;
+const SPARK_POOL_CAP = 32;
+const RIPPLE_POOL_CAP = 8;
 
 /**
- * Fixed-capacity pre-allocated Three.js pool for racket hit shockwave pulses & court shoe scuff marks.
+ * Fixed-capacity pre-allocated Three.js pool for racket hit shockwaves, golden sparks,
+ * court ground landing ripples, and shoe scuff marks (Zero-GC runtime).
  */
 export class ImpactVfxPool {
   private readonly root = new THREE.Group();
   private readonly sharedRingGeo = new THREE.RingGeometry(0.12, 0.2, 24);
   private readonly sharedScuffGeo = new THREE.CircleGeometry(0.14, 16);
+  private readonly sharedSparkGeo = new THREE.SphereGeometry(0.022, 6, 6);
   private readonly impactPool: ObjectPool<RingVfxSlot>;
   private readonly scuffPool: ObjectPool<RingVfxSlot>;
+  private readonly sparkPool: ObjectPool<SparkVfxSlot>;
+  private readonly ripplePool: ObjectPool<RingVfxSlot>;
 
   constructor(scene: THREE.Scene) {
     this.impactPool = new ObjectPool<RingVfxSlot>(IMPACT_POOL_CAP, () => {
@@ -136,18 +150,75 @@ export class ImpactVfxPool {
       return { mesh, mat, ageSec: 0, durationSec: 0.7, startScale: 0.8, endScale: 1.25 };
     });
 
+    this.sparkPool = new ObjectPool<SparkVfxSlot>(SPARK_POOL_CAP, () => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfacc15,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedSparkGeo, mat);
+      mesh.visible = false;
+      this.root.add(mesh);
+      return { mesh, mat, vel: new THREE.Vector3(), ageSec: 0, durationSec: 0.24 };
+    });
+
+    this.ripplePool = new ObjectPool<RingVfxSlot>(RIPPLE_POOL_CAP, () => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedRingGeo, mat);
+      mesh.rotation.x = -Math.PI / 2;
+      mesh.visible = false;
+      this.root.add(mesh);
+      return { mesh, mat, ageSec: 0, durationSec: 0.42, startScale: 0.35, endScale: 2.6 };
+    });
+
     scene.add(this.root);
   }
 
   public spawnHitPulse(pos: Vec3, isSweetSpot: boolean, isFrame: boolean): void {
     const { item } = this.impactPool.acquire();
     item.ageSec = 0;
-    item.durationSec = 0.28;
+    item.durationSec = isSweetSpot ? 0.32 : 0.24;
     item.startScale = 0.45;
-    item.endScale = isSweetSpot ? 2.4 : 1.5;
-    item.mat.color.setHex(isFrame ? 0xef4444 : isSweetSpot ? 0x4ade80 : 0xfbbf24);
-    item.mat.opacity = 0.85;
+    item.endScale = isSweetSpot ? 2.7 : 1.55;
+    item.mat.color.setHex(isFrame ? 0xef4444 : isSweetSpot ? 0xfacc15 : 0x38bdf8);
+    item.mat.opacity = isSweetSpot ? 0.92 : 0.78;
     item.mesh.position.set(pos.x, Math.max(0.05, pos.y), pos.z);
+    item.mesh.scale.setScalar(item.startScale);
+    item.mesh.visible = true;
+
+    if (isSweetSpot) {
+      for (let i = 0; i < 8; i++) {
+        const { item: sp } = this.sparkPool.acquire();
+        const angle = (i / 8) * Math.PI * 2 + 0.2;
+        const speed = 2.4 + (i % 3) * 0.9;
+        sp.ageSec = 0;
+        sp.durationSec = 0.24;
+        sp.mat.color.setHex(i % 2 === 0 ? 0xfef08a : 0xf97316);
+        sp.mat.opacity = 0.95;
+        sp.vel.set(Math.cos(angle) * speed, 0.8 + (i % 2) * 0.9, Math.sin(angle) * speed);
+        sp.mesh.position.set(pos.x, Math.max(0.08, pos.y), pos.z);
+        sp.mesh.scale.setScalar(1.0);
+        sp.mesh.visible = true;
+      }
+    }
+  }
+
+  public spawnGroundRipple(pos: Vec3, inBounds: boolean): void {
+    const { item } = this.ripplePool.acquire();
+    item.ageSec = 0;
+    item.durationSec = 0.45;
+    item.startScale = 0.35;
+    item.endScale = 2.5;
+    item.mat.color.setHex(inBounds ? 0x4ade80 : 0xf87171);
+    item.mat.opacity = 0.88;
+    item.mesh.position.set(pos.x, 0.014, pos.z);
     item.mesh.scale.setScalar(item.startScale);
     item.mesh.visible = true;
   }
@@ -193,13 +264,43 @@ export class ImpactVfxPool {
       item.mesh.scale.set(scale, scale * 1.6, 1);
       item.mat.opacity = (1 - t) * 0.35;
     });
+
+    this.sparkPool.forEachActive((sp, slot) => {
+      sp.ageSec += deltaSec;
+      const t = sp.ageSec / sp.durationSec;
+      if (t >= 1) {
+        sp.mesh.visible = false;
+        this.sparkPool.release(slot);
+        return;
+      }
+      sp.mesh.position.addScaledVector(sp.vel, deltaSec);
+      sp.vel.y -= 9.0 * deltaSec;
+      sp.mesh.scale.setScalar(1 - t * 0.65);
+      sp.mat.opacity = (1 - t) * 0.95;
+    });
+
+    this.ripplePool.forEachActive((item, slot) => {
+      item.ageSec += deltaSec;
+      const t = item.ageSec / item.durationSec;
+      if (t >= 1) {
+        item.mesh.visible = false;
+        this.ripplePool.release(slot);
+        return;
+      }
+      const scale = item.startScale + (item.endScale - item.startScale) * t;
+      item.mesh.scale.setScalar(scale);
+      item.mat.opacity = (1 - t) * 0.82;
+    });
   }
 
   public dispose(): void {
     this.sharedRingGeo.dispose();
     this.sharedScuffGeo.dispose();
+    this.sharedSparkGeo.dispose();
     this.impactPool.forAll((item) => item.mat.dispose());
     this.scuffPool.forAll((item) => item.mat.dispose());
+    this.sparkPool.forAll((item) => item.mat.dispose());
+    this.ripplePool.forAll((item) => item.mat.dispose());
     this.root.parent?.remove(this.root);
   }
 }

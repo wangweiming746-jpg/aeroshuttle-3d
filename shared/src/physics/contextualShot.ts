@@ -1,3 +1,4 @@
+import { getActiveBalanceConfig } from '../config/gameBalanceConfig.js';
 import { BWF_COURT } from '../rules/bwfConstants.js';
 import { getNetTopHeight, type MatchMode } from '../rules/courtGeometry.js';
 import type { Vec3 } from './types.js';
@@ -80,6 +81,7 @@ export function resolveContextualShot(
   charge: number,
   sliceInput: Vec3 = { x: 0, y: 0, z: 0 },
 ): ContextualShotDecision {
+  const cfg = getActiveBalanceConfig();
   const absPlayerZ = Math.abs(playerPos.z);
   const isFrontcourt = absPlayerZ <= FRONTCOURT_Z_THRESHOLD;
   const netHeight = getNetTopHeight(contactPos.x);
@@ -88,17 +90,27 @@ export function resolveContextualShot(
   const lateralSpan = Math.abs(targetPos.x - contactPos.x);
   const hasSlice = sliceMag >= 0.65 || lateralSpan >= 1.25;
 
+  const attackGolden: [number, number] = [
+    cfg.aeroAndCharge.attackGoldenStart,
+    cfg.aeroAndCharge.attackGoldenEnd,
+  ];
+  const netGolden: [number, number] = [
+    cfg.aeroAndCharge.netGoldenStart,
+    cfg.aeroAndCharge.netGoldenEnd,
+  ];
+
   let shotType: ContextualShotType;
   let labelZh: string;
   let goldenRange: [number, number];
+  let overchargeStart = 0.95;
   let isNetPush = false;
 
   if (category === 'ATTACK') {
-    goldenRange = [0.85, 0.94];
-    if (isFrontcourt && contactPos.y >= netHeight + 0.12) {
+    goldenRange = [...attackGolden];
+    if (isFrontcourt && contactPos.y >= netHeight + 0.08) {
       shotType = 'NET_KILL';
       labelZh = '網前撲球';
-    } else if (contactPos.y >= 2.05) {
+    } else if (contactPos.y >= cfg.shotBalance.smashMinContactHeightM) {
       shotType = 'SMASH';
       labelZh = '重殺';
     } else {
@@ -106,7 +118,7 @@ export function resolveContextualShot(
       labelZh = '平抽';
     }
   } else if (category === 'CLEAR_LIFT') {
-    goldenRange = [0.85, 0.94];
+    goldenRange = [...attackGolden];
     if (!isFrontcourt && contactPos.y >= 1.45) {
       shotType = 'CLEAR';
       labelZh = '高遠';
@@ -117,22 +129,23 @@ export function resolveContextualShot(
   } else {
     if (isFrontcourt) {
       shotType = 'NET_SHOT';
-      goldenRange = [0.0, 0.35];
-      isNetPush = c >= 0.75 && c < 0.95;
+      goldenRange = [...netGolden];
+      overchargeStart = 0.9;
+      isNetPush = c >= 0.72 && c < overchargeStart;
       labelZh = isNetPush ? '網前平推' : '網前小球';
-    } else if (contactPos.y >= 1.65) {
+    } else if (contactPos.y >= cfg.shotBalance.smashMinContactHeightM) {
       shotType = 'DROP';
-      goldenRange = [0.45, 0.94];
+      goldenRange = [...attackGolden];
       labelZh = '劈吊';
     } else {
       shotType = 'SOFT_TRANSITION';
-      goldenRange = [0.45, 0.94];
+      goldenRange = [...attackGolden];
       labelZh = '軟擋過渡';
     }
   }
 
   let chargeZone: ChargeZone;
-  if (c >= 0.95) {
+  if (c >= overchargeStart) {
     chargeZone = 'overcharge';
   } else if (c >= goldenRange[0] && c <= goldenRange[1] + 1e-6) {
     chargeZone = 'sweet_power';
@@ -145,7 +158,7 @@ export function resolveContextualShot(
     category,
     labelZh,
     goldenRange,
-    overchargeStart: 0.95,
+    overchargeStart,
     chargeZone,
     isFrontcourt,
     isNetPush,
@@ -157,9 +170,13 @@ export function resolveServePreview(
   category: TacticalShotCategory,
   charge: number,
 ): ServePreviewDecision {
+  const cfg = getActiveBalanceConfig();
   const c = clamp(charge, 0, 1);
   if (category === 'ATTACK') {
-    const goldenRange: [number, number] = [0.85, 0.94];
+    const goldenRange: [number, number] = [
+      cfg.aeroAndCharge.attackGoldenStart,
+      cfg.aeroAndCharge.attackGoldenEnd,
+    ];
     const chargeZone: ChargeZone =
       c >= 0.95 ? 'overcharge' : c >= goldenRange[0] ? 'sweet_power' : 'controllable';
     return {
@@ -170,8 +187,12 @@ export function resolveServePreview(
     };
   }
   if (category === 'TRANSITION_NET') {
-    const goldenRange: [number, number] = [0.0, 0.35];
-    const chargeZone: ChargeZone = c >= 0.95 ? 'overcharge' : c <= 0.35 ? 'sweet_power' : 'controllable';
+    const goldenRange: [number, number] = [
+      cfg.aeroAndCharge.netGoldenStart,
+      cfg.aeroAndCharge.netGoldenEnd,
+    ];
+    const chargeZone: ChargeZone =
+      c >= 0.9 ? 'overcharge' : c <= goldenRange[1] + 1e-6 ? 'sweet_power' : 'controllable';
     return {
       serveType: 'short_serve',
       labelZh: '網前短發',
@@ -179,7 +200,10 @@ export function resolveServePreview(
       chargeZone,
     };
   }
-  const goldenRange: [number, number] = [0.85, 0.94];
+  const goldenRange: [number, number] = [
+    cfg.aeroAndCharge.attackGoldenStart,
+    cfg.aeroAndCharge.attackGoldenEnd,
+  ];
   const chargeZone: ChargeZone =
     c >= 0.95 ? 'overcharge' : c >= goldenRange[0] ? 'sweet_power' : 'controllable';
   return {
@@ -211,7 +235,7 @@ export function resolveServeTarget(params: {
   );
 
   if (category === 'TRANSITION_NET') {
-    const depth = c <= 0.35 ? 2.28 + (c / 0.35) * 0.28 : 2.56 + ((c - 0.35) / 0.65) * 0.44;
+    const depth = c <= 0.5 ? 2.26 + (c / 0.5) * 0.28 : 2.54 + ((c - 0.5) / 0.5) * 0.42;
     return {
       targetX,
       targetZ: oppSide * depth,

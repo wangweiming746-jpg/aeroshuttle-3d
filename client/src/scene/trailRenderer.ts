@@ -7,6 +7,8 @@ const MAX_TRAIL_POINTS = 3000;
 const MAX_GHOSTS = 40;
 const MAX_HISTORY_LINES = 3;
 
+export type TrailShotTint = 'smash' | 'clear' | 'net' | 'default';
+
 export interface TrailRenderOptions {
   showTrail: boolean;
   showAfterimages: boolean;
@@ -14,19 +16,29 @@ export interface TrailRenderOptions {
   shuttleScale: number;
   maxGhosts?: number;
   trailDensity?: number;
+  shotTint?: TrailShotTint;
 }
 
-function speedToRgb(speed: number): [number, number, number] {
+function resolveTrailRgb(speed: number, tint: TrailShotTint): [number, number, number] {
+  if (tint === 'smash') {
+    return speed >= 45 ? [1.0, 0.78, 0.14] : [1.0, 0.48, 0.12];
+  }
+  if (tint === 'clear') {
+    return [0.26, 0.82, 1.0];
+  }
+  if (tint === 'net') {
+    return [0.95, 0.98, 1.0];
+  }
   if (speed >= 60) {
-    return [0.98, 0.32, 0.25]; // Smash red-orange
+    return [0.98, 0.32, 0.25];
   }
   if (speed >= 25) {
-    return [0.98, 0.72, 0.18]; // Fast amber
+    return [0.98, 0.72, 0.18];
   }
   if (speed >= 12) {
-    return [0.2, 0.88, 0.56]; // Mid emerald
+    return [0.2, 0.88, 0.56];
   }
-  return [0.22, 0.82, 0.98]; // Terminal/drop sky cyan
+  return [0.22, 0.82, 0.98];
 }
 
 export class TrailRenderer {
@@ -94,6 +106,7 @@ export class TrailRenderer {
     this.trailLine.visible = opts.showTrail && trailPoints.length >= 2;
     if (this.trailLine.visible) {
       const density = opts.trailDensity ?? 1;
+      const tint = opts.shotTint ?? 'default';
       const stride = density <= 0.45 ? 3 : density <= 0.75 ? 2 : 1;
       let writeIdx = 0;
       for (let i = 0; i < trailPoints.length && writeIdx < MAX_TRAIL_POINTS; i += stride) {
@@ -103,7 +116,7 @@ export class TrailRenderer {
         this.trailPositions[i3 + 1] = pt.position.y;
         this.trailPositions[i3 + 2] = pt.position.z;
 
-        const [r, g, b] = speedToRgb(pt.speed);
+        const [r, g, b] = resolveTrailRgb(pt.speed, tint);
         this.trailColors[i3] = r;
         this.trailColors[i3 + 1] = g;
         this.trailColors[i3 + 2] = b;
@@ -115,7 +128,7 @@ export class TrailRenderer {
         this.trailPositions[i3] = lastPt.position.x;
         this.trailPositions[i3 + 1] = lastPt.position.y;
         this.trailPositions[i3 + 2] = lastPt.position.z;
-        const [r, g, b] = speedToRgb(lastPt.speed);
+        const [r, g, b] = resolveTrailRgb(lastPt.speed, tint);
         this.trailColors[i3] = r;
         this.trailColors[i3 + 1] = g;
         this.trailColors[i3 + 2] = b;

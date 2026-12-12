@@ -97,6 +97,9 @@ export class AeroShuttleViewport {
     this.scene.fog = new THREE.Fog(0x0b1119, 22, 48);
 
     this.cameraRig = new CameraRig(this.renderer.domElement, width / height);
+    if (typeof window !== 'undefined' && window.innerWidth <= 960) {
+      this.cameraRig.setMobileMode(true);
+    }
     this.arena = buildBwfArena(this.scene);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
     this.arena.updateLauncherRig(this.controller.getParams());
@@ -109,13 +112,13 @@ export class AeroShuttleViewport {
     this.inspectFillLight.visible = false;
     this.scene.add(this.inspectFillLight);
 
-    this.resizeObserver = new ResizeObserver(() => {
-      const w = Math.max(this.container.clientWidth, 1);
-      const h = Math.max(this.container.clientHeight, 1);
-      this.renderer.setSize(w, h);
-      this.cameraRig.resize(w, h);
-    });
+    this.resizeObserver = new ResizeObserver(this.handleViewportResize);
     this.resizeObserver.observe(container);
+    if (typeof window !== 'undefined') {
+      window.addEventListener('resize', this.handleViewportResize);
+      window.addEventListener('orientationchange', this.handleViewportResize);
+      window.visualViewport?.addEventListener('resize', this.handleViewportResize);
+    }
 
     this.syncSceneMeshes();
     this.lastFrameMs = performance.now();
@@ -132,6 +135,14 @@ export class AeroShuttleViewport {
   public getVisualSettings(): ViewportVisualSettings {
     return { ...this.visualSettings };
   }
+
+  private readonly handleViewportResize = (): void => {
+    const w = Math.max(this.container.clientWidth, 1);
+    const h = Math.max(this.container.clientHeight, 1);
+    this.renderer.setSize(w, h);
+    this.cameraRig.setMobileMode(w <= 960);
+    this.cameraRig.resize(w, h);
+  };
 
   public setCameraMode(mode: CameraMode): void {
     this.cameraRig.setMode(mode);
@@ -323,6 +334,11 @@ export class AeroShuttleViewport {
   public dispose(): void {
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('resize', this.handleViewportResize);
+      window.removeEventListener('orientationchange', this.handleViewportResize);
+      window.visualViewport?.removeEventListener('resize', this.handleViewportResize);
+    }
     disposeObject3D(this.shuttleMesh);
     this.trailRenderer.dispose();
     this.assistVisuals.dispose();

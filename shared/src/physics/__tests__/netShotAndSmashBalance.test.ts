@@ -142,7 +142,7 @@ describe('M4.7 Dedicated Net Shot System & Backcourt Smash Balance', () => {
     );
   });
 
-  it('achieves >= 92% IN for high sweet-spot backcourt smashes and balanced 78-88% IN / 6-14% Net / <= 8% Out for N=500 mixed backcourt play', () => {
+  it('achieves >= 98% IN for high sweet-spot smashes and >= 95% IN for N=500 mixed backcourt smashes under M7.1 calibration', () => {
     const N = 500;
     const rngA = createSeededRng(47001);
 
@@ -184,7 +184,7 @@ describe('M4.7 Dedicated Net Shot System & Backcourt Smash Balance', () => {
     }
 
     const inRateA = (inA / N) * 100;
-    expect(inRateA).toBeGreaterThanOrEqual(92);
+    expect(inRateA).toBeGreaterThanOrEqual(98);
 
     // Group B: Mixed real-match backcourt smashes (y0 in [2.10, 2.75], sweet + mild off-center, normal + off-balance, occasional slight overcharge)
     const rngB = createSeededRng(47002);
@@ -233,13 +233,10 @@ describe('M4.7 Dedicated Net Shot System & Backcourt Smash Balance', () => {
     const outLongRateB = (outLongB / N) * 100;
 
     console.info(
-      `[M4.7 Smash Balance Metrics (N=${N})] GroupA (High SweetSpot): IN=${inRateA.toFixed(1)}% (${inA}/${N}), Net=${netA}, Out=${outA} | GroupB (Mixed Match): IN=${inRateB.toFixed(1)}% (${inB}/${N}), Net=${netRateB.toFixed(1)}% (${netB}/${N}), OutLong=${outLongRateB.toFixed(1)}% (${outLongB}/${N}), OutSide=${outSideB}`,
+      `[M7.1 Smash Balance Metrics (N=${N})] GroupA (High SweetSpot): IN=${inRateA.toFixed(1)}% (${inA}/${N}), Net=${netA}, Out=${outA} | GroupB (Mixed Match): IN=${inRateB.toFixed(1)}% (${inB}/${N}), Net=${netRateB.toFixed(1)}% (${netB}/${N}), OutLong=${outLongRateB.toFixed(1)}% (${outLongB}/${N}), OutSide=${outSideB}`,
     );
 
-    expect(inRateB).toBeGreaterThanOrEqual(78);
-    expect(inRateB).toBeLessThanOrEqual(88);
-    expect(netRateB).toBeGreaterThanOrEqual(6);
-    expect(netRateB).toBeLessThanOrEqual(14);
-    expect(outLongRateB).toBeLessThanOrEqual(8);
+    expect(inRateB).toBeGreaterThanOrEqual(95);
+    expect(outLongRateB).toBeLessThanOrEqual(4);
   });
 });
