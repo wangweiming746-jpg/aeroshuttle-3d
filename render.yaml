@@ -5,7 +5,7 @@ services:
     region: singapore
     plan: free
     healthCheckPath: /health
-    buildCommand: npm install --include=dev && npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/client && npm run build --workspace=@aeroshuttle/server
+    buildCommand: npm install --include=dev && npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/server && npm run build --workspace=@aeroshuttle/client
     startCommand: node server/dist/main.js
     envVars:
       - key: NODE_ENV

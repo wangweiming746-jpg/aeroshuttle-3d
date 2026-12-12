@@ -19,7 +19,7 @@
     "preview:client": "npm run preview --workspace=@aeroshuttle/client",
     "dev:server": "npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/server && npm run start --workspace=@aeroshuttle/server",
     "start": "npm run start --workspace=@aeroshuttle/server",
-    "start:prod": "npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/client && npm run build --workspace=@aeroshuttle/server && npm run start --workspace=@aeroshuttle/server",
+    "start:prod": "npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/server && npm run build --workspace=@aeroshuttle/client && npm run start --workspace=@aeroshuttle/server",
     "cap:sync": "npm run cap:sync --workspace=@aeroshuttle/client",
     "cap:android": "npm run cap:android --workspace=@aeroshuttle/client",
     "cap:ios": "npm run cap:ios --workspace=@aeroshuttle/client"

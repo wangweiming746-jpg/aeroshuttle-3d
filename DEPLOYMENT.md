@@ -10,7 +10,7 @@ npm.cmd run verify:all
 
 ### 1.1 一鍵單埠同源正式啟動（Single-Origin Production，推薦跨網域／穿透測試）
 
-編譯 `/shared`、`/client`（含 PWA）與 `/server`，並由後端單一連接埠同時託管靜態前端、`/health` 與 WebSocket：
+編譯 `/shared`、`/server` 與 `/client`（含 PWA），並由後端單一連接埠同時託管靜態前端、`/health` 與 WebSocket：
 
 ```powershell
 npm.cmd run start:prod
@@ -58,7 +58,7 @@ curl.exe http://localhost:2567/health
 根目錄已內建單一免費新加坡節點（`aeroshuttle-3d`、`0.1 CPU / 512 MB RAM`）之 [render.yaml](render.yaml)：
 
 1. 將專案推送至 GitHub / GitLab。
-2. 於 Render Dashboard 點選 **New + → Blueprint** 並選取本倉庫，Render 會以 `npm install --include=dev` 安裝建置工具並依序編譯 `/shared`、`/client`、`/server`，再以 `node server/dist/main.js` 啟動。
+2. 於 Render Dashboard 點選 **New + → Blueprint** 並選取本倉庫，Render 會以 `npm install --include=dev` 安裝建置工具並依序編譯 `/shared`、`/server`、`/client`，再以 `node server/dist/main.js` 啟動。
 3. 伺服器於無活躍房間時自動休眠 240 Hz 物理計時器（零閒置 CPU），且於所有球員離開後即時釋放房間記憶體；健康檢查端點 `/health` 回傳 `physicsLoopActive` 與運行指標。
 4. 部署完成後直接開啟 `https://<your-service>.onrender.com` 即可遊玩；若額外有獨立網域前端或 Capacitor 原生 App 需跨網域連線，於 Render 環境變數 `ALLOWED_ORIGINS` 填入逗號分隔白名單（例如 `https://play.example.com,capacitor://localhost,https://localhost`）。
 
