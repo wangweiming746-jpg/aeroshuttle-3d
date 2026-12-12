@@ -1,0 +1,385 @@
+import type {
+  LineJudgeMode,
+  MatchMode,
+  RoomAssistPolicy,
+  RoomRuleOptions,
+  RulePresetId,
+} from '@aeroshuttle/shared';
+import { useEffect, useState } from 'react';
+import {
+  type InputModePreference,
+  loadInputModePreference,
+  saveInputModePreference,
+} from '../input/TouchInputController.js';
+import { getDefaultServerUrl } from '../net/networkTransport.js';
+import {
+  type GraphicsQualityTier,
+  QUALITY_TIER_LABELS,
+  loadGraphicsQuality,
+  saveGraphicsQuality,
+} from '../scene/GraphicsQualityManager.js';
+
+export type OnlineLaunchIntent =
+  | { kind: 'create'; playerName: string; serverUrl: string; options: RoomRuleOptions }
+  | { kind: 'join'; playerName: string; serverUrl: string; roomCode: string }
+  | { kind: 'quick'; playerName: string; serverUrl: string; options: RoomRuleOptions };
+
+export interface LobbyViewProps {
+  onEnterOffline: (matchMode: MatchMode) => void;
+  onEnterSandbox: () => void;
+  onEnterOnline: (intent: OnlineLaunchIntent) => void;
+}
+
+export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: LobbyViewProps) {
+  const [playerName, setPlayerName] = useState<string>('Player');
+  const [roomCode, setRoomCode] = useState<string>('');
+  const [matchMode, setMatchMode] = useState<MatchMode>('singles');
+  const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
+  const [presetId, setPresetId] = useState<RulePresetId>('BWF_21');
+  const [lineJudgeMode, setLineJudgeMode] = useState<LineJudgeMode>('realistic');
+  const [egregiousErrorRate, setEgregiousErrorRate] = useState<number>(0.0005);
+  const [assistPolicy, setAssistPolicy] = useState<RoomAssistPolicy>('open');
+  const [debugEdgeEnabled, setDebugEdgeEnabled] = useState<boolean>(false);
+  const [serverUrl, setServerUrl] = useState<string>(() => getDefaultServerUrl());
+  const [showAdvancedServer, setShowAdvancedServer] = useState<boolean>(false);
+  const [formError, setFormError] = useState<string | null>(null);
+  const [isOnline, setIsOnline] = useState<boolean>(() =>
+    typeof navigator !== 'undefined' ? navigator.onLine : true,
+  );
+  const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
+  const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onOnline = () => setIsOnline(true);
+    const onOffline = () => setIsOnline(false);
+    window.addEventListener('online', onOnline);
+    window.addEventListener('offline', onOffline);
+    return () => {
+      window.removeEventListener('online', onOnline);
+      window.removeEventListener('offline', onOffline);
+    };
+  }, []);
+
+  const options: RoomRuleOptions = {
+    presetId,
+    lineJudgeMode,
+    debugEdgeEnabled,
+    matchMode,
+    assistPolicy,
+    egregiousErrorRate,
+  };
+
+  const handleJoin = () => {
+    const cleaned = roomCode.trim().toUpperCase();
+    if (cleaned.length < 4) {
+      setFormError('請輸入 6 碼房間代碼');
+      return;
+    }
+    setFormError(null);
+    onEnterOnline({ kind: 'join', playerName: playerName.trim() || 'Player', serverUrl, roomCode: cleaned });
+  };
+
+  return (
+    <div className="lobby-root">
+      <div className="lobby-bg-glow" />
+      <div className="lobby-container">
+        <header className="lobby-header">
+          <div className="lobby-badge">PROJECT: AEROSHUTTLE // M7 CROSS-PLATFORM PWA & TOUCH</div>
+          <h1 className="lobby-title">極度擬真 3D 羽球競技</h1>
+          <p className="lobby-subtitle">
+            240 Hz RK4 氣動物理 · 1v1 / 2v2 BWF 雙打輪轉 · 3D 鷹眼系統 · 電腦鍵鼠與手機橫屏觸控跨平台連線
+          </p>
+          <div className="lobby-platform-bar">
+            <div className="lobby-platform-group">
+              <span className="lobby-platform-label">操作裝置</span>
+              {(['auto', 'desktop', 'touch'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn btn-compact ${inputPref === m ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    setInputPref(m);
+                    saveInputModePreference(m);
+                  }}
+                >
+                  {m === 'auto' ? '自動偵測' : m === 'desktop' ? '電腦鍵鼠' : '手機觸控'}
+                </button>
+              ))}
+            </div>
+            <div className="lobby-platform-group">
+              <span className="lobby-platform-label">畫質預設</span>
+              {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    setQualityTier(tier);
+                    saveGraphicsQuality(tier);
+                  }}
+                >
+                  {QUALITY_TIER_LABELS[tier]}
+                </button>
+              ))}
+            </div>
+          </div>
+          {!isOnline && (
+            <div className="lobby-offline-banner" role="status">
+              目前處於離線狀態 — 仍可暢玩「離線 AI 單／雙打」與「發球機沙盒」；恢復連線後可進行線上對戰。
+            </div>
+          )}
+        </header>
+
+        <div className="lobby-grid">
+          {/* Online Multiplayer Card */}
+          <section className="hud-card lobby-card lobby-card-primary">
+            <div className="lobby-card-header">
+              <span className="lobby-tag tag-online">ONLINE 1v1 / 2v2</span>
+              <h2>線上即時對戰</h2>
+              <p>權威伺服器 240 Hz 物理同步、擊球延遲補償、完整雙打輪轉與雙端同步 3D 鷹眼重播。</p>
+            </div>
+
+            <div className="lobby-form">
+              <label className="lobby-field">
+                <span>玩家暱稱</span>
+                <input
+                  type="text"
+                  maxLength={16}
+                  value={playerName}
+                  onChange={(e) => setPlayerName(e.target.value)}
+                  placeholder="輸入你的名稱"
+                />
+              </label>
+
+              <div className="lobby-field">
+                <span>對戰規模</span>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn ${matchMode === 'singles' ? 'btn-active' : ''}`}
+                    onClick={() => setMatchMode('singles')}
+                  >
+                    1v1 單打
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${matchMode === 'doubles' ? 'btn-active' : ''}`}
+                    onClick={() => setMatchMode('doubles')}
+                  >
+                    2v2 雙打（4人房 / AI補位）
+                  </button>
+                </div>
+              </div>
+
+              <div className="lobby-field">
+                <span>房主開房賽制</span>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn ${presetId === 'BWF_21' ? 'btn-active' : ''}`}
+                    onClick={() => setPresetId('BWF_21')}
+                  >
+                    BWF 21 分制
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${presetId === 'BWF_15' ? 'btn-active' : ''}`}
+                    onClick={() => setPresetId('BWF_15')}
+                  >
+                    BWF 15 分制
+                  </button>
+                </div>
+              </div>
+
+              <div className="lobby-field">
+                <span>司線初判模式</span>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn ${lineJudgeMode === 'realistic' ? 'btn-active' : ''}`}
+                    onClick={() => setLineJudgeMode('realistic')}
+                  >
+                    擬真司線 (±35mm)
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${lineJudgeMode === 'exact' ? 'btn-active' : ''}`}
+                    onClick={() => setLineJudgeMode('exact')}
+                  >
+                    絕對精準司線
+                  </button>
+                </div>
+              </div>
+
+              {lineJudgeMode === 'realistic' && (
+                <div className="lobby-field">
+                  <span>極低機率離譜誤判（≤100mm）</span>
+                  <div className="cam-row">
+                    {([0.0001, 0.0005, 0.001] as const).map((r) => (
+                      <button
+                        key={r}
+                        type="button"
+                        className={`btn ${Math.abs(egregiousErrorRate - r) < 1e-6 ? 'btn-active' : ''}`}
+                        onClick={() => setEgregiousErrorRate(r)}
+                      >
+                        {(r * 100).toFixed(2)}%
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              <div className="lobby-field">
+                <span>步伐輔助規範</span>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn ${assistPolicy === 'open' ? 'btn-active' : ''}`}
+                    onClick={() => setAssistPolicy('open')}
+                  >
+                    開放步伐輔助（推薦）
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${assistPolicy === 'manual_only' ? 'btn-active' : ''}`}
+                    onClick={() => setAssistPolicy('manual_only')}
+                  >
+                    純手動競技房（鎖定關閉）
+                  </button>
+                </div>
+              </div>
+
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={debugEdgeEnabled}
+                  onChange={(e) => setDebugEdgeEnabled(e.target.checked)}
+                />
+                <span>啟用房主除錯邊緣球 [G]（僅供測試同步鷹眼）</span>
+              </label>
+
+              <div className="lobby-actions">
+                <button
+                  type="button"
+                  className="btn btn-primary"
+                  disabled={!isOnline}
+                  onClick={() =>
+                    onEnterOnline({
+                      kind: 'create',
+                      playerName: playerName.trim() || 'Host',
+                      serverUrl,
+                      options,
+                    })
+                  }
+                >
+                  建立線上房間
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-hawkeye"
+                  disabled={!isOnline}
+                  onClick={() =>
+                    onEnterOnline({
+                      kind: 'quick',
+                      playerName: playerName.trim() || 'Player',
+                      serverUrl,
+                      options,
+                    })
+                  }
+                >
+                  快速配對
+                </button>
+              </div>
+
+              <div className="lobby-divider" />
+
+              <div className="lobby-join-row">
+                <input
+                  type="text"
+                  maxLength={8}
+                  value={roomCode}
+                  onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
+                  placeholder="輸入房號 (例如 A7K9P2)"
+                />
+                <button type="button" className="btn" disabled={!isOnline} onClick={handleJoin}>
+                  加入房間
+                </button>
+              </div>
+
+              {formError && <div className="lobby-error">{formError}</div>}
+
+              <button
+                type="button"
+                className="btn btn-compact"
+                onClick={() => setShowAdvancedServer((v) => !v)}
+              >
+                {showAdvancedServer ? '隱藏伺服器位址' : `伺服器位址 (${serverUrl})`}
+              </button>
+
+              {showAdvancedServer && (
+                <label className="lobby-field">
+                  <span>WebSocket Server URL</span>
+                  <input
+                    type="text"
+                    value={serverUrl}
+                    onChange={(e) => setServerUrl(e.target.value)}
+                  />
+                </label>
+              )}
+            </div>
+          </section>
+
+          {/* Right Column: Offline AI & M2 Sandbox */}
+          <div className="lobby-side-col">
+            <section className="hud-card lobby-card">
+              <div className="lobby-card-header">
+                <span className="lobby-tag tag-offline">OFFLINE AI 1v1 / 2v2</span>
+                <h2>離線 AI 練習</h2>
+                <p>
+                  單打或 2v2 雙打（AI 隊友自動前後進攻／左右防守補位），支援 BWF 21/15 分制、3D 鷹眼與 HRTF 空間音效。
+                </p>
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn ${offlineMatchMode === 'singles' ? 'btn-active' : ''}`}
+                  onClick={() => setOfflineMatchMode('singles')}
+                >
+                  1v1 單打
+                </button>
+                <button
+                  type="button"
+                  className={`btn ${offlineMatchMode === 'doubles' ? 'btn-active' : ''}`}
+                  onClick={() => setOfflineMatchMode('doubles')}
+                >
+                  2v2 雙打
+                </button>
+              </div>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => onEnterOffline(offlineMatchMode)}
+              >
+                進入離線 {offlineMatchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
+              </button>
+            </section>
+
+            <section className="hud-card lobby-card">
+              <div className="lobby-card-header">
+                <span className="lobby-tag tag-sandbox">M2 SANDBOX</span>
+                <h2>發球機物理沙盒</h2>
+                <p>
+                  自由調整初速、仰角、旋轉與順逆風，搭配 0.1x 慢動作與姿態殘影檢視 180° 翻轉與球網 CCD。
+                </p>
+              </div>
+              <button type="button" className="btn btn-active" onClick={onEnterSandbox}>
+                進入發球機沙盒
+              </button>
+            </section>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

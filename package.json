@@ -1,0 +1,32 @@
+{
+  "name": "aeroshuttle",
+  "private": true,
+  "version": "0.1.0",
+  "type": "module",
+  "workspaces": [
+    "shared",
+    "server",
+    "client"
+  ],
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "vitest run",
+    "verify:all": "npm run build && npm run typecheck && npm test",
+    "test:watch": "vitest",
+    "dev:client": "npm run dev --workspace=@aeroshuttle/client",
+    "dev:lan": "npm run dev:lan --workspace=@aeroshuttle/client",
+    "preview:client": "npm run preview --workspace=@aeroshuttle/client",
+    "dev:server": "npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/server && npm run start --workspace=@aeroshuttle/server",
+    "start": "npm run start --workspace=@aeroshuttle/server",
+    "start:prod": "npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/client && npm run build --workspace=@aeroshuttle/server && npm run start --workspace=@aeroshuttle/server",
+    "cap:sync": "npm run cap:sync --workspace=@aeroshuttle/client",
+    "cap:android": "npm run cap:android --workspace=@aeroshuttle/client",
+    "cap:ios": "npm run cap:ios --workspace=@aeroshuttle/client"
+  },
+  "devDependencies": {
+    "@types/node": "^22.14.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

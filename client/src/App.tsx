@@ -1,0 +1,98 @@
+import type { MatchMode } from '@aeroshuttle/shared';
+import { useEffect, useState } from 'react';
+import { OrientationGuard } from './components/OrientationGuard.js';
+import { enterFullscreenLandscape, onHardwareBackButton } from './platform/NativeBridge.js';
+import { LobbyView, type OnlineLaunchIntent } from './views/LobbyView.js';
+import { OfflineMatchView } from './views/OfflineMatchView.js';
+import { OnlineMatchView } from './views/OnlineMatchView.js';
+import { SandboxView } from './views/SandboxView.js';
+
+type ActiveRoute = 'lobby' | 'offline' | 'sandbox' | 'online';
+
+export function App() {
+  const [route, setRoute] = useState<ActiveRoute>('lobby');
+  const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
+  const [onlineIntent, setOnlineIntent] = useState<OnlineLaunchIntent | null>(null);
+  const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
+
+  useEffect(() => {
+    void enterFullscreenLandscape();
+    return onHardwareBackButton(() => {
+      setConfirmExitOpen((prev) => !prev);
+    });
+  }, []);
+
+  const exitOverlay = confirmExitOpen ? (
+    <div className="native-back-modal" role="dialog" aria-label="確認離開目前畫面">
+      <div className="hud-card native-back-card">
+        <h3>{route === 'lobby' ? '已在遊戲大廳' : '暫停並返回大廳？'}</h3>
+        <p>
+          {route === 'lobby'
+            ? '偵測到返回鍵操作。為避免誤觸關閉，請直接選擇模式開始或手動切換應用程式。'
+            : '若返回大廳，目前對戰或沙盒進度將結束。確定要離開嗎？'}
+        </p>
+        <div className="cam-row">
+          <button type="button" className="btn btn-primary" onClick={() => setConfirmExitOpen(false)}>
+            繼續遊玩
+          </button>
+          {route !== 'lobby' && (
+            <button
+              type="button"
+              className="btn"
+              onClick={() => {
+                setConfirmExitOpen(false);
+                setRoute('lobby');
+              }}
+            >
+              返回大廳
+            </button>
+          )}
+        </div>
+      </div>
+    </div>
+  ) : null;
+
+  let content = (
+    <LobbyView
+      onEnterOffline={(mMode) => {
+        setOfflineMatchMode(mMode);
+        setRoute('offline');
+      }}
+      onEnterSandbox={() => setRoute('sandbox')}
+      onEnterOnline={(intent) => {
+        setOnlineIntent(intent);
+        setRoute('online');
+      }}
+    />
+  );
+
+  if (route === 'offline') {
+    content = (
+      <OfflineMatchView
+        initialMatchMode={offlineMatchMode}
+        onSwitchMode={(next) => setRoute(next === 'sandbox' ? 'sandbox' : 'lobby')}
+      />
+    );
+  } else if (route === 'sandbox') {
+    content = (
+      <SandboxView
+        onSwitchMode={(next) => setRoute(next === 'match' ? 'offline' : 'lobby')}
+      />
+    );
+  } else if (route === 'online' && onlineIntent) {
+    content = (
+      <OnlineMatchView
+        launchIntent={onlineIntent}
+        onExitToLobby={() => setRoute('lobby')}
+      />
+    );
+  }
+
+  return (
+    <>
+      {content}
+      <OrientationGuard />
+      {exitOverlay}
+    </>
+  );
+}

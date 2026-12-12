@@ -1,0 +1,593 @@
+import type { Vec3 } from '@aeroshuttle/shared';
+import * as THREE from 'three';
+import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
+import type { CameraMode } from '../sandbox/launcherConfig.js';
+
+export interface SmartCameraUpdateInput {
+  shuttlePos: Vec3;
+  shuttleVelY?: number;
+  playerPos?: Vec3;
+  isDeadBall?: boolean;
+}
+
+export interface SmartCameraTelemetry {
+  shuttleHeightM: number;
+  fovDeg: number;
+  shuttleNdcX: number;
+  shuttleNdcY: number;
+  playerFeetNdcY: number;
+  pullBackM: number;
+  pitchDeg: number;
+}
+
+const BASE_FOV_DEG = 52;
+const MAX_FOV_DEG = 72;
+const HEIGHT_TRIGGER_M = 3.0;
+const MAX_HEIGHT_PULLBACK_M = 2.4;
+
+const NDC_MAX_Y = 0.76;
+const NDC_MAX_ABS_X = 0.85;
+const NDC_MIN_FEET_Y = -0.9;
+
+const ANCHOR_DEADZONE_M = 0.08;
+const ANCHOR_SMOOTH_TIME_SEC = 0.18;
+
+const TAU_RISE_SEC = 0.085;
+const TAU_SETTLE_SEC = 0.26;
+const MAX_LOOK_ANGULAR_RATE_RAD_S = 2.6;
+
+const _projShuttle = new THREE.Vector3();
+const _projFeet = new THREE.Vector3();
+const _viewBack = new THREE.Vector3();
+const _targetAnchor = new THREE.Vector3();
+const _prevDir = new THREE.Vector3();
+const _nextDir = new THREE.Vector3();
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+/**
+ * Unity-style analytic critically damped spring (SmoothDamp) guaranteeing zero overshoot.
+ */
+function smoothDampScalar(
+  current: number,
+  target: number,
+  velocityRef: { v: number },
+  smoothTime: number,
+  dt: number,
+): number {
+  const tau = Math.max(0.005, smoothTime);
+  const omega = 2 / tau;
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+  const change = current - target;
+  const temp = (velocityRef.v + omega * change) * dt;
+  velocityRef.v = (velocityRef.v - omega * temp) * exp;
+  return target + (change + temp) * exp;
+}
+
+function smoothDampVec3(
+  current: THREE.Vector3,
+  target: THREE.Vector3,
+  velocity: THREE.Vector3,
+  smoothTime: number,
+  dt: number,
+): void {
+  const tau = Math.max(0.005, smoothTime);
+  const omega = 2 / tau;
+  const x = omega * dt;
+  const exp = 1 / (1 + x + 0.48 * x * x + 0.235 * x * x * x);
+
+  const cx = current.x - target.x;
+  const cy = current.y - target.y;
+  const cz = current.z - target.z;
+
+  const tx = (velocity.x + omega * cx) * dt;
+  const ty = (velocity.y + omega * cy) * dt;
+  const tz = (velocity.z + omega * cz) * dt;
+
+  velocity.x = (velocity.x - omega * tx) * exp;
+  velocity.y = (velocity.y - omega * ty) * exp;
+  velocity.z = (velocity.z - omega * tz) * exp;
+
+  current.x = target.x + (cx + tx) * exp;
+  current.y = target.y + (cy + ty) * exp;
+  current.z = target.z + (cz + tz) * exp;
+}
+
+export class CameraRig {
+  public readonly camera: THREE.PerspectiveCamera;
+  public readonly controls: OrbitControls | null;
+  private mode: CameraMode = 'chase';
+  /** +1 when player is on -Z half facing +Z; -1 when swapped to +Z half facing -Z */
+  private facingSign: 1 | -1 = 1;
+
+  // Decoupled horizontal player anchor (0.08 m deadzone + critically damped smoothDamp)
+  private readonly anchorPos = new THREE.Vector3(0, 0, -3.5);
+  private readonly anchorVel = new THREE.Vector3();
+  private anchorInitialized = false;
+
+  // Single-pass deterministic target solver camera & velocity state
+  private readonly solverCam: THREE.PerspectiveCamera;
+  private readonly targetPos = new THREE.Vector3();
+  private readonly targetLookAt = new THREE.Vector3();
+  private readonly lookAtTarget = new THREE.Vector3();
+
+  private readonly camPosVel = new THREE.Vector3();
+  private readonly lookAtVel = new THREE.Vector3();
+  private readonly fovVel = { v: 0 };
+  private readonly pullVel = { v: 0 };
+
+  private smoothedPullBack = 0;
+  private wasExternalControl = false;
+  private inspectInitialized = false;
+
+  private telemetry: SmartCameraTelemetry = {
+    shuttleHeightM: 0,
+    fovDeg: BASE_FOV_DEG,
+    shuttleNdcX: 0,
+    shuttleNdcY: 0,
+    playerFeetNdcY: -0.5,
+    pullBackM: 0,
+    pitchDeg: -10,
+  };
+
+  constructor(domElement: HTMLElement | null, aspect: number) {
+    const safeAspect = Math.max(0.2, aspect);
+    this.camera = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.01, 140);
+    this.solverCam = new THREE.PerspectiveCamera(BASE_FOV_DEG, safeAspect, 0.01, 140);
+    this.controls = domElement ? new OrbitControls(this.camera, domElement) : null;
+    if (this.controls) {
+      this.controls.enableDamping = true;
+      this.controls.dampingFactor = 0.08;
+      this.controls.maxPolarAngle = Math.PI * 0.49;
+      this.controls.minDistance = 0.6;
+      this.controls.maxDistance = 32;
+    }
+    this.setMode('chase');
+  }
+
+  public setFacingSign(sign: 1 | -1): void {
+    if (this.facingSign !== sign) {
+      this.facingSign = sign;
+      this.anchorInitialized = false;
+      this.setMode(this.mode);
+    }
+  }
+
+  public getMode(): CameraMode {
+    return this.mode;
+  }
+
+  public getTelemetry(): SmartCameraTelemetry {
+    return { ...this.telemetry };
+  }
+
+  public notifyExternalControlActive(): void {
+    this.wasExternalControl = true;
+  }
+
+  public setMode(mode: CameraMode): void {
+    this.mode = mode;
+    const s = this.facingSign;
+    this.smoothedPullBack = 0;
+    this.camPosVel.set(0, 0, 0);
+    this.lookAtVel.set(0, 0, 0);
+    this.fovVel.v = 0;
+    this.pullVel.v = 0;
+    this.camera.fov = BASE_FOV_DEG;
+    this.camera.updateProjectionMatrix();
+
+    if (mode === 'chase') {
+      this.camera.position.set(0, 2.75, -9.8 * s);
+      this.lookAtTarget.set(0, 1.35, -0.5 * s);
+      if (this.controls) {
+        this.controls.enabled = false;
+        this.controls.minDistance = 0.6;
+        this.controls.maxDistance = 32;
+        this.controls.maxPolarAngle = Math.PI * 0.49;
+      }
+    } else if (mode === 'broadcast') {
+      this.camera.position.set(0, 8.1, -13.0 * s);
+      this.lookAtTarget.set(0, 1.0, 0.4 * s);
+      if (this.controls) {
+        this.controls.enabled = false;
+        this.controls.minDistance = 0.6;
+        this.controls.maxDistance = 32;
+        this.controls.maxPolarAngle = Math.PI * 0.49;
+      }
+    } else if (mode === 'inspect') {
+      this.inspectInitialized = false;
+      this.camera.fov = 38;
+      this.camera.updateProjectionMatrix();
+      if (this.controls) {
+        this.controls.enabled = true;
+        this.controls.minDistance = 0.14;
+        this.controls.maxDistance = 0.9;
+        this.controls.maxPolarAngle = Math.PI;
+      }
+    } else {
+      this.camera.position.set(6.8, 2.5, -1.6 * s);
+      this.lookAtTarget.set(0, 1.6, 0);
+      if (this.controls) {
+        this.controls.enabled = true;
+        this.controls.minDistance = 0.6;
+        this.controls.maxDistance = 32;
+        this.controls.maxPolarAngle = Math.PI * 0.49;
+      }
+    }
+
+    this.camera.lookAt(this.lookAtTarget);
+    if (this.controls) {
+      this.controls.target.copy(this.lookAtTarget);
+      this.controls.update();
+    }
+  }
+
+  public resize(width: number, height: number): void {
+    if (width <= 0 || height <= 0) {
+      return;
+    }
+    const aspect = width / height;
+    this.camera.aspect = aspect;
+    this.camera.updateProjectionMatrix();
+    this.solverCam.aspect = aspect;
+    this.solverCam.updateProjectionMatrix();
+  }
+
+  public update(deltaSec: number, shuttlePos: Vec3): void {
+    this.updateSmart(deltaSec, { shuttlePos });
+  }
+
+  private updateDecoupledAnchor(playerPos: Vec3 | undefined, dt: number): void {
+    const s = this.facingSign;
+    const rawX = playerPos ? playerPos.x : 0;
+    const rawZ = playerPos ? playerPos.z : -3.5 * s;
+
+    if (!this.anchorInitialized) {
+      this.anchorPos.set(rawX, 0, rawZ);
+      this.anchorVel.set(0, 0, 0);
+      this.anchorInitialized = true;
+      return;
+    }
+
+    const dx = rawX - this.anchorPos.x;
+    const dz = rawZ - this.anchorPos.z;
+    const dist = Math.hypot(dx, dz);
+
+    // Horizontal 0.08 m deadzone eliminates high-frequency footwork assist micro-jitter
+    if (dist <= ANCHOR_DEADZONE_M) {
+      _targetAnchor.copy(this.anchorPos);
+    } else {
+      const ratio = (dist - ANCHOR_DEADZONE_M) / dist;
+      _targetAnchor.set(
+        this.anchorPos.x + dx * ratio,
+        0,
+        this.anchorPos.z + dz * ratio,
+      );
+    }
+
+    smoothDampVec3(this.anchorPos, _targetAnchor, this.anchorVel, ANCHOR_SMOOTH_TIME_SEC, dt);
+  }
+
+  /**
+   * Solve a single conflict-free target pose (Priority 1: Pull-back + FOV <= 72°;
+   * Priority 2: Minimum LookAt elevation) on scratch solverCam BEFORE smoothing.
+   */
+  private solveDeterministicTarget(
+    shuttlePos: Vec3,
+    feetPos: Vec3,
+    dt: number,
+    isClimbing: boolean,
+  ): { targetFov: number; totalPullBack: number } {
+    const s = this.facingSign;
+    const heightExcess = Math.max(0, shuttlePos.y - HEIGHT_TRIGGER_M);
+    const heightRatio = clamp(heightExcess / 9.5, 0, 1);
+
+    const desiredPull = MAX_HEIGHT_PULLBACK_M * Math.pow(heightRatio, 0.85);
+    const pullTau = isClimbing ? TAU_RISE_SEC : TAU_SETTLE_SEC;
+    this.smoothedPullBack = smoothDampScalar(
+      this.smoothedPullBack,
+      desiredPull,
+      this.pullVel,
+      pullTau,
+      dt,
+    );
+
+    let targetFov =
+      BASE_FOV_DEG + (MAX_FOV_DEG - BASE_FOV_DEG) * clamp(heightRatio * 1.15, 0, 1);
+
+    if (this.mode === 'chase') {
+      const zProgress = clamp(shuttlePos.z, -6.7, 6.7);
+      const baseZ =
+        s > 0
+          ? Math.min(-9.2, this.anchorPos.z - 6.3)
+          : Math.max(9.2, this.anchorPos.z + 6.3);
+      const zShift = (zProgress + s * 2.5) * 0.22;
+      const camZ =
+        (s > 0 ? Math.min(baseZ, zShift - 8.6) : Math.max(baseZ, zShift + 8.6)) -
+        s * this.smoothedPullBack;
+      const camY = 2.65 + heightRatio * 1.25;
+      const camX = this.anchorPos.x * 0.42 + shuttlePos.x * 0.22;
+
+      this.targetPos.set(camX, camY, camZ);
+
+      const weightShuttleY = 0.28 + 0.52 * heightRatio;
+      const desiredLookY = Math.max(
+        1.25,
+        1.35 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
+      );
+      const desiredLookZ =
+        s > 0
+          ? clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 + 0.8, -2.5, 4.5)
+          : clamp(this.anchorPos.z * 0.25 + zProgress * 0.55 - 0.8, -4.5, 2.5);
+      this.targetLookAt.set(
+        this.anchorPos.x * 0.35 + shuttlePos.x * 0.45,
+        desiredLookY,
+        desiredLookZ,
+      );
+    } else {
+      const camZ = -13.0 * s - s * (this.smoothedPullBack * 1.05);
+      const camY = 8.0 + heightRatio * 0.95;
+      const camX = shuttlePos.x * 0.28;
+      this.targetPos.set(camX, camY, camZ);
+
+      const weightShuttleY = 0.18 + 0.48 * heightRatio;
+      const desiredLookY = Math.max(
+        1.0,
+        1.0 * (1 - weightShuttleY) + shuttlePos.y * weightShuttleY,
+      );
+      this.targetLookAt.set(
+        shuttlePos.x * 0.35,
+        desiredLookY,
+        0.35 * s + shuttlePos.z * 0.22,
+      );
+    }
+
+    // Solve frustum bounds strictly on solverCam to produce a single conflict-free target
+    this.solverCam.aspect = this.camera.aspect;
+    let extraPull = 0;
+    const SAFE_TOP = 0.72;
+    const SAFE_SIDE = 0.81;
+    const SAFE_FEET = -0.86;
+
+    for (let iter = 0; iter < 3; iter++) {
+      this.solverCam.position.copy(this.targetPos);
+      this.solverCam.fov = clamp(targetFov, BASE_FOV_DEG, MAX_FOV_DEG);
+      this.solverCam.lookAt(this.targetLookAt);
+      this.solverCam.updateProjectionMatrix();
+      this.solverCam.updateMatrixWorld();
+
+      _projShuttle.set(shuttlePos.x, shuttlePos.y, shuttlePos.z).project(this.solverCam);
+      _projFeet.set(feetPos.x, feetPos.y, feetPos.z).project(this.solverCam);
+
+      const topExcess = _projShuttle.y - SAFE_TOP;
+      const sideExcess = Math.abs(_projShuttle.x) - SAFE_SIDE;
+      const feetDeficit = SAFE_FEET - _projFeet.y;
+      const behindCam = _projShuttle.z > 1 || _projFeet.z > 1;
+
+      if (!behindCam && topExcess <= 0 && sideExcess <= 0 && feetDeficit <= 0) {
+        break;
+      }
+
+      // Priority 1: Dynamic pull-back & FOV expansion (up to 72 deg)
+      const spanNeed =
+        Math.max(0, topExcess) + Math.max(0, feetDeficit) + Math.max(0, sideExcess);
+      if (targetFov < MAX_FOV_DEG) {
+        targetFov = Math.min(MAX_FOV_DEG, targetFov + Math.max(3.5, spanNeed * 34));
+      }
+
+      if (behindCam || topExcess > 0 || feetDeficit > 0 || sideExcess > 0) {
+        const pullStep = behindCam
+          ? 3.2
+          : clamp(spanNeed * 7.2, 0.65, 3.6);
+        _viewBack.subVectors(this.targetPos, this.targetLookAt);
+        _viewBack.y = Math.max(0.12, _viewBack.y);
+        if (_viewBack.lengthSq() < 0.1) {
+          _viewBack.set(0, 0.25, -6 * s);
+        }
+        _viewBack.normalize();
+        this.targetPos.addScaledVector(_viewBack, pullStep);
+        this.targetPos.y = Math.max(1.2, this.targetPos.y);
+        extraPull += pullStep;
+      }
+
+      // Priority 2: Minimum LookAt pitch tilt balancing top headroom & feet safety
+      if (topExcess > 0 || feetDeficit > 0) {
+        const distToShuttle = Math.max(
+          2.0,
+          this.targetPos.distanceTo(_viewBack.set(shuttlePos.x, shuttlePos.y, shuttlePos.z)),
+        );
+        const halfTan = Math.tan(THREE.MathUtils.degToRad(targetFov * 0.5));
+        if (topExcess > 0 && feetDeficit <= 0.04) {
+          this.targetLookAt.y += (topExcess + 0.04) * halfTan * distToShuttle * 0.68;
+        } else if (feetDeficit > 0 && topExcess <= 0.02) {
+          this.targetLookAt.y = Math.max(
+            0.5,
+            this.targetLookAt.y - (feetDeficit + 0.04) * halfTan * distToShuttle * 0.6,
+          );
+        } else {
+          const midY = feetPos.y * 0.44 + shuttlePos.y * 0.56;
+          this.targetLookAt.y += (midY - this.targetLookAt.y) * 0.6;
+        }
+      }
+
+      if (sideExcess > 0) {
+        this.targetLookAt.x +=
+          (shuttlePos.x - this.targetLookAt.x) * clamp(0.45 + sideExcess, 0.45, 0.9);
+      }
+    }
+
+    return {
+      targetFov: clamp(targetFov, BASE_FOV_DEG, MAX_FOV_DEG),
+      totalPullBack: this.smoothedPullBack + extraPull,
+    };
+  }
+
+  /**
+   * Decoupled Smart Frustum-Clamped Camera:
+   *  1. Decouples player tracking via 0.08 m deadzone + critically damped anchorPos.
+   *  2. Solves conflict-free target (pos, lookAt, fov) on scratch camera.
+   *  3. Applies a single unified SmoothDamp layer + angular rate clamp with monotonic lag guard.
+   */
+  public updateSmart(deltaSec: number, input: SmartCameraUpdateInput): void {
+    const dt = clamp(deltaSec, 1 / 240, 0.08);
+    const { shuttlePos, shuttleVelY = 0, playerPos, isDeadBall = false } = input;
+
+    if (this.mode === 'side') {
+      this.controls?.update();
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+      this.recordTelemetry(shuttlePos, playerPos, 0);
+      return;
+    }
+
+    if (this.mode === 'inspect') {
+      if (!this.inspectInitialized) {
+        this.inspectInitialized = true;
+        this.lookAtTarget.set(shuttlePos.x, shuttlePos.y, shuttlePos.z);
+        // Position camera smoothly at ~0.28 m distance showing cork, collar, 16 feathers & 2 rings
+        this.camera.position.set(
+          shuttlePos.x + 0.2,
+          shuttlePos.y + 0.11,
+          shuttlePos.z + 0.16,
+        );
+        this.camera.lookAt(this.lookAtTarget);
+        if (this.controls) {
+          this.controls.target.copy(this.lookAtTarget);
+        }
+      } else {
+        this.lookAtTarget.lerp(
+          _targetAnchor.set(shuttlePos.x, shuttlePos.y, shuttlePos.z),
+          0.25,
+        );
+        this.controls?.target.copy(this.lookAtTarget);
+      }
+      this.controls?.update();
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+      this.recordTelemetry(shuttlePos, playerPos, 0);
+      return;
+    }
+
+    this.updateDecoupledAnchor(playerPos, dt);
+
+    if (this.wasExternalControl) {
+      this.wasExternalControl = false;
+      this.camPosVel.set(0, 0, 0);
+      this.lookAtVel.set(0, 0, 0);
+      this.fovVel.v = 0;
+    }
+
+    const heightExcess = Math.max(0, shuttlePos.y - HEIGHT_TRIGGER_M);
+    const isClimbing = !isDeadBall && (shuttleVelY > 0.4 || heightExcess > 0.25);
+    const smoothTau = isClimbing ? TAU_RISE_SEC : TAU_SETTLE_SEC;
+
+    const feetPos: Vec3 = playerPos
+      ? { x: playerPos.x, y: 0, z: playerPos.z }
+      : { x: this.anchorPos.x, y: 0, z: this.anchorPos.z };
+
+    const { targetFov, totalPullBack } = this.solveDeterministicTarget(
+      shuttlePos,
+      feetPos,
+      dt,
+      isClimbing,
+    );
+
+    // Record previous look direction for max angular velocity limiting
+    _prevDir.subVectors(this.lookAtTarget, this.camera.position);
+    if (_prevDir.lengthSq() < 1e-6) {
+      _prevDir.set(0, 0, this.facingSign);
+    }
+    _prevDir.normalize();
+    const prevPitch = Math.asin(clamp(_prevDir.y, -0.999, 0.999));
+
+    // Unified single-pass SmoothDamp on position, lookAtTarget, and FOV
+    smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, smoothTau, dt);
+    smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, smoothTau, dt);
+    this.camera.fov = clamp(
+      smoothDampScalar(this.camera.fov, targetFov, this.fovVel, smoothTau, dt),
+      BASE_FOV_DEG,
+      MAX_FOV_DEG,
+    );
+
+    // Angular rate clamp (prevents sudden vertical pitch snaps during non-clipping phases)
+    _nextDir.subVectors(this.lookAtTarget, this.camera.position);
+    const lookDist = Math.max(1.0, _nextDir.length());
+    _nextDir.divideScalar(lookDist);
+    const rawPitch = Math.asin(clamp(_nextDir.y, -0.999, 0.999));
+    const maxPitchDelta = MAX_LOOK_ANGULAR_RATE_RAD_S * dt;
+    if (Math.abs(rawPitch - prevPitch) > maxPitchDelta) {
+      const clampedPitch = prevPitch + Math.sign(rawPitch - prevPitch) * maxPitchDelta;
+      const horizLen = Math.max(1e-4, Math.hypot(_nextDir.x, _nextDir.z));
+      const newHorizScale = Math.cos(clampedPitch) / horizLen;
+      this.lookAtTarget.set(
+        this.camera.position.x + _nextDir.x * newHorizScale * lookDist,
+        this.camera.position.y + Math.sin(clampedPitch) * lookDist,
+        this.camera.position.z + _nextDir.z * newHorizScale * lookDist,
+      );
+    }
+
+    this.camera.lookAt(this.lookAtTarget);
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
+
+    // Monotonic lag guard: if fast initial climb exceeds hard NDC bounds before SmoothDamp catches up,
+    // advance monotonically toward the already conflict-free target pose (zero oscillation/fighting).
+    for (let step = 0; step < 3; step++) {
+      _projShuttle.set(shuttlePos.x, shuttlePos.y, shuttlePos.z).project(this.camera);
+      _projFeet.set(feetPos.x, feetPos.y, feetPos.z).project(this.camera);
+
+      if (
+        _projShuttle.z <= 1 &&
+        _projFeet.z <= 1 &&
+        _projShuttle.y <= NDC_MAX_Y - 0.002 &&
+        Math.abs(_projShuttle.x) <= NDC_MAX_ABS_X - 0.002 &&
+        _projFeet.y >= NDC_MIN_FEET_Y + 0.002
+      ) {
+        break;
+      }
+
+      const blend = step === 2 ? 1.0 : 0.45;
+      this.camera.position.lerp(this.targetPos, blend);
+      this.lookAtTarget.lerp(this.targetLookAt, blend);
+      this.camera.fov = this.camera.fov + (targetFov - this.camera.fov) * blend;
+      this.camera.lookAt(this.lookAtTarget);
+      this.camera.updateProjectionMatrix();
+      this.camera.updateMatrixWorld();
+    }
+
+    if (this.controls) {
+      this.controls.target.copy(this.lookAtTarget);
+    }
+
+    this.recordTelemetry(shuttlePos, feetPos, totalPullBack);
+  }
+
+  private recordTelemetry(shuttlePos: Vec3, feetPos?: Vec3, pullBackM = this.smoothedPullBack): void {
+    _projShuttle.set(shuttlePos.x, shuttlePos.y, shuttlePos.z).project(this.camera);
+    let feetY = -0.5;
+    if (feetPos) {
+      _projFeet.set(feetPos.x, 0, feetPos.z).project(this.camera);
+      feetY = _projFeet.y;
+    }
+
+    _nextDir.subVectors(this.lookAtTarget, this.camera.position).normalize();
+    const pitchDeg = THREE.MathUtils.radToDeg(Math.asin(clamp(_nextDir.y, -0.999, 0.999)));
+
+    this.telemetry = {
+      shuttleHeightM: shuttlePos.y,
+      fovDeg: this.camera.fov,
+      shuttleNdcX: _projShuttle.x,
+      shuttleNdcY: _projShuttle.y,
+      playerFeetNdcY: feetY,
+      pullBackM,
+      pitchDeg,
+    };
+  }
+
+  public dispose(): void {
+    this.controls?.dispose();
+  }
+}

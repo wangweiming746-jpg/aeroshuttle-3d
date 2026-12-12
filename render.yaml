@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: aeroshuttle-3d
+    runtime: node
+    region: singapore
+    plan: free
+    healthCheckPath: /health
+    buildCommand: npm install --include=dev && npm run build --workspace=@aeroshuttle/shared && npm run build --workspace=@aeroshuttle/client && npm run build --workspace=@aeroshuttle/server
+    startCommand: node server/dist/main.js
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: ALLOWED_ORIGINS
+        value: ""

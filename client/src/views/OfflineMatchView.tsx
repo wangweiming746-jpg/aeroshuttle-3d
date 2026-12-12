@@ -1,0 +1,874 @@
+import type {
+  AIDifficulty,
+  FootworkAssistMode,
+  HitQuality,
+  LineJudgeMode,
+  MatchMode,
+  RulePresetId,
+} from '@aeroshuttle/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
+import { PerformancePanel } from '../components/PerformancePanel.js';
+import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
+import {
+  type InputModePreference,
+  TouchInputController,
+  detectTouchDevice,
+  loadInputModePreference,
+  resolveEffectiveInputMode,
+  saveInputModePreference,
+} from '../input/TouchInputController.js';
+import { triggerHaptic } from '../platform/NativeBridge.js';
+import {
+  type GraphicsQualityTier,
+  QUALITY_TIER_LABELS,
+  loadGraphicsQuality,
+  saveGraphicsQuality,
+} from '../scene/GraphicsQualityManager.js';
+import type { PerfMetrics } from '../utils/perfTracker.js';
+import { formatAssistModeLabel } from '../assist/footworkAssist.js';
+import {
+  formatShotCategoryLabel,
+  type MatchHUDState,
+} from '../match/offlineMatchController.js';
+import type { CameraMode } from '../sandbox/launcherConfig.js';
+import type { SmartCameraTelemetry } from '../scene/cameraRig.js';
+import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
+
+export interface OfflineMatchViewProps {
+  initialMatchMode?: MatchMode;
+  onSwitchMode: (mode: 'lobby' | 'sandbox') => void;
+}
+
+const INITIAL_HUD: MatchHUDState = {
+  phase: 'SERVE_READY',
+  matchMode: 'singles',
+  server: 'human',
+  activeServerSlot: 'playerA1',
+  activeReceiverSlot: 'playerB1',
+  isHumanTurnToServe: true,
+  doublesCourtSide: {
+    playerA1: 'right',
+    playerA2: 'left',
+    playerB1: 'right',
+    playerB2: 'left',
+  },
+  rulePresetId: 'BWF_21',
+  ruleLabel: 'BWF 21 分制',
+  lineJudgeMode: 'realistic',
+  egregiousErrorRate: 0.0005,
+  currentGame: 1,
+  humanGamesWon: 0,
+  aiGamesWon: 0,
+  humanScore: 0,
+  aiScore: 0,
+  humanChallenges: 2,
+  aiChallenges: 2,
+  sidesSwapped: false,
+  windZ: 1.2,
+  rallyCount: 0,
+  pointBanner: '輪到你發球（右發球區）：左鍵偷發／中鍵高遠／右鍵短發',
+  lineJudgeAnnouncement: null,
+  challengeWindowSecRemaining: 0,
+  canHumanChallenge: false,
+  lastLineCall: null,
+  hawkEyeReplay: null,
+  intervalBanner: null,
+  matchWinner: null,
+  humanBurstStamina: 100,
+  humanFatigue: 0,
+  splitStepStatus: 'none',
+  splitStepBoostMs: 0,
+  footworkAction: 'normal',
+  recoveryRatio: 0,
+  isHoldingSwing: false,
+  holdChargeRatio: 0,
+  holdShotCategory: null,
+  previewContextualShot: null,
+  holdPreviewLabel: null,
+  holdGoldenRange: [0.85, 0.94],
+  holdChargeZone: 'controllable',
+  lastHitFeedback: null,
+  shuttleSpeedKmh: 0,
+  aiDifficulty: 'normal',
+  gamepadConnected: false,
+  assistMode: 'standard',
+  autoSplitEnabled: true,
+  doublesOwnership: null,
+};
+
+function qualityMeta(q: HitQuality): { label: string; className: string } {
+  if (q === 'sweet_spot') {
+    return { label: '★ 甜區 SWEET SPOT', className: 'quality-sweet' };
+  }
+  if (q === 'off_center') {
+    return { label: '◆ 偏心 OFF-CENTER', className: 'quality-off' };
+  }
+  return { label: '✕ 框球 FRAME HIT', className: 'quality-frame' };
+}
+
+function ChallengePips({ count, total = 2 }: { count: number; total?: number }) {
+  return (
+    <span className="challenge-pips" title={`剩餘鷹眼次數：${count}/${total}`}>
+      {Array.from({ length: total }).map((_, idx) => (
+        <span key={idx} className={`pip ${idx < count ? 'pip-active' : 'pip-used'}`} />
+      ))}
+    </span>
+  );
+}
+
+export function OfflineMatchView({
+  initialMatchMode = 'singles',
+  onSwitchMode,
+}: OfflineMatchViewProps) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const viewportRef = useRef<OfflineMatchViewport | null>(null);
+
+  const [hud, setHud] = useState<MatchHUDState>(() => ({
+    ...INITIAL_HUD,
+    matchMode: initialMatchMode,
+  }));
+  const [camTelemetry, setCamTelemetry] = useState<SmartCameraTelemetry>({
+    shuttleHeightM: 1.0,
+    fovDeg: 52,
+    shuttleNdcX: 0,
+    shuttleNdcY: 0,
+    playerFeetNdcY: -0.5,
+    pullBackM: 0,
+    pitchDeg: -10,
+  });
+  const [fps, setFps] = useState<number>(60);
+  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [difficulty, setDifficulty] = useState<AIDifficulty>('normal');
+  const [draftMatchMode, setDraftMatchMode] = useState<MatchMode>(initialMatchMode);
+  const [draftRulePreset, setDraftRulePreset] = useState<RulePresetId>('BWF_21');
+  const [draftLineJudgeMode, setDraftLineJudgeMode] = useState<LineJudgeMode>('realistic');
+  const [draftEgregiousRate, setDraftEgregiousRate] = useState<number>(0.0005);
+  const [showSettings, setShowSettings] = useState<boolean>(false);
+  const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
+    () => !detectTouchDevice() && (typeof window === 'undefined' || window.innerWidth >= 900),
+  );
+  const [shuttleScale, setShuttleScale] = useState<number>(1.5);
+  const [volume, setVolume] = useState<number>(0.75);
+  const [muted, setMuted] = useState<boolean>(false);
+  const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
+  const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
+  const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
+  const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
+  const touchController = useMemo(() => new TouchInputController(), []);
+  const touchActive = resolveEffectiveInputMode(inputPref) === 'touch';
+
+  useEffect(() => {
+    const host = hostRef.current;
+    if (!host) return;
+    const viewport = new OfflineMatchViewport(
+      host,
+      {
+        onHUDUpdate: (nextHud, measuredFps, nextCam, nextPerf) => {
+          setHud(nextHud);
+          setFps(measuredFps);
+          if (nextCam) setCamTelemetry(nextCam);
+          if (nextPerf) setPerfMetrics(nextPerf);
+        },
+      },
+      initialMatchMode,
+    );
+    viewportRef.current = viewport;
+    return () => {
+      viewport.attachTouchController(null);
+      viewport.dispose();
+      viewportRef.current = null;
+    };
+  }, [initialMatchMode]);
+
+  useEffect(() => {
+    viewportRef.current?.attachTouchController(touchActive ? touchController : null);
+  }, [touchActive, touchController]);
+
+  const toggleTouchPreview = () => {
+    setInputPref((prev) => {
+      const currentlyTouch = resolveEffectiveInputMode(prev) === 'touch';
+      const next: InputModePreference = currentlyTouch ? 'desktop' : 'touch';
+      saveInputModePreference(next);
+      if (next === 'touch') {
+        setShowKeyGuide(false);
+      }
+      return next;
+    });
+  };
+
+  const handleCameraChange = (mode: CameraMode) => {
+    setCameraMode(mode);
+    viewportRef.current?.setCameraMode(mode);
+  };
+
+  const handleDifficultyChange = (diff: AIDifficulty) => {
+    setDifficulty(diff);
+    viewportRef.current?.setAIDifficulty(diff);
+  };
+
+  const handleApplyRulesAndRestart = (
+    preset: RulePresetId = draftRulePreset,
+    judge: LineJudgeMode = draftLineJudgeMode,
+    mMode: MatchMode = draftMatchMode,
+    blunderRate: number = draftEgregiousRate,
+  ) => {
+    setDraftRulePreset(preset);
+    setDraftLineJudgeMode(judge);
+    setDraftMatchMode(mMode);
+    setDraftEgregiousRate(blunderRate);
+    viewportRef.current?.configureMatch(preset, judge, difficulty, mMode, blunderRate);
+    setShowSettings(false);
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.code === 'KeyH') {
+        setShowKeyGuide((v) => !v);
+      } else if (e.code === 'KeyR') {
+        viewportRef.current?.restartServe();
+      } else if (e.code === 'KeyV') {
+        viewportRef.current?.requestHumanChallenge();
+      } else if (e.code === 'KeyG') {
+        viewportRef.current?.triggerDebugEdgeShot();
+      } else if (e.code === 'KeyL') {
+        viewportRef.current?.triggerDebugHighClear();
+      } else if (e.code === 'KeyB') {
+        viewportRef.current?.cycleAssistMode();
+      } else if (e.code === 'KeyT') {
+        toggleTouchPreview();
+      } else if (e.code === 'KeyO') {
+        setShowPerfPanel((v) => !v);
+      } else if (e.code === 'KeyM') {
+        setMuted((prev) => {
+          const next = !prev;
+          viewportRef.current?.setAudioMuted(next);
+          return next;
+        });
+      } else if (e.code === 'Space') {
+        viewportRef.current?.skipChallengeWindowOrBreak();
+      } else if (e.code === 'Digit1') {
+        handleCameraChange('chase');
+      } else if (e.code === 'Digit2') {
+        handleCameraChange('broadcast');
+      } else if (e.code === 'KeyC') {
+        const next: CameraMode =
+          (viewportRef.current?.getCameraMode() ?? 'chase') === 'chase'
+            ? 'broadcast'
+            : 'chase';
+        handleCameraChange(next);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, []);
+
+  const splitBadge =
+    hud.splitStepStatus === 'boost'
+      ? { text: `⚡ SPLIT-STEP 加速中 (${hud.splitStepBoostMs} ms)`, cls: 'split-boost' }
+      : hud.splitStepStatus === 'hop'
+        ? { text: '啟動步騰空…', cls: 'split-hop' }
+        : hud.splitStepStatus === 'missed'
+          ? { text: '啟動步節奏偏離（沉重）', cls: 'split-missed' }
+          : hud.footworkAction === 'lunge'
+            ? { text: '跨步救球硬直中', cls: 'split-missed' }
+            : hud.footworkAction === 'dive'
+              ? { text: '魚躍撲救硬直中', cls: 'split-missed' }
+              : { text: '待命（對手擊球瞬間按 Shift / Q）', cls: 'split-idle' };
+
+  const lastHit = hud.lastHitFeedback;
+  const qMeta = lastHit ? qualityMeta(lastHit.quality) : null;
+  const replay = hud.hawkEyeReplay;
+
+  return (
+    <div className={`viewport-root ${touchActive ? 'touch-active-layout' : ''}`}>
+      <div className="canvas-host" ref={hostRef} />
+
+      {/* Top-Left: BWF Broadcast Scoreboard, Doubles Role Badge & Audio */}
+      <div className="hud-card hud-top-left">
+        <div className="brand-row">
+          <span className="brand-title">AEROSHUTTLE // 離線 AI 對打</span>
+          <span className="rule-pill">
+            {hud.matchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
+          </span>
+          <span className="rule-pill">{hud.rulePresetId === 'BWF_21' ? 'BWF 21' : 'BWF 15'}</span>
+          <span className="fps-badge">{fps} FPS</span>
+          {hud.gamepadConnected && <span className="gamepad-badge">手把</span>}
+        </div>
+
+        <div className="scoreboard-row">
+          <div className={`score-chip ${hud.server === 'human' ? 'score-serving' : ''}`}>
+            <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
+            <span className="score-side">{hud.matchMode === 'doubles' ? '我方' : '玩家'}</span>
+            <span className="games-badge">{hud.humanGamesWon}</span>
+            <span className="score-num">{hud.humanScore}</span>
+            <ChallengePips count={hud.humanChallenges} />
+          </div>
+          <span className="score-vs">:</span>
+          <div className={`score-chip ${hud.server === 'ai' ? 'score-serving' : ''}`}>
+            <ChallengePips count={hud.aiChallenges} />
+            <span className="score-num">{hud.aiScore}</span>
+            <span className="games-badge">{hud.aiGamesWon}</span>
+            <span className="score-side">{hud.matchMode === 'doubles' ? '對手' : 'AI'}</span>
+            <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
+          </div>
+        </div>
+
+        <div className="meta-strip">
+          <span>第 {hud.currentGame} 局</span>
+          <span>連拍 {hud.rallyCount}</span>
+          {hud.matchMode === 'doubles' && (
+            <span className="role-indicator">
+              發 {hud.activeServerSlot.replace('player', '')} → 接{' '}
+              {hud.activeReceiverSlot.replace('player', '')}
+            </span>
+          )}
+          {hud.matchMode === 'doubles' && hud.doublesOwnership && (
+            <span
+              className="role-indicator"
+              style={{
+                color: hud.doublesOwnership === 'mine' ? '#4ade80' : '#38bdf8',
+              }}
+            >
+              {hud.doublesOwnership === 'mine' ? '● 我方接球' : '● 隊友接球（補位）'}
+            </span>
+          )}
+          <span>風 {hud.windZ >= 0 ? `+${hud.windZ.toFixed(1)}` : hud.windZ.toFixed(1)}</span>
+        </div>
+
+        <div className="cam-row">
+          <button type="button" className="btn" onClick={() => onSwitchMode('lobby')}>
+            返回大廳
+          </button>
+          <button type="button" className="btn" onClick={() => setShowSettings((v) => !v)}>
+            賽制設定
+          </button>
+          <button
+            type="button"
+            className={`btn ${cameraMode === 'chase' ? 'btn-active' : ''}`}
+            onClick={() => handleCameraChange('chase')}
+          >
+            追尾 [1]
+          </button>
+          <button
+            type="button"
+            className={`btn ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
+            onClick={() => handleCameraChange('broadcast')}
+          >
+            轉播 [2]
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => viewportRef.current?.triggerDebugEdgeShot()}
+            title="快速測試邊緣球與鷹眼挑戰"
+          >
+            測邊緣球 [G]
+          </button>
+          <button
+            type="button"
+            className="btn"
+            onClick={() => viewportRef.current?.triggerDebugHighClear()}
+            title="發射 11.5 m 高遠球測試防出框智慧攝影機"
+          >
+            測高遠球 [L]
+          </button>
+          <button
+            type="button"
+            className={`btn ${hud.assistMode !== 'off' ? 'btn-active' : ''}`}
+            onClick={() => viewportRef.current?.cycleAssistMode()}
+            title="切換三段式步伐輔助（關閉 / 標準 / 新手）"
+          >
+            輔助：{formatAssistModeLabel(hud.assistMode)} [B]
+          </button>
+          <button
+            type="button"
+            className={`btn ${touchActive ? 'btn-active' : ''}`}
+            onClick={toggleTouchPreview}
+            title="切換橫屏雙手觸控操作介面預覽 [T]"
+          >
+            觸控 [T]
+          </button>
+        </div>
+
+        <div className="audio-bar">
+          <button
+            type="button"
+            className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
+            onClick={() => {
+              const next = !muted;
+              setMuted(next);
+              viewportRef.current?.setAudioMuted(next);
+            }}
+          >
+            {muted ? '🔇 靜音 [M]' : '🔊 3D 音效 [M]'}
+          </button>
+          <input
+            type="range"
+            min={0}
+            max={1}
+            step={0.05}
+            value={volume}
+            onChange={(e) => {
+              const v = Number(e.target.value);
+              setVolume(v);
+              viewportRef.current?.setAudioVolume(v);
+            }}
+            aria-label="主音量"
+          />
+          <span className="audio-pct">{Math.round((muted ? 0 : volume) * 100)}%</span>
+        </div>
+
+        {showSettings && (
+          <div className="settings-drawer">
+            <div className="panel-heading">
+              <span>賽制、模式與司線設定</span>
+            </div>
+            <div className="cam-row">
+              <button
+                type="button"
+                className={`btn ${draftMatchMode === 'singles' ? 'btn-active' : ''}`}
+                onClick={() => setDraftMatchMode('singles')}
+              >
+                1v1 單打
+              </button>
+              <button
+                type="button"
+                className={`btn ${draftMatchMode === 'doubles' ? 'btn-active' : ''}`}
+                onClick={() => setDraftMatchMode('doubles')}
+              >
+                2v2 雙打
+              </button>
+            </div>
+            <div className="cam-row">
+              <button
+                type="button"
+                className={`btn ${draftRulePreset === 'BWF_21' ? 'btn-active' : ''}`}
+                onClick={() => setDraftRulePreset('BWF_21')}
+              >
+                BWF 21 分制
+              </button>
+              <button
+                type="button"
+                className={`btn ${draftRulePreset === 'BWF_15' ? 'btn-active' : ''}`}
+                onClick={() => setDraftRulePreset('BWF_15')}
+              >
+                BWF 15 分制
+              </button>
+            </div>
+            <div className="cam-row">
+              <button
+                type="button"
+                className={`btn ${draftLineJudgeMode === 'realistic' ? 'btn-active' : ''}`}
+                onClick={() => setDraftLineJudgeMode('realistic')}
+              >
+                擬真司線 (±35mm)
+              </button>
+              <button
+                type="button"
+                className={`btn ${draftLineJudgeMode === 'exact' ? 'btn-active' : ''}`}
+                onClick={() => setDraftLineJudgeMode('exact')}
+              >
+                絕對精準司線
+              </button>
+            </div>
+            {draftLineJudgeMode === 'realistic' && (
+              <div className="cam-row">
+                <span className="bar-label">離譜誤判：</span>
+                {([0.0001, 0.0005, 0.001] as const).map((r) => (
+                  <button
+                    key={r}
+                    type="button"
+                    className={`btn ${Math.abs(draftEgregiousRate - r) < 1e-6 ? 'btn-active' : ''}`}
+                    onClick={() => setDraftEgregiousRate(r)}
+                  >
+                    {(r * 100).toFixed(2)}%
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="cam-row">
+              <span className="bar-label">AI：</span>
+              {(['easy', 'normal', 'pro'] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  className={`btn ${difficulty === d ? 'btn-active' : ''}`}
+                  onClick={() => handleDifficultyChange(d)}
+                >
+                  {d === 'easy' ? '初學' : d === 'normal' ? '進階' : '競技'}
+                </button>
+              ))}
+            </div>
+            <div className="cam-row">
+              <span className="bar-label">步伐輔助：</span>
+              {(['off', 'standard', 'assisted'] as FootworkAssistMode[]).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn ${hud.assistMode === m ? 'btn-active' : ''}`}
+                  onClick={() => viewportRef.current?.setAssistMode(m)}
+                >
+                  {formatAssistModeLabel(m)}
+                </button>
+              ))}
+            </div>
+            {hud.assistMode === 'assisted' && (
+              <label className="checkbox-row">
+                <input
+                  type="checkbox"
+                  checked={hud.autoSplitEnabled}
+                  onChange={(e) => viewportRef.current?.setAutoSplitEnabled(e.target.checked)}
+                />
+                <span>基礎自動啟動步（50% 加成；手動 Q/Shift 仍享 100%）</span>
+              </label>
+            )}
+            <div className="cam-row">
+              <span className="bar-label">操作裝置：</span>
+              {(['auto', 'desktop', 'touch'] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  className={`btn ${inputPref === m ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    setInputPref(m);
+                    saveInputModePreference(m);
+                    if (resolveEffectiveInputMode(m) === 'touch') {
+                      setShowKeyGuide(false);
+                    }
+                  }}
+                >
+                  {m === 'auto' ? '自動' : m === 'desktop' ? '鍵鼠' : '觸控'}
+                </button>
+              ))}
+            </div>
+            <div className="cam-row">
+              <span className="bar-label">畫質預設：</span>
+              {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
+                <button
+                  key={tier}
+                  type="button"
+                  className={`btn ${qualityTier === tier ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    setQualityTier(tier);
+                    saveGraphicsQuality(tier);
+                    viewportRef.current?.setGraphicsQuality(tier);
+                  }}
+                >
+                  {QUALITY_TIER_LABELS[tier]}
+                </button>
+              ))}
+            </div>
+            <div className="cam-row">
+              <span className="bar-label">球體縮放：</span>
+              {([1.0, 1.5, 2.2] as const).map((sc) => (
+                <button
+                  key={sc}
+                  type="button"
+                  className={`btn ${Math.abs(shuttleScale - sc) < 0.05 ? 'btn-active' : ''}`}
+                  onClick={() => {
+                    setShuttleScale(sc);
+                    viewportRef.current?.setShuttleScale(sc);
+                  }}
+                >
+                  {sc.toFixed(1)}x
+                </button>
+              ))}
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => handleApplyRulesAndRestart()}
+            >
+              套用設定並開新局
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Top-Right: Hit Quality & Launch Speed HUD */}
+      <div className="hud-card hud-top-right">
+        <div className="panel-heading">
+          <span>即時擊球品質與球速</span>
+          <span>飛行 {hud.shuttleSpeedKmh.toFixed(0)} km/h</span>
+        </div>
+        {lastHit && qMeta ? (
+          <div className="hit-feedback-box">
+            <div className={`quality-banner ${qMeta.className}`}>{qMeta.label}</div>
+            <div className="telemetry-grid">
+              <div className="metric-item">
+                <span className="metric-label">擊球方 / 球種</span>
+                <span className="metric-value">
+                  {(lastHit.hitterSlotId ?? lastHit.hitter).replace('player', '')} ·{' '}
+                  {formatShotCategoryLabel(lastHit.shotCategory)}
+                </span>
+              </div>
+              <div className="metric-item">
+                <span className="metric-label">出球初速</span>
+                <span className="metric-value">
+                  {lastHit.launchSpeedKmh.toFixed(1)} km/h ({lastHit.launchSpeedMs.toFixed(1)} m/s)
+                </span>
+              </div>
+              <div className="metric-item">
+                <span className="metric-label">切擊旋轉</span>
+                <span className="metric-value">{lastHit.spinRadPerSec.toFixed(1)} rad/s</span>
+              </div>
+              <div className="metric-item">
+                <span className="metric-label">甜區偏移</span>
+                <span className="metric-value">{(lastHit.sweetSpotOffset * 100).toFixed(0)}%</span>
+              </div>
+            </div>
+          </div>
+        ) : (
+          <div className="status-pill">
+            <span className="metric-label">擊球回饋</span>
+            <span>發球後即時顯示</span>
+          </div>
+        )}
+        <div className="meta-strip">
+          <span>球高 {camTelemetry.shuttleHeightM.toFixed(1)}m</span>
+          <span>FOV {camTelemetry.fovDeg.toFixed(1)}°</span>
+          <span>y_NDC {camTelemetry.shuttleNdcY.toFixed(2)}</span>
+        </div>
+        <PerformancePanel
+          visible={showPerfPanel}
+          metrics={perfMetrics}
+          onToggle={() => setShowPerfPanel((v) => !v)}
+        />
+      </div>
+
+      {/* Center Status / Challenge Window / Interval / Match Over */}
+      {hud.phase === 'CHALLENGE_WINDOW' && (
+        <div className="hud-card challenge-window-card">
+          {hud.lineJudgeAnnouncement && (
+            <div
+              className={`line-judge-call ${
+                hud.lastLineCall?.callType === 'EGREGIOUS_BLUNDER'
+                  ? 'line-judge-call-blunder'
+                  : ''
+              }`}
+            >
+              {hud.lineJudgeAnnouncement}
+            </div>
+          )}
+          <div className="challenge-sub">{hud.pointBanner}</div>
+          {hud.lastLineCall?.isChallengeable && (
+            <>
+              <div className="challenge-timer-bg">
+                <div
+                  className="challenge-timer-fill"
+                  style={{
+                    width: `${Math.max(0, Math.min(100, (hud.challengeWindowSecRemaining / 4.5) * 100))}%`,
+                  }}
+                />
+              </div>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className={`btn btn-hawkeye ${
+                    hud.lastLineCall.callType === 'EGREGIOUS_BLUNDER' ? 'btn-hawkeye-pulse' : ''
+                  }`}
+                  disabled={!hud.canHumanChallenge}
+                  onClick={() => viewportRef.current?.requestHumanChallenge()}
+                >
+                  提出鷹眼挑戰 [V]（剩 {hud.humanChallenges} 次）
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
+                >
+                  跳過繼續 [Space]
+                </button>
+              </div>
+            </>
+          )}
+        </div>
+      )}
+
+      {hud.phase === 'HAWKEYE_REPLAY' && replay && (
+        <div className="hawkeye-overlay">
+          <div className="hud-card hawkeye-top-pill">
+            <span>HAWK-EYE IRS · 240 Hz 軌跡重播</span>
+            <span>
+              挑戰方：{replay.outcome.challenger === 'playerA' ? '我方' : '對手'} · 原判{' '}
+              {replay.outcome.calledInBounds ? 'IN' : 'OUT'}
+            </span>
+          </div>
+          {replay.stage >= 2 && (
+            <div className="hud-card hawkeye-macro-readout">
+              <span className="macro-title">40 mm 白線外緣 vs 13.5 mm 球托投影</span>
+              <span className={replay.outcome.trueInBounds ? 'badge-in' : 'badge-out'}>
+                {replay.outcome.trueInBounds ? '壓線 IN' : '出界 OUT'}{' '}
+                {replay.outcome.absDistanceToLineMm.toFixed(1)} mm
+              </span>
+            </div>
+          )}
+          {replay.stage === 3 && (
+            <div
+              className={`hawkeye-verdict-banner ${
+                replay.outcome.trueInBounds ? 'verdict-in' : 'verdict-out'
+              }`}
+            >
+              <div className="verdict-main">{replay.outcome.trueInBounds ? 'IN' : 'OUT'}</div>
+              <div className="verdict-detail">
+                {replay.outcome.overturned
+                  ? '挑戰成功！改判得分（保留本次挑戰次數）'
+                  : `挑戰失敗！維持原判（剩餘 ${replay.outcome.challengesRemainingAfter} 次）`}
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
+      {hud.phase === 'INTERVAL' && (
+        <div className="hud-card challenge-window-card">
+          <div className="line-judge-call">{hud.intervalBanner ?? '技術暫停'}</div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
+          >
+            繼續比賽 [Space]
+          </button>
+        </div>
+      )}
+
+      {hud.phase === 'MATCH_OVER' && (
+        <div className="hud-card challenge-window-card">
+          <div className="line-judge-call">
+            {hud.matchWinner === 'human' ? '恭喜獲勝！' : '對手獲勝'} ({hud.humanGamesWon} :{' '}
+            {hud.aiGamesWon})
+          </div>
+          <button
+            type="button"
+            className="btn btn-primary"
+            onClick={() => viewportRef.current?.resetMatch()}
+          >
+            再來一局
+          </button>
+        </div>
+      )}
+
+      {(hud.phase === 'SERVE_READY' || hud.phase === 'IN_RALLY') && hud.pointBanner && (
+        <div className="hud-card center-banner">{hud.pointBanner}</div>
+      )}
+
+      <ChargeArcHUD
+        visible={hud.isHoldingSwing}
+        chargeRatio={hud.holdChargeRatio}
+        shotLabel={hud.holdPreviewLabel}
+        goldenRange={hud.holdGoldenRange}
+        chargeZone={hud.holdChargeZone}
+      />
+
+      {/* Bottom-Left: Biomechanics Stamina & Split-Step Indicator */}
+      <div className="hud-card hud-bottom-left">
+        <div className="panel-heading">
+          <span>生物力學體能與啟動步</span>
+          <span>{Math.round(hud.humanBurstStamina)}%</span>
+        </div>
+        <div className="stamina-bar-bg">
+          <div
+            className="stamina-bar-fill"
+            style={{
+              width: `${Math.max(0, Math.min(100, hud.humanBurstStamina))}%`,
+              background:
+                hud.humanBurstStamina > 35
+                  ? 'linear-gradient(90deg, #10b981, #34d399)'
+                  : 'linear-gradient(90deg, #ef4444, #f59e0b)',
+            }}
+          />
+        </div>
+        <div className="fatigue-row">
+          <span>整場累積疲勞</span>
+          <span>{hud.humanFatigue.toFixed(1)}%</span>
+        </div>
+        <div className="fatigue-bar-bg">
+          <div
+            className="fatigue-bar-fill"
+            style={{ width: `${Math.max(0, Math.min(100, hud.humanFatigue))}%` }}
+          />
+        </div>
+        <div className={`split-pill ${splitBadge.cls}`}>{splitBadge.text}</div>
+        {hud.isHoldingSwing && (
+          <div className="hold-bar-wrap">
+            <span>
+              {hud.holdPreviewLabel ? `【${hud.holdPreviewLabel}】 ` : ''}
+              {hud.holdChargeZone === 'overcharge'
+                ? '⚠ 過蓄失誤／超程風險'
+                : hud.holdChargeZone === 'sweet_power'
+                  ? '★ 黃金發力區 Sweet Zone'
+                  : `蓄力控點 ${Math.round(hud.holdChargeRatio * 100)}%`}
+            </span>
+            <div className="hold-bar-bg">
+              <div
+                className="hold-bar-fill"
+                style={{
+                  width: `${Math.round(hud.holdChargeRatio * 100)}%`,
+                  background:
+                    hud.holdChargeZone === 'overcharge'
+                      ? '#f97316'
+                      : hud.holdChargeZone === 'sweet_power'
+                        ? '#facc15'
+                        : '#34d399',
+                }}
+              />
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Bottom-Right: Collapsible Controls Cheat Sheet */}
+      <div className="hud-card hud-bottom-right">
+        <div className="panel-heading">
+          <span>操作按鍵說明（鍵鼠／手把）</span>
+          <button
+            type="button"
+            className="btn btn-compact"
+            onClick={() => setShowKeyGuide((v) => !v)}
+          >
+            {showKeyGuide ? '收合 [H]' : '展開 [H]'}
+          </button>
+        </div>
+        {showKeyGuide && (
+          <div className="key-guide-grid">
+            <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>場地移動（具慣性）</div>
+            <div><kbd>Shift</kbd> / <kbd>Q</kbd></div><div>啟動步 Split-Step / 移動中跨步</div>
+            <div><kbd>E</kbd> / <kbd>Space</kbd></div><div>魚躍撲救 / 跳殺（倒數時跳過）</div>
+            <div><kbd>滑鼠左鍵</kbd></div><div>攻擊（撲球／殺球／平抽）</div>
+            <div><kbd>滑鼠中鍵</kbd> / <kbd>F</kbd></div><div>高遠球／挑球</div>
+            <div><kbd>滑鼠右鍵</kbd> / <kbd>X</kbd></div><div>過渡／小球（依位置判定）</div>
+            <div><kbd>長按蓄力</kbd></div><div>全鍵蓄力＋停頓假動作（切鍵變招）</div>
+            <div><kbd>V</kbd> / <kbd>G</kbd></div><div>鷹眼挑戰 / 3段測試球（含離譜判決）</div>
+            <div><kbd>B</kbd> / <kbd>L</kbd></div><div>切換步伐輔助 / 高遠球視野測試</div>
+            <div><kbd>T</kbd> / <kbd>M</kbd> / <kbd>O</kbd></div><div>觸控疊層預覽 / 靜音 / 效能面板</div>
+          </div>
+        )}
+      </div>
+
+      {touchActive &&
+        (hud.phase === 'SERVE_READY' ||
+          hud.phase === 'IN_RALLY' ||
+          hud.phase === 'CHALLENGE_WINDOW') && (
+          <TouchControlsOverlay
+            controller={touchController}
+            isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
+            inChallengeWindow={
+              hud.phase === 'CHALLENGE_WINDOW' && Boolean(hud.lastLineCall?.isChallengeable)
+            }
+            canChallenge={hud.canHumanChallenge}
+            challengesRemaining={hud.humanChallenges}
+            onUnlockAudio={() => viewportRef.current?.unlockAudio()}
+            onTriggerHaptic={(style) => {
+              void triggerHaptic(style);
+            }}
+            onChallenge={() => viewportRef.current?.requestHumanChallenge()}
+            onSkipWait={() => viewportRef.current?.skipChallengeWindowOrBreak()}
+          />
+        )}
+    </div>
+  );
+}
