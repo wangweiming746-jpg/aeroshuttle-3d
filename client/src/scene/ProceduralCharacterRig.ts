@@ -565,27 +565,14 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   let firstPersonHidden = false;
 
   const applyFirstPersonVisibility = () => {
-    // M7.3 Fix 3: 100% hide entire local world athlete root (zero shoulder/sleeve/arm near-plane clipping)
-    root.visible = !firstPersonHidden;
+    // M7.3/M7.4: 100% recursively hide entire local athlete hierarchy (zero shoulder/sleeve/pillar clipping)
     const showBody = !firstPersonHidden;
-    headGroup.visible = showBody;
-    bodyGeoGroup.visible = showBody;
-    pelvisGroup.visible = showBody;
-    hips.visible = showBody;
-    leftThigh.visible = showBody;
-    leftShin.visible = showBody;
-    leftShoe.visible = showBody;
-    rightThigh.visible = showBody;
-    rightShin.visible = showBody;
-    rightShoe.visible = showBody;
-    offArmPivot.visible = showBody;
-    hitUpperArm.visible = showBody;
-    hitForearm.visible = showBody;
-    racketWristPivot.visible = showBody;
-    shadowRing.visible = showBody;
-    if (badgeSprite) {
-      badgeSprite.visible = showBody;
-    }
+    root.visible = showBody;
+    root.traverse((obj) => {
+      if (obj !== root) {
+        obj.visible = showBody;
+      }
+    });
   };
 
   return {

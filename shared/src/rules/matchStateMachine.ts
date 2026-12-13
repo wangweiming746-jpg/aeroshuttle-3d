@@ -7,10 +7,14 @@ import {
   type ServiceCourt,
 } from './courtGeometry.js';
 import {
+  canLocalPlayerChallenge,
   evaluateLineJudgeCall,
   evaluateTrueGroundCall,
+  isHawkEyeEligibleCall,
   type HawkEyeChallengeOutcome,
   type LineJudgeCallResult,
+  type PointEligibilityEvent,
+  type PointReasonCode,
   type TrajectoryFrame,
 } from './hawkEye.js';
 import { createMatchRuleConfig, type MatchRuleConfig } from './matchRuleConfig.js';
@@ -74,6 +78,7 @@ export interface MatchRuleState {
   matchWinner: CompetitorId | null;
   lastPointWinner: CompetitorId | null;
   lastPointReason: string;
+  lastPoint: PointEligibilityEvent | null;
   lastLineCall: LineJudgeCallResult | null;
   challengeUsedOnCurrentPoint: boolean;
 }
@@ -156,6 +161,7 @@ export class BwfMatchStateMachine {
       matchWinner: null,
       lastPointWinner: null,
       lastPointReason: '',
+      lastPoint: null,
       lastLineCall: null,
       challengeUsedOnCurrentPoint: false,
     };
@@ -176,6 +182,7 @@ export class BwfMatchStateMachine {
       gameHistory: this.state.gameHistory.map((g) => ({ ...g })),
       doublesCourtSide: { ...this.state.doublesCourtSide },
       challengesRemaining: { ...this.state.challengesRemaining },
+      lastPoint: this.state.lastPoint ? { ...this.state.lastPoint } : null,
       lastLineCall: this.state.lastLineCall ? { ...this.state.lastLineCall } : null,
     };
   }
@@ -430,17 +437,25 @@ export class BwfMatchStateMachine {
   }
 
   /**
-   * Record a non-challengeable fault (e.g., hitting net mesh/post or serve height > 1.15 m).
+   * Record a non-challengeable fault (e.g., hitting net mesh/post, serve height > 1.15 m, double hit).
    */
   public recordNonChallengeableFault(
     faultPlayer: CompetitorId,
     reason: string,
+    reasonCode?: PointReasonCode,
   ): PointResolutionResult {
     this.capturePrePointSnapshot();
     this.state.lastLineCall = null;
     this.state.challengeUsedOnCurrentPoint = false;
 
     const winner = this.getOpponent(faultPlayer);
+    const resolvedCode: PointReasonCode =
+      reasonCode ?? inferFaultReasonCode(reason);
+    this.state.lastPoint = {
+      reason: resolvedCode,
+      winnerSide: winner,
+      isGroundLineCall: false,
+    };
     const events = this.applyPointOutcome(winner, reason);
     return { winner, lineCall: null, events };
   }
@@ -494,6 +509,12 @@ export class BwfMatchStateMachine {
       params.impactPos,
       params.isServeShot,
     );
+
+    this.state.lastPoint = {
+      reason: lineCall.calledInBounds ? 'LINE_IN' : 'LINE_OUT',
+      winnerSide: preliminaryWinner,
+      isGroundLineCall: true,
+    };
 
     const reason = this.formatLandingReason(
       lineCall.calledInBounds,
@@ -554,24 +575,30 @@ export class BwfMatchStateMachine {
     isServeShot: boolean,
   ): ChallengeRequestResult {
     const lineCall = this.state.lastLineCall;
-    if (!lineCall || !lineCall.isChallengeable) {
+    if (!lineCall || !lineCall.isChallengeable || !isHawkEyeEligibleCall(this.state.lastPoint)) {
       return {
         accepted: false,
         rejectReason: '僅落地界內／界外判決可提出鷹眼挑戰',
         events: [],
       };
     }
-    if (this.state.challengeUsedOnCurrentPoint) {
+    if (!canLocalPlayerChallenge(
+      {
+        phase: 'CHALLENGE_WINDOW',
+        lastPoint: this.state.lastPoint,
+        challengesRemaining: this.state.challengesRemaining,
+        alreadyChallengedThisPoint: this.state.challengeUsedOnCurrentPoint,
+      },
+      challenger,
+    )) {
+      const rejectReason = this.state.challengeUsedOnCurrentPoint
+        ? '本分已使用過鷹眼挑戰'
+        : this.state.lastPoint?.winnerSide === challenger
+          ? '得分方不可對已得分之球提出挑戰'
+          : '本局鷹眼挑戰次數已用盡';
       return {
         accepted: false,
-        rejectReason: '本分已使用過鷹眼挑戰',
-        events: [],
-      };
-    }
-    if (this.state.challengesRemaining[challenger] <= 0) {
-      return {
-        accepted: false,
-        rejectReason: '本局鷹眼挑戰次數已用盡',
+        rejectReason,
         events: [],
       };
     }
@@ -589,6 +616,11 @@ export class BwfMatchStateMachine {
         lineCall.impactPosition,
         isServeShot,
       );
+      this.state.lastPoint = {
+        reason: lineCall.trueInBounds ? 'LINE_IN' : 'LINE_OUT',
+        winnerSide: trueWinner,
+        isGroundLineCall: true,
+      };
       const trueReason = lineCall.trueInBounds
         ? `鷹眼改判 IN (${lineCall.absDistanceToLineMm.toFixed(1)} mm)！挑戰成功`
         : `鷹眼改判 OUT (${lineCall.absDistanceToLineMm.toFixed(1)} mm)！挑戰成功`;
@@ -668,4 +700,16 @@ export class BwfMatchStateMachine {
     this.state.pendingInterval = false;
     this.state.pendingChangeOfEnds = false;
   }
+}
+
+function inferFaultReasonCode(reason: string): PointReasonCode {
+  const lower = reason.toLowerCase();
+  if (lower.includes('觸網') || lower.includes('net touch')) return 'NET_TOUCH';
+  if (lower.includes('下網') || lower.includes('掛網') || lower.includes('網') || lower.includes('net')) {
+    return 'NET_HIT';
+  }
+  if (lower.includes('連擊') || lower.includes('double')) return 'DOUBLE_HIT';
+  if (lower.includes('身體') || lower.includes('body')) return 'BODY_HIT';
+  if (lower.includes('發球') || lower.includes('serve')) return 'SERVICE_FAULT';
+  return 'NET_FAULT';
 }

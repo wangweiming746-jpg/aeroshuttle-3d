@@ -9,12 +9,29 @@ import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment
 import { computeLaunchDirection, type LauncherParams } from '../sandbox/launcherConfig.js';
 import { computeParabolicNetMeshData, type NetSurfaceGeometryData } from './netGeometry.js';
 
+export function computeFirstPersonNetOpacity(
+  cameraDistToNetM: number,
+  isFirstPerson: boolean,
+): number {
+  if (!isFirstPerson || cameraDistToNetM >= 2.4) {
+    return 0.78;
+  }
+  if (cameraDistToNetM <= 0.85) {
+    return 0.16;
+  }
+  const t = (cameraDistToNetM - 0.85) / (2.4 - 0.85);
+  return 0.16 + t * (0.78 - 0.16);
+}
+
 export interface ArenaObjects {
   root: THREE.Group;
   keyLight: THREE.DirectionalLight;
   setLandingMarker: (x: number, z: number, inBounds: boolean) => void;
   clearLandingMarker: () => void;
   updateLauncherRig: (params: LauncherParams) => void;
+  setLauncherVisible: (visible: boolean) => void;
+  setNetMeshOpacity: (opacity: number) => void;
+  getNetMeshOpacity: () => number;
   dispose: () => void;
 }
 
@@ -518,9 +535,10 @@ export function buildBwfArena(
   const netMeshGeo = buildBufferGeometry(netData.mesh);
   const netMeshMat = new THREE.MeshStandardMaterial({
     color: netGridTex ? 0xffffff : 0x1e293b,
-    transparent: Boolean(netGridTex),
-    alphaTest: netGridTex ? 0.15 : 0,
-    opacity: netGridTex ? 1 : 0.72,
+    transparent: true,
+    depthWrite: false,
+    alphaTest: netGridTex ? 0.02 : 0,
+    opacity: 0.78,
     side: THREE.DoubleSide,
     roughness: 0.85,
     ...(netGridTex ? { map: netGridTex } : {}),
@@ -665,6 +683,20 @@ export function buildBwfArena(
       );
       standPost.scale.set(1, Math.max(0.05, params.launchHeight), 1);
       standPost.position.set(params.launchX, params.launchHeight * 0.5, params.launchZ);
+    },
+    setLauncherVisible(visible: boolean) {
+      launcherGroup.visible = visible;
+      standPost.visible = visible;
+    },
+    setNetMeshOpacity(opacity: number) {
+      const clamped = Math.max(0.12, Math.min(0.95, opacity));
+      if (Math.abs(netMeshMat.opacity - clamped) > 0.005) {
+        netMeshMat.opacity = clamped;
+        netMeshMat.needsUpdate = true;
+      }
+    },
+    getNetMeshOpacity() {
+      return netMeshMat.opacity;
     },
     dispose() {
       scene.remove(root);

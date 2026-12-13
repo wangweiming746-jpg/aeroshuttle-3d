@@ -12,6 +12,7 @@ import {
   SparringAI,
   UNIVERSAL_CHARGE_FULL_SEC,
   Vec3Math,
+  canLocalPlayerChallenge,
   clampEgregiousErrorRate,
   computeContactSweetSpotOffset,
   createMatchRuleConfig,
@@ -25,6 +26,7 @@ import {
   resolveRacketHit,
   resolveServePreview,
   resolveServeTarget,
+  resolveWind,
   shouldAIChallenge,
   slotToTeam,
   stepPlayerFootwork,
@@ -45,6 +47,8 @@ import {
   type PlayerMoveInput,
   type PlayerSlotId,
   type PlayerState,
+  type PointEligibilityEvent,
+  type PointReasonCode,
   type RulePresetId,
   type ServiceCourt,
   type ShotCategory,
@@ -66,6 +70,7 @@ import type { GhostSnapshot, TrailSample } from '../sandbox/sandboxController.js
 export type MatchPhase =
   | 'SERVE_READY'
   | 'IN_RALLY'
+  | 'POINT_SCORED'
   | 'CHALLENGE_WINDOW'
   | 'HAWKEYE_REPLAY'
   | 'INTERVAL'
@@ -116,6 +121,7 @@ export interface MatchHUDState {
   lineJudgeAnnouncement: string | null;
   challengeWindowSecRemaining: number;
   canHumanChallenge: boolean;
+  lastPoint: PointEligibilityEvent | null;
   lastLineCall: LineJudgeCallResult | null;
   hawkEyeReplay: HawkEyeReplayState | null;
   intervalBanner: string | null;
@@ -145,7 +151,8 @@ export interface MatchHUDState {
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
 const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
-const NON_CHALLENGEABLE_PAUSE_SEC = 1.65;
+const NON_CHALLENGEABLE_PAUSE_SEC = 1.35;
+const AUTO_SKIP_POINT_PAUSE_SEC = 1.2;
 export const HAWKEYE_REPLAY_TOTAL_SEC = 5.4;
 
 export interface GroundRippleEvent {
@@ -389,6 +396,14 @@ export class OfflineMatchController {
     this.prepareNextPoint();
   }
 
+  public setBaseWind(wind: Vec3): void {
+    this.baseWind = Vec3Math.clone(wind);
+  }
+
+  public getBaseWind(): Vec3 {
+    return Vec3Math.clone(this.baseWind);
+  }
+
   private getEffectiveSimOptions(): ShuttleSimOptions {
     const mult = this.ruleMachine.getState().windMultiplier;
     return {
@@ -542,7 +557,7 @@ export class OfflineMatchController {
   }
 
   public skipChallengeWindowOrBreak(): void {
-    if (this.phase === 'CHALLENGE_WINDOW') {
+    if (this.phase === 'CHALLENGE_WINDOW' || this.phase === 'POINT_SCORED') {
       this.finishChallengeWindow();
     } else if (this.phase === 'INTERVAL') {
       this.ruleMachine.acknowledgeBreak();
@@ -654,6 +669,7 @@ export class OfflineMatchController {
       sweetSpotOffset: 0.1,
       reachUsed: 'normal',
       matchMode: this.matchMode,
+      wind: resolveWind(this.getEffectiveSimOptions().wind, launchShuttle.position, this.simTime),
     });
 
     this.trajectoryRecorder.clear();
@@ -711,6 +727,15 @@ export class OfflineMatchController {
 
       if (t >= this.hawkEyeReplay.durationSec) {
         this.hawkEyeReplay = null;
+        this.finishChallengeWindow();
+      }
+      return 0;
+    }
+
+    if (this.phase === 'POINT_SCORED') {
+      const dt = Math.min(deltaSec, 0.08);
+      this.challengeWindowRemaining = Math.max(0, this.challengeWindowRemaining - dt);
+      if (this.challengeWindowRemaining <= 0) {
         this.finishChallengeWindow();
       }
       return 0;
@@ -894,7 +919,7 @@ export class OfflineMatchController {
       shuttleNoseY: serveShuttle.noseAxis.y,
     });
     if (!check.legal) {
-      this.handleNonChallengeableFault('playerA', check.reason ?? '發球違例！對手得分');
+      this.handleNonChallengeableFault('playerA', check.reason ?? '發球違例！對手得分', 'SERVICE_FAULT');
       return;
     }
 
@@ -912,6 +937,7 @@ export class OfflineMatchController {
       sweetSpotOffset: 0.16,
       reachUsed: 'normal',
       matchMode: this.matchMode,
+      wind: resolveWind(this.getEffectiveSimOptions().wind, serveShuttle.position, this.simTime),
     });
 
     this.trajectoryRecorder.clear();
@@ -981,15 +1007,20 @@ export class OfflineMatchController {
     }
   }
 
-  private handleNonChallengeableFault(faultWho: CompetitorId, reason: string): void {
+  private handleNonChallengeableFault(
+    faultWho: CompetitorId,
+    reason: string,
+    reasonCode?: PointReasonCode,
+  ): void {
     this.trailPoints = [];
-    this.ruleMachine.recordNonChallengeableFault(faultWho, reason);
+    this.ruleMachine.recordNonChallengeableFault(faultWho, reason, reasonCode);
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
     this.pointBanner = reason;
     this.lineJudgeAnnouncement = null;
     this.nonChallengePauseTimer = NON_CHALLENGEABLE_PAUSE_SEC;
-    this.phase = 'CHALLENGE_WINDOW';
+    this.phase = 'POINT_SCORED';
     this.challengeWindowRemaining = NON_CHALLENGEABLE_PAUSE_SEC;
+    this.aiChallengeTimer = -1;
   }
 
   private stepSlotWithSqueakCheck(
@@ -1043,6 +1074,7 @@ export class OfflineMatchController {
             this.players[rs.activeReceiverSlot],
             serveRight,
             this.matchMode,
+            this.getEffectiveSimOptions(),
           );
           this.trajectoryRecorder.clear();
           this.isServeFlight = true;
@@ -1139,7 +1171,11 @@ export class OfflineMatchController {
         if (shuttleOnHumanSideNow && ((contact.reachable && horizDistNow <= expandedDiveReach) || inLateRescue)) {
           const recvCheck = this.ruleMachine.validateServeReturnReceiver('playerA1', this.isServeFlight);
           if (!recvCheck.legal) {
-            this.handleNonChallengeableFault('playerA', recvCheck.faultReason ?? '雙打發球違例：非指定接發球員！');
+            this.handleNonChallengeableFault(
+              'playerA',
+              recvCheck.faultReason ?? '雙打發球違例：非指定接發球員！',
+              'SERVICE_FAULT',
+            );
             this.humanSwingWindow = 0;
             return;
           }
@@ -1172,6 +1208,7 @@ export class OfflineMatchController {
             localOffsetY: contact.localY,
             reachUsed: contact.reachUsed,
             matchMode: this.matchMode,
+            wind: resolveWind(simOpts.wind, this.shuttle.position, this.simTime),
           });
           this.isServeFlight = false;
           this.wasShuttleNearHuman = false;
@@ -1257,7 +1294,7 @@ export class OfflineMatchController {
       if (shuttleRes.netCollision.kind === 'mesh' || shuttleRes.netCollision.kind === 'post') {
         const msg =
           this.lastHitterTeam === 'playerA' ? '我方觸網失誤！對手得分' : '對手下網失誤！我方得分';
-        this.handleNonChallengeableFault(this.lastHitterTeam, msg);
+        this.handleNonChallengeableFault(this.lastHitterTeam, msg, 'NET_HIT');
         return;
       }
     }
@@ -1295,15 +1332,33 @@ export class OfflineMatchController {
         : `司線初判：${callText}`;
       this.pointBanner =
         resolution.winner === 'playerA' ? `${callText} · 我方得分` : `${callText} · 對手得分`;
-      this.phase = 'CHALLENGE_WINDOW';
-      this.challengeWindowRemaining = updatedRs.config.challengeWindowSec;
-      this.nonChallengePauseTimer = 0;
 
       const aiIsWinner = resolution.winner === 'playerB';
-      if (shouldAIChallenge(lineCall, aiIsWinner, updatedRs.challengesRemaining.playerB)) {
-        this.aiChallengeTimer = isBlunder ? 0.65 : 1.15;
-      } else {
+      const aiWantsChallenge = shouldAIChallenge(
+        lineCall,
+        aiIsWinner,
+        updatedRs.challengesRemaining.playerB,
+      );
+      const humanCanChallenge = canLocalPlayerChallenge(
+        {
+          phase: 'CHALLENGE_WINDOW',
+          lastPoint: updatedRs.lastPoint,
+          challengesRemaining: updatedRs.challengesRemaining,
+          alreadyChallengedThisPoint: updatedRs.challengeUsedOnCurrentPoint,
+        },
+        'playerA',
+      );
+
+      if (!humanCanChallenge && !aiWantsChallenge) {
+        this.phase = 'POINT_SCORED';
+        this.challengeWindowRemaining = AUTO_SKIP_POINT_PAUSE_SEC;
+        this.nonChallengePauseTimer = AUTO_SKIP_POINT_PAUSE_SEC;
         this.aiChallengeTimer = -1;
+      } else {
+        this.phase = 'CHALLENGE_WINDOW';
+        this.challengeWindowRemaining = updatedRs.config.challengeWindowSec;
+        this.nonChallengePauseTimer = 0;
+        this.aiChallengeTimer = aiWantsChallenge ? (isBlunder ? 0.65 : 1.15) : -1;
       }
     }
   }
@@ -1324,11 +1379,16 @@ export class OfflineMatchController {
         : 0;
 
     const canHumanChallenge =
-      this.phase === 'CHALLENGE_WINDOW' &&
       this.nonChallengePauseTimer === 0 &&
-      Boolean(rs.lastLineCall?.isChallengeable) &&
-      !rs.challengeUsedOnCurrentPoint &&
-      rs.challengesRemaining.playerA > 0;
+      canLocalPlayerChallenge(
+        {
+          phase: this.phase,
+          lastPoint: rs.lastPoint,
+          challengesRemaining: rs.challengesRemaining,
+          alreadyChallengedThisPoint: rs.challengeUsedOnCurrentPoint,
+        },
+        'playerA',
+      );
 
     let previewContextualShot: ContextualShotDecision | null = null;
     let holdPreviewLabel: string | null = null;
@@ -1390,6 +1450,7 @@ export class OfflineMatchController {
       lineJudgeAnnouncement: this.lineJudgeAnnouncement,
       challengeWindowSecRemaining: this.challengeWindowRemaining,
       canHumanChallenge,
+      lastPoint: rs.lastPoint ? { ...rs.lastPoint } : null,
       lastLineCall: rs.lastLineCall,
       hawkEyeReplay: this.hawkEyeReplay ? { ...this.hawkEyeReplay } : null,
       intervalBanner: this.intervalBanner,

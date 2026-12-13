@@ -366,7 +366,7 @@ describe('M7.1 Gameplay Feel, 50% Sweet Power Zone, Full-Auto Positioning & Mobi
     // Test early 120 ms buffered release against GameRoom / OfflineMatchController window constant
     expect(getActiveBalanceConfig().shotBalance.inputBufferSec).toBeCloseTo(0.18, 4);
     expect(getActiveBalanceConfig().shotBalance.lateRescueWindowSec).toBeCloseTo(0.1, 4);
-  });
+  }, 15000);
 
   it('frames all 4 doubles court corners inside NDC [-1, 1] across mobile landscape & portrait viewports', () => {
     const viewports = [

@@ -4,6 +4,7 @@ import {
   type AiDifficultyProfileConfig,
 } from '../config/gameBalanceConfig.js';
 import { FIXED_DT } from '../physics/constants.js';
+import { resolveWind } from '../physics/aerodynamics.js';
 import {
   LUNGE_REACH,
   NORMAL_REACH,
@@ -394,6 +395,7 @@ export class SparringAI {
     humanPlayer: PlayerState,
     serveFromRight: boolean,
     matchMode: MatchMode = 'singles',
+    simOptions?: ShuttleSimOptions,
   ): HitResolutionResult {
     this.state = 'SERVE';
     this.rallyCounter += 1;
@@ -439,6 +441,7 @@ export class SparringAI {
       sweetSpotOffset: Math.min(0.45, profile.sweetSpotJitter * 0.5),
       reachUsed: 'normal',
       matchMode,
+      wind: resolveWind(simOptions?.wind, shuttlePos, 0),
       minNetClearanceOverride: profile.minNetClearanceM,
     });
   }
@@ -631,7 +634,15 @@ export class SparringAI {
           z: (opponents[0].position.z + opponents[1].position.z) * 0.5,
         },
       };
-      const hitResult = this.executeTacticalReturn(me, shuttle, avgOpp, 'doubles', undefined, contact);
+      const hitResult = this.executeTacticalReturn(
+        me,
+        shuttle,
+        avgOpp,
+        'doubles',
+        undefined,
+        contact,
+        simOptions,
+      );
 
       return {
         moveInput: this.steerToward(
@@ -832,6 +843,7 @@ export class SparringAI {
         'singles',
         undefined,
         contact,
+        simOptions,
       );
 
       return {
@@ -886,6 +898,7 @@ export class SparringAI {
     matchMode: MatchMode = 'singles',
     rng?: () => number,
     precomputedContact?: ReturnType<typeof computeContactSweetSpotOffset>,
+    simOptions?: ShuttleSimOptions,
   ): HitResolutionResult {
     const profile = this.getProfile();
     const contact = precomputedContact ?? computeContactSweetSpotOffset(aiPlayer, shuttle.position, 0);
@@ -908,6 +921,7 @@ export class SparringAI {
       localOffsetY: contact.localY,
       reachUsed: contact.reachUsed,
       matchMode,
+      wind: resolveWind(simOptions?.wind, shuttle.position, shuttle.time),
       minNetClearanceOverride: clearanceFloor,
       disableOverheadSmash: shuttle.position.y < 1.75,
       rng,
@@ -921,8 +935,11 @@ export class SparringAI {
       const dx = aimTarget.x * 0.5 - hit.shuttle.position.x;
       const dz = targetNetZ - hit.shuttle.position.z;
       const horiz = Math.max(0.4, Math.hypot(dx, dz));
-      const spd = Math.min(28, Math.max(14, hit.launchSpeedMs * 0.55));
-      const aimNetY = 1.24;
+      const spd = Math.min(36, Math.max(16, horiz * 4.5 + 14));
+      // Analytical drag flight time to z=0 + gravity compensation so blunder strikes net mesh [0.764..1.524 m] cleanly
+      const dragL = 4.9255;
+      const approxFlightSec = ((Math.exp(horiz / dragL) - 1) * dragL) / spd;
+      const aimNetY = 1.22 + 0.5 * 9.80665 * approxFlightSec * approxFlightSec;
       const dy = aimNetY - hit.shuttle.position.y;
       const len = Math.max(0.4, Math.hypot(horiz, dy));
       return {
@@ -979,8 +996,12 @@ export class SparringAI {
 
     let intent: ShotIntent = 'defense';
     let tacticalCategory: TacticalShotCategory = 'CLEAR_LIFT';
-    let targetDepth = 5.65;
-    let charge = 0.68;
+    let targetDepth = pickStaminaAdjustedAiClearDepth(
+      this.difficulty,
+      secondRoll,
+      aiPlayer.burstStamina,
+    );
+    let charge = 0.84;
     let sliceVel: Vec3 = { x: 0, y: 0, z: 0 };
     let clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
 
@@ -992,7 +1013,7 @@ export class SparringAI {
       charge = this.difficulty === 'NOVICE' ? 0.52 : this.difficulty === 'INTERMEDIATE' ? 0.68 : 0.82;
       clearanceFloor = profile.minNetClearanceM;
     } else if (aiDepth < 2.3 && shuttle.position.y < 1.75) {
-      // Frontcourt transition: tight net shot when Novice rarely/higher tiers often, else deep defensive lift
+      // Frontcourt transition: tight net shot when comfortably above 0.85 m, else deep defensive lift to backcourt
       const netChance = this.difficulty === 'NOVICE' ? 0.22 : this.difficulty === 'INTERMEDIATE' ? 0.48 : 0.62;
       if (shuttle.position.y >= 0.85 && (humanInBack || secondRoll < netChance)) {
         intent = 'net_shot';
@@ -1004,10 +1025,25 @@ export class SparringAI {
       } else {
         intent = 'defense';
         tacticalCategory = 'CLEAR_LIFT';
-        targetDepth = 5.85;
-        charge = 0.72;
+        targetDepth = pickStaminaAdjustedAiClearDepth(
+          this.difficulty,
+          roll,
+          aiPlayer.burstStamina,
+        );
+        charge = 0.86;
         clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
       }
+    } else if (shuttle.position.y < 1.3) {
+      // Low defensive rescue / under smash pressure -> always lift cleanly to tier's backcourt band
+      intent = 'defense';
+      tacticalCategory = 'CLEAR_LIFT';
+      targetDepth = pickStaminaAdjustedAiClearDepth(
+        this.difficulty,
+        secondRoll,
+        aiPlayer.burstStamina,
+      );
+      charge = 0.86;
+      clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
     } else if (shuttle.position.y >= 1.65 && humanInBack && this.difficulty !== 'NOVICE' && secondRoll < 0.58) {
       intent = 'control';
       tacticalCategory = 'TRANSITION_NET';
@@ -1015,8 +1051,8 @@ export class SparringAI {
       charge = 0.7;
       sliceVel = { x: Math.sign(targetX) * 2.2, y: 0, z: oppSide * 0.45 };
       clearanceFloor = profile.minNetClearanceM;
-    } else if (shuttle.position.y >= 1.15 && shuttle.position.y < 1.75 && secondRoll < 0.35 && this.difficulty !== 'NOVICE') {
-      // Crisp mid-low flat drive
+    } else if (shuttle.position.y >= 1.3 && shuttle.position.y < 1.75 && secondRoll < 0.35 && this.difficulty !== 'NOVICE') {
+      // Crisp mid flat drive
       intent = 'attack';
       tacticalCategory = 'ATTACK';
       targetDepth = 5.1;
@@ -1025,14 +1061,21 @@ export class SparringAI {
     } else if (humanInFront || this.difficulty === 'NOVICE') {
       intent = 'defense';
       tacticalCategory = 'CLEAR_LIFT';
-      targetDepth = this.difficulty === 'NOVICE' ? 5.15 : 5.95;
-      charge = 0.68;
+      targetDepth = pickStaminaAdjustedAiClearDepth(
+        this.difficulty,
+        secondRoll,
+        aiPlayer.burstStamina,
+      );
+      charge = 0.84;
       clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
     } else {
-      intent = secondRoll < 0.35 ? 'control' : 'defense';
-      tacticalCategory = intent === 'control' ? 'TRANSITION_NET' : 'CLEAR_LIFT';
-      targetDepth = intent === 'control' ? 2.15 : 5.75;
-      charge = 0.68;
+      const canDrop = shuttle.position.y >= 1.6 && secondRoll < 0.25;
+      intent = canDrop ? 'control' : 'defense';
+      tacticalCategory = canDrop ? 'TRANSITION_NET' : 'CLEAR_LIFT';
+      targetDepth = canDrop
+        ? 2.15
+        : pickStaminaAdjustedAiClearDepth(this.difficulty, secondRoll, aiPlayer.burstStamina);
+      charge = canDrop ? 0.68 : 0.84;
       clearanceFloor =
         tacticalCategory === 'CLEAR_LIFT'
           ? Math.max(0.6, profile.minNetClearanceM)
@@ -1087,4 +1130,37 @@ export class SparringAI {
       opponentLastHitTime,
     };
   }
+}
+
+export function getAiClearDepthRange(difficulty: AiDifficulty): readonly [number, number] {
+  switch (difficulty) {
+    case 'NOVICE':
+      return [4.85, 5.65];
+    case 'INTERMEDIATE':
+      return [5.4, 6.15];
+    case 'PRO':
+      return [5.75, 6.4];
+    case 'MASTER':
+      return [6.0, 6.55];
+  }
+}
+
+export function pickAiClearDepth(difficulty: AiDifficulty, t = 0.5): number {
+  const clamped = Math.max(0, Math.min(1, t));
+  const [minD, maxD] = getAiClearDepthRange(difficulty);
+  return minD + clamped * (maxD - minD);
+}
+
+function pickStaminaAdjustedAiClearDepth(
+  difficulty: AiDifficulty,
+  t: number,
+  burstStamina: number,
+): number {
+  const [minD, maxD] = getAiClearDepthRange(difficulty);
+  const base = pickAiClearDepth(difficulty, t);
+  if (burstStamina >= 25) {
+    return base;
+  }
+  const fatiguePull = ((25 - Math.max(0, burstStamina)) / 25) * 0.2;
+  return Math.max(minD, Math.min(maxD, base - fatiguePull));
 }

@@ -8,7 +8,11 @@ import type {
   TacticalShotCategory,
 } from '../physics/index.js';
 import type { CourtSide, MatchMode } from '../rules/courtGeometry.js';
-import type { HawkEyeChallengeOutcome, LineJudgeCallResult } from '../rules/hawkEye.js';
+import type {
+  HawkEyeChallengeOutcome,
+  LineJudgeCallResult,
+  PointEligibilityEvent,
+} from '../rules/hawkEye.js';
 import type { LineJudgeMode, RulePresetId } from '../rules/matchRuleConfig.js';
 import type { CompetitorId, PlayerSlotId } from '../rules/matchStateMachine.js';
 
@@ -181,6 +185,7 @@ export type OnlineMatchPhase =
   | 'WAITING_FOR_OPPONENT'
   | 'SERVE_READY'
   | 'IN_RALLY'
+  | 'POINT_SCORED'
   | 'CHALLENGE_WINDOW'
   | 'HAWKEYE_REPLAY'
   | 'INTERVAL'
@@ -211,6 +216,7 @@ export interface OnlineStateSnapshot {
   pointBanner: string | null;
   intervalBanner: string | null;
   matchWinner: CompetitorId | null;
+  lastPoint?: PointEligibilityEvent | null;
   lastLineCall: LineJudgeCallResult | null;
   lastHitFeedback: OnlineHitFeedback | null;
   aiDifficulty?: AiDifficulty;

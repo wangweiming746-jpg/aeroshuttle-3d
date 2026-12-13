@@ -9,19 +9,47 @@ import {
 
 export type InputModePreference = 'auto' | 'desktop' | 'touch';
 export type EffectiveInputMode = 'desktop' | 'touch';
+export type InputDeviceMode = 'DESKTOP' | 'TOUCH';
+
+export interface DeviceEnvProbe {
+  matchMedia?: (query: string) => { matches: boolean };
+  userAgent?: string;
+  innerWidth?: number;
+  innerHeight?: number;
+  maxTouchPoints?: number;
+}
 
 const INPUT_MODE_STORAGE_KEY = 'aeroshuttle_input_mode_v1';
 
-export function detectTouchDevice(): boolean {
-  if (typeof window === 'undefined' && typeof navigator === 'undefined') {
-    return false;
+/**
+ * M7.4 Fix 7: Accurate Desktop vs Touch detection.
+ * Never classifies Windows touchscreen laptops (any-pointer: fine) as TOUCH.
+ * Returns 'TOUCH' only when primary pointer is coarse with no fine pointer,
+ * or mobile UA with compact short edge <= 540 CSS px.
+ */
+export function detectInitialInputDeviceMode(probe?: DeviceEnvProbe): InputDeviceMode {
+  const mm =
+    probe?.matchMedia ??
+    (typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+      ? (q: string) => window.matchMedia(q)
+      : undefined);
+
+  const hasCoarse = Boolean(mm?.('(pointer: coarse)')?.matches);
+  const hasAnyFine = Boolean(mm?.('(any-pointer: fine)')?.matches);
+  const ua = probe?.userAgent ?? (typeof navigator !== 'undefined' ? navigator.userAgent : '');
+  const isMobileUa = /Android|iPhone|iPad|iPod|Mobile/i.test(ua);
+  const w = probe?.innerWidth ?? (typeof window !== 'undefined' ? window.innerWidth : 1280);
+  const h = probe?.innerHeight ?? (typeof window !== 'undefined' ? window.innerHeight : 720);
+  const shortEdge = Math.min(w, h);
+
+  if ((hasCoarse && !hasAnyFine) || (isMobileUa && shortEdge <= 540)) {
+    return 'TOUCH';
   }
-  const hasCoarse =
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(pointer: coarse)').matches;
-  const maxTouch = typeof navigator !== 'undefined' ? navigator.maxTouchPoints ?? 0 : 0;
-  return hasCoarse || maxTouch > 0;
+  return 'DESKTOP';
+}
+
+export function detectTouchDevice(probe?: DeviceEnvProbe): boolean {
+  return detectInitialInputDeviceMode(probe) === 'TOUCH';
 }
 
 export function loadInputModePreference(): InputModePreference {
@@ -50,10 +78,13 @@ export function saveInputModePreference(pref: InputModePreference): void {
   }
 }
 
-export function resolveEffectiveInputMode(pref: InputModePreference): EffectiveInputMode {
+export function resolveEffectiveInputMode(
+  pref: InputModePreference,
+  probe?: DeviceEnvProbe,
+): EffectiveInputMode {
   if (pref === 'touch') return 'touch';
   if (pref === 'desktop') return 'desktop';
-  return detectTouchDevice() ? 'touch' : 'desktop';
+  return detectInitialInputDeviceMode(probe) === 'TOUCH' ? 'touch' : 'desktop';
 }
 
 export interface TouchDragSample {

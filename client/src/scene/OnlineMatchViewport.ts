@@ -8,7 +8,11 @@ import { OnlineMatchClient, type OnlineHUDState } from '../net/onlineMatchClient
 import { triggerHaptic } from '../platform/NativeBridge.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
 import { CameraRig, type SmartCameraTelemetry } from './cameraRig.js';
-import { buildBwfArena, type ArenaObjects } from './courtBuilder.js';
+import {
+  buildBwfArena,
+  computeFirstPersonNetOpacity,
+  type ArenaObjects,
+} from './courtBuilder.js';
 import {
   FootworkAssistVisuals,
   type LandingIndicatorStyle,
@@ -58,7 +62,6 @@ export class OnlineMatchViewport {
   private readonly avatars: Record<PlayerSlotId, PlayerAvatar>;
   private readonly aimReticle: THREE.Group;
   private readonly shuttleDropRing: THREE.Mesh;
-  private readonly shuttleHaloRing: THREE.Mesh;
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
   private hitstopRemainingSec = 0;
@@ -120,35 +123,11 @@ export class OnlineMatchViewport {
     this.scene.add(this.cameraRig.camera);
     this.fpvRacketViewmodel = new FirstPersonRacketViewmodel(this.cameraRig.camera);
     this.arena = buildBwfArena(this.scene, this.renderer);
+    this.arena.setLauncherVisible(false);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
-    this.arena.updateLauncherRig({
-      speed: 65,
-      elevationDeg: 45,
-      azimuthDeg: 0,
-      launchHeight: 0.05,
-      launchX: -4.2,
-      launchZ: -7.5,
-      spinRadPerSec: 0,
-      windX: 0,
-      windZ: 0,
-      flipStartReversed: false,
-      enableSkirtCompression: false,
-    });
 
     this.shuttleMesh = createShuttlecockGroup({ ghost: false });
     this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
-    this.shuttleHaloRing = new THREE.Mesh(
-      new THREE.RingGeometry(0.042, 0.056, 20),
-      new THREE.MeshBasicMaterial({
-        color: 0xfef08a,
-        transparent: true,
-        opacity: 0.42,
-        side: THREE.DoubleSide,
-        depthWrite: false,
-      }),
-    );
-    this.shuttleHaloRing.visible = detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960);
-    this.shuttleMesh.add(this.shuttleHaloRing);
     this.scene.add(this.shuttleMesh);
     this.trailRenderer = new TrailRenderer(this.scene);
     this.assistVisuals = new FootworkAssistVisuals(this.scene);
@@ -474,8 +453,10 @@ export class OnlineMatchViewport {
       this.hitstopRemainingSec = 0;
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
-      this.shuttleHaloRing.visible = false;
       this.assistVisuals.hideAll();
+      this.arena.setNetMeshOpacity(
+        computeFirstPersonNetOpacity(Math.abs(this.cameraRig.camera.position.z), false),
+      );
       this.cameraRig.notifyExternalControlActive();
       this.trailRenderer.sync([], [], [], {
         showTrail: false,
@@ -495,8 +476,6 @@ export class OnlineMatchViewport {
       this.hawkEyeVisuals.hide();
       this.aimReticle.visible = hud.phase === 'SERVE_READY' || hud.phase === 'IN_RALLY';
       this.shuttleDropRing.visible = false;
-      this.shuttleHaloRing.visible = detectTouchDevice() || this.container.clientWidth <= 960;
-      this.shuttleHaloRing.quaternion.copy(this.cameraRig.camera.quaternion);
       this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
 
       const shuttle = this.netClient.getShuttle();
@@ -588,9 +567,15 @@ export class OnlineMatchViewport {
         shuttleVelY: shuttle.velocity.y,
         playerPos: updatedLocal.position,
         aimTarget: frameInput.aimTarget,
-        isDeadBall: hud.phase !== 'IN_RALLY',
-        timeToLandSec: assistOut?.prediction?.flightTimeToLandSec ?? null,
+        isDeadBall: hud.phase !== 'IN_RALLY' || shuttle.isGrounded,
+        timeToLandSec:
+          hud.phase === 'IN_RALLY' && !shuttle.isGrounded
+            ? (assistOut?.prediction?.flightTimeToLandSec ?? null)
+            : null,
       });
+      this.arena.setNetMeshOpacity(
+        computeFirstPersonNetOpacity(Math.abs(this.cameraRig.camera.position.z), isFpv),
+      );
       this.renderer.render(this.scene, this.cameraRig.camera);
     }
 

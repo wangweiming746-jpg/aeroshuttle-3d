@@ -4,6 +4,9 @@ import {
   AXIAL_SPIN_DAMPING,
   COP_OFFSET,
   DRAG_COEFFICIENT,
+  DRAG_FACTOR,
+  FIXED_DT,
+  GRAVITY_MAGNITUDE,
   GRAVITY_VEC,
   REFERENCE_AREA,
   ROTATIONAL_DAMPING_AERO,
@@ -277,4 +280,119 @@ export function rk4StepFreeFlight(
     lastNetContact: state.lastNetContact,
   };
   return rk4StepFreeFlightInto(state, res, dt, options, GLOBAL_PHYSICS_SCRATCHPAD);
+}
+
+export interface TranslationalState {
+  x: number;
+  y: number;
+  z: number;
+  vx: number;
+  vy: number;
+  vz: number;
+}
+
+function singleTranslationalRk4StepInPlace(
+  st: TranslationalState,
+  wx: number,
+  wy: number,
+  wz: number,
+  dt: number,
+  enableSkirtCompression: boolean,
+): void {
+  const dragScale = enableSkirtCompression ? 1 / DRAG_COEFFICIENT : 1;
+
+  // Stage 1
+  const rvx1 = st.vx - wx;
+  const rvy1 = st.vy - wy;
+  const rvz1 = st.vz - wz;
+  const sp1 = Math.sqrt(rvx1 * rvx1 + rvy1 * rvy1 + rvz1 * rvz1);
+  const k1Base =
+    -DRAG_FACTOR * (enableSkirtCompression ? getEffectiveCd(sp1, true) * dragScale : 1) * sp1;
+  const k1vx = k1Base * rvx1;
+  const k1vy = -GRAVITY_MAGNITUDE + k1Base * rvy1;
+  const k1vz = k1Base * rvz1;
+
+  // Stage 2
+  const halfDt = 0.5 * dt;
+  const vx2 = st.vx + halfDt * k1vx;
+  const vy2 = st.vy + halfDt * k1vy;
+  const vz2 = st.vz + halfDt * k1vz;
+  const rvx2 = vx2 - wx;
+  const rvy2 = vy2 - wy;
+  const rvz2 = vz2 - wz;
+  const sp2 = Math.sqrt(rvx2 * rvx2 + rvy2 * rvy2 + rvz2 * rvz2);
+  const k2Base =
+    -DRAG_FACTOR * (enableSkirtCompression ? getEffectiveCd(sp2, true) * dragScale : 1) * sp2;
+  const k2vx = k2Base * rvx2;
+  const k2vy = -GRAVITY_MAGNITUDE + k2Base * rvy2;
+  const k2vz = k2Base * rvz2;
+
+  // Stage 3
+  const vx3 = st.vx + halfDt * k2vx;
+  const vy3 = st.vy + halfDt * k2vy;
+  const vz3 = st.vz + halfDt * k2vz;
+  const rvx3 = vx3 - wx;
+  const rvy3 = vy3 - wy;
+  const rvz3 = vz3 - wz;
+  const sp3 = Math.sqrt(rvx3 * rvx3 + rvy3 * rvy3 + rvz3 * rvz3);
+  const k3Base =
+    -DRAG_FACTOR * (enableSkirtCompression ? getEffectiveCd(sp3, true) * dragScale : 1) * sp3;
+  const k3vx = k3Base * rvx3;
+  const k3vy = -GRAVITY_MAGNITUDE + k3Base * rvy3;
+  const k3vz = k3Base * rvz3;
+
+  // Stage 4
+  const vx4 = st.vx + dt * k3vx;
+  const vy4 = st.vy + dt * k3vy;
+  const vz4 = st.vz + dt * k3vz;
+  const rvx4 = vx4 - wx;
+  const rvy4 = vy4 - wy;
+  const rvz4 = vz4 - wz;
+  const sp4 = Math.sqrt(rvx4 * rvx4 + rvy4 * rvy4 + rvz4 * rvz4);
+  const k4Base =
+    -DRAG_FACTOR * (enableSkirtCompression ? getEffectiveCd(sp4, true) * dragScale : 1) * sp4;
+  const k4vx = k4Base * rvx4;
+  const k4vy = -GRAVITY_MAGNITUDE + k4Base * rvy4;
+  const k4vz = k4Base * rvz4;
+
+  const dt6 = dt / 6;
+  st.x += dt6 * (st.vx + 2 * vx2 + 2 * vx3 + vx4);
+  st.y += dt6 * (st.vy + 2 * vy2 + 2 * vy3 + vy4);
+  st.z += dt6 * (st.vz + 2 * vz2 + 2 * vz3 + vz4);
+  st.vx += dt6 * (k1vx + 2 * k2vx + 2 * k3vx + k4vx);
+  st.vy += dt6 * (k1vy + 2 * k2vy + 2 * k3vy + k4vy);
+  st.vz += dt6 * (k1vz + 2 * k2vz + 2 * k3vz + k4vz);
+}
+
+/**
+ * Zero-allocation scalar RK4 translational step matching `rk4StepFreeFlightInto`
+ * (including exact g = 9.80665, v_T = 6.95, and high-speed substeps) for closed-loop ballistic solving.
+ */
+export function rk4StepTranslationalInPlace(
+  st: TranslationalState,
+  wx: number,
+  wy: number,
+  wz: number,
+  dt: number = FIXED_DT,
+  enableSkirtCompression = false,
+): void {
+  if (dt <= 0) {
+    return;
+  }
+  const speedSq = st.vx * st.vx + st.vy * st.vy + st.vz * st.vz;
+  if (speedSq > 10000) {
+    const qdt = dt * 0.25;
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, qdt, enableSkirtCompression);
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, qdt, enableSkirtCompression);
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, qdt, enableSkirtCompression);
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, qdt, enableSkirtCompression);
+    return;
+  }
+  if (speedSq > 3600) {
+    const hdt = dt * 0.5;
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, hdt, enableSkirtCompression);
+    singleTranslationalRk4StepInPlace(st, wx, wy, wz, hdt, enableSkirtCompression);
+    return;
+  }
+  singleTranslationalRk4StepInPlace(st, wx, wy, wz, dt, enableSkirtCompression);
 }

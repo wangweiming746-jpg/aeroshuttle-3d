@@ -45,6 +45,73 @@ export interface TrueGroundCall {
 
 export type LineJudgeCallType = 'ACCURATE' | 'EDGE_ERROR' | 'EGREGIOUS_BLUNDER';
 
+export type PointReasonCode =
+  | 'LINE_IN'
+  | 'LINE_OUT'
+  | 'NET_HIT'
+  | 'NET_TOUCH'
+  | 'NET_FAULT'
+  | 'SERVICE_FAULT'
+  | 'DOUBLE_HIT'
+  | 'BODY_HIT';
+
+export interface PointEligibilityEvent {
+  reason: PointReasonCode;
+  winnerSide: 'playerA' | 'playerB';
+  isGroundLineCall?: boolean;
+}
+
+export interface LocalChallengeStateInput {
+  phase: string;
+  lastPoint: PointEligibilityEvent | null | undefined;
+  challengesRemaining: Record<'playerA' | 'playerB', number>;
+  alreadyChallengedThisPoint?: boolean;
+}
+
+/**
+ * BWF Hawk-Eye IRS Rule (Fix 2):
+ * ONLY ground line boundary calls (LINE_IN / LINE_OUT) are eligible for Hawk-Eye review.
+ * Net hits, net touches, service height/box faults, double hits, and body hits are strictly excluded.
+ */
+export function isHawkEyeEligibleCall(
+  pointEvent: PointEligibilityEvent | null | undefined,
+): boolean {
+  if (!pointEvent) {
+    return false;
+  }
+  if (pointEvent.reason !== 'LINE_IN' && pointEvent.reason !== 'LINE_OUT') {
+    return false;
+  }
+  return pointEvent.isGroundLineCall !== false;
+}
+
+/**
+ * BWF Hawk-Eye Challenge Eligibility Gate (Fix 5):
+ * Challenge UI & requests are strictly restricted to:
+ *  1. Eligible LINE_IN / LINE_OUT call
+ *  2. Losing side only (winnerSide !== localSide)
+ *  3. Remaining challenges >= 1
+ *  4. Active CHALLENGE_WINDOW / HAWKEYE_WINDOW phase
+ */
+export function canLocalPlayerChallenge(
+  state: LocalChallengeStateInput,
+  localSide: 'playerA' | 'playerB',
+): boolean {
+  if (state.phase !== 'CHALLENGE_WINDOW' && state.phase !== 'HAWKEYE_WINDOW') {
+    return false;
+  }
+  if (state.alreadyChallengedThisPoint) {
+    return false;
+  }
+  if (!isHawkEyeEligibleCall(state.lastPoint)) {
+    return false;
+  }
+  if (state.lastPoint!.winnerSide === localSide) {
+    return false;
+  }
+  return (state.challengesRemaining[localSide] ?? 0) > 0;
+}
+
 export interface LineJudgeCallResult extends TrueGroundCall {
   calledInBounds: boolean;
   wasLineJudgeError: boolean;

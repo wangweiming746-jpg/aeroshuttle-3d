@@ -1,1 +1,8 @@
-export { SpatialAudioEngine, type SpatialAudioEvent } from './SpatialAudioEngine.js';
+export {
+  SpatialAudioEngine,
+  buildHallImpulseProfile,
+  computeHitAcousticProfile,
+  computeSpatialWetMix,
+  type HitAcousticProfile,
+  type SpatialAudioEvent,
+} from './SpatialAudioEngine.js';

@@ -329,10 +329,10 @@ export function stepPlayerFootwork(
     }
   }
 
-  // Horizontal integration & half-court boundaries
+  // Horizontal integration & half-court boundaries (enforce >= 0.42 m net clearance)
   next.position.x = clamp(next.position.x + next.velocity.x * dt, -3.75, 3.75);
-  const minZ = next.side === -1 ? -7.4 : 0.28;
-  const maxZ = next.side === -1 ? -0.28 : 7.4;
+  const minZ = next.side === -1 ? -7.4 : 0.42;
+  const maxZ = next.side === -1 ? -0.42 : 7.4;
   next.position.z = clamp(next.position.z + next.velocity.z * dt, minZ, maxZ);
 
   // Dual-layer Stamina update

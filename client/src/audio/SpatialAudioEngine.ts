@@ -4,6 +4,7 @@ export type SpatialAudioEvent =
   | { type: 'hit'; pos: Vec3; quality: HitQuality; speedMs: number; shotCategory?: ShotCategory }
   | { type: 'squeak'; pos: Vec3; intensity: number }
   | { type: 'net'; pos: Vec3; kind: 'mesh' | 'net_cord' | 'post' }
+  | { type: 'floor_drop'; pos: Vec3 }
   | { type: 'hawkeye_start' }
   | { type: 'point'; winnerIsMe: boolean }
   | { type: 'verdict'; inBounds: boolean };
@@ -19,28 +20,59 @@ const GENTLE_NET_CATEGORIES: ReadonlySet<ShotCategory> = new Set([
 export interface HitAcousticProfile {
   isFrameHit: boolean;
   isGentleNet: boolean;
-  // Layer 1: High-tension string crack + downward string ping (0–20 ms)
+  usesSineSweep: false;
+  // Physical 3-band non-harmonic bandpass noise resonators (0.3 ms attack, 6–12 ms decay)
+  resonatorBandsHz: [number, number, number];
+  resonatorGains: [number, number, number];
+  resonatorQs: [number, number, number];
+  resonatorDecayMs: number;
+  // Fixed low-freq cork body thump (155–220 Hz, 16–22 ms decay, zero pitch sweep)
+  corkFreqHz: number;
+  corkDecayMs: number;
+  corkGain: number;
+  // Feather high-frequency air rush (4.8–9.2 kHz, 4–40 ms) + swing airflow (300–850 Hz)
+  featherRushGain: number;
+  featherRushMs: number;
+  whooshGain: number;
+  whooshStartHz: number;
+  whooshEndHz: number;
+  // Hall IR metadata
+  hallIrDurationSec: 0.85;
+  earlyReflectionMs: readonly [11, 22, 36, 52];
+  reverbSendGain: number;
+  // Backward-compatible summary fields for acoustic contrast assertions
   crackGain: number;
   crackFreqHz: number;
   crackQ: number;
   pingGain: number;
   pingStartHz: number;
   pingEndHz: number;
-  // Layer 2: Cork low-frequency punch (0–38 ms)
-  corkGain: number;
   corkStartHz: number;
   corkEndHz: number;
-  // Layer 3: Swing aerodynamic whoosh (350–1500 Hz sweep)
-  whooshGain: number;
-  whooshStartHz: number;
-  whooshEndHz: number;
-  // Layer 4: Indoor hall reverb wet send ratio
-  reverbSendGain: number;
+}
+
+export interface HallImpulseProfile {
+  durationSec: number;
+  earlyReflectionMs: readonly [number, number, number, number];
+  tailLowpassHz: number;
+}
+
+export function buildHallImpulseProfile(): HallImpulseProfile {
+  return {
+    durationSec: 0.85,
+    earlyReflectionMs: [11, 22, 36, 52],
+    tailLowpassHz: 3200,
+  };
+}
+
+export function computeSpatialWetMix(distanceM: number): number {
+  const t = Math.max(0, Math.min(1, (distanceM - 2) / 14));
+  return 0.16 + t * 0.16; // 16% near -> 32% far
 }
 
 /**
- * Computes deterministic 4-layer acoustic synthesis parameters so heavy smashes,
- * clears, gentle net touches, off-center hits, and frame mishits differ unmistakably.
+ * Computes physical non-harmonic 3-band resonator + fixed cork thump + feather air rush parameters.
+ * Zero downward sine-sweep oscillators are used.
  */
 export function computeHitAcousticProfile(
   quality: HitQuality,
@@ -51,24 +83,36 @@ export function computeHitAcousticProfile(
   const isGentle = Boolean(
     shotCategory && GENTLE_NET_CATEGORIES.has(shotCategory) && speedMs < 24,
   );
+  const hall = buildHallImpulseProfile();
 
   if (quality === 'frame_hit') {
     return {
       isFrameHit: true,
       isGentleNet: false,
-      crackGain: 0.36,
-      crackFreqHz: 3900,
-      crackQ: 8.5,
-      pingGain: 0.42,
-      pingStartHz: 2650,
-      pingEndHz: 1850,
+      usesSineSweep: false,
+      resonatorBandsHz: [680, 2650, 4800],
+      resonatorGains: [0.34, 0.56, 0.36],
+      resonatorQs: [9.5, 9.5, 8.2],
+      resonatorDecayMs: 9,
+      corkFreqHz: 158,
+      corkDecayMs: 16,
       corkGain: 0.14,
-      corkStartHz: 150,
-      corkEndHz: 75,
+      featherRushGain: 0.08 * energy,
+      featherRushMs: 12,
       whooshGain: 0.12 * energy,
       whooshStartHz: 320,
-      whooshEndHz: 920,
-      reverbSendGain: 0.12,
+      whooshEndHz: 780,
+      hallIrDurationSec: 0.85,
+      earlyReflectionMs: hall.earlyReflectionMs as [11, 22, 36, 52],
+      reverbSendGain: 0.16,
+      crackGain: 0.36,
+      crackFreqHz: 4800,
+      crackQ: 9.5,
+      pingGain: 0.42,
+      pingStartHz: 2650,
+      pingEndHz: 2650,
+      corkStartHz: 158,
+      corkEndHz: 158,
     };
   }
 
@@ -76,19 +120,30 @@ export function computeHitAcousticProfile(
     return {
       isFrameHit: false,
       isGentleNet: true,
-      crackGain: 0.24,
-      crackFreqHz: 2450,
-      crackQ: 2.8,
-      pingGain: 0.16,
-      pingStartHz: 780,
-      pingEndHz: 420,
+      usesSineSweep: false,
+      resonatorBandsHz: [410, 1280, 3200],
+      resonatorGains: [0.14, 0.22, 0.12],
+      resonatorQs: [4.2, 5.4, 3.8],
+      resonatorDecayMs: 6.5,
+      corkFreqHz: 168,
+      corkDecayMs: 17,
       corkGain: 0.18,
-      corkStartHz: 165,
-      corkEndHz: 85,
+      featherRushGain: 0.04,
+      featherRushMs: 5,
       whooshGain: 0.05,
-      whooshStartHz: 320,
-      whooshEndHz: 680,
-      reverbSendGain: 0.08,
+      whooshStartHz: 300,
+      whooshEndHz: 620,
+      hallIrDurationSec: 0.85,
+      earlyReflectionMs: hall.earlyReflectionMs as [11, 22, 36, 52],
+      reverbSendGain: 0.16,
+      crackGain: 0.22,
+      crackFreqHz: 3200,
+      crackQ: 3.8,
+      pingGain: 0.14,
+      pingStartHz: 1280,
+      pingEndHz: 1280,
+      corkStartHz: 168,
+      corkEndHz: 168,
     };
   }
 
@@ -99,51 +154,76 @@ export function computeHitAcousticProfile(
     speedMs >= 78;
 
   if (quality === 'sweet_spot') {
+    const crackGain = Math.min(1.15, (isHeavyAttack ? 0.98 : 0.78) * Math.max(0.75, energy));
+    const corkGain = Math.min(1.15, (isHeavyAttack ? 0.96 : 0.72) * Math.max(0.7, energy));
+    const rushMs = Math.round(Math.max(8, Math.min(40, (speedMs / 105) * 36)));
     return {
       isFrameHit: false,
       isGentleNet: false,
-      crackGain: Math.min(1.15, (isHeavyAttack ? 0.98 : 0.78) * Math.max(0.75, energy)),
-      crackFreqHz: isHeavyAttack ? 4100 : 3400,
-      crackQ: isHeavyAttack ? 2.1 : 1.75,
-      pingGain: isHeavyAttack ? 0.56 : 0.34,
-      pingStartHz: isHeavyAttack ? 1180 : 1040,
-      pingEndHz: 440,
-      corkGain: Math.min(1.15, (isHeavyAttack ? 0.96 : 0.72) * Math.max(0.7, energy)),
-      corkStartHz: isHeavyAttack ? 200 : 185,
-      corkEndHz: 80,
+      usesSineSweep: false,
+      resonatorBandsHz: isHeavyAttack ? [430, 1380, 4450] : [420, 1340, 3850],
+      resonatorGains: [0.46 * energy, 0.82 * energy, crackGain],
+      resonatorQs: isHeavyAttack ? [5.5, 7.5, 4.2] : [4.8, 6.6, 3.8],
+      resonatorDecayMs: isHeavyAttack ? 8.5 : 10.5,
+      corkFreqHz: isHeavyAttack ? 210 : 186,
+      corkDecayMs: isHeavyAttack ? 21 : 19,
+      corkGain,
+      featherRushGain: Math.min(0.42, (isHeavyAttack ? 0.34 : 0.22) * energy),
+      featherRushMs: rushMs,
       whooshGain: Math.min(0.45, (isHeavyAttack ? 0.34 : 0.22) * energy),
-      whooshStartHz: 350,
-      whooshEndHz: isHeavyAttack ? 1500 : 1180,
-      reverbSendGain: isHeavyAttack ? 0.24 : 0.16,
+      whooshStartHz: 310,
+      whooshEndHz: isHeavyAttack ? 850 : 720,
+      hallIrDurationSec: 0.85,
+      earlyReflectionMs: hall.earlyReflectionMs as [11, 22, 36, 52],
+      reverbSendGain: isHeavyAttack ? 0.28 : 0.2,
+      crackGain,
+      crackFreqHz: isHeavyAttack ? 4450 : 3850,
+      crackQ: isHeavyAttack ? 4.2 : 3.8,
+      pingGain: 0.42 * energy,
+      pingStartHz: 1380,
+      pingEndHz: 1380,
+      corkStartHz: isHeavyAttack ? 210 : 186,
+      corkEndHz: isHeavyAttack ? 210 : 186,
     };
   }
 
-  // off_center
+  // off_center: slightly damped upper band, wooden/dull mid-focus
   return {
     isFrameHit: false,
     isGentleNet: false,
-    crackGain: 0.38 * energy,
-    crackFreqHz: 1650,
-    crackQ: 1.4,
-    pingGain: 0.14,
-    pingStartHz: 640,
-    pingEndHz: 340,
+    usesSineSweep: false,
+    resonatorBandsHz: [390, 1180, 2900],
+    resonatorGains: [0.32 * energy, 0.44 * energy, 0.28 * energy],
+    resonatorQs: [3.6, 4.5, 3.0],
+    resonatorDecayMs: 11.5,
+    corkFreqHz: 175,
+    corkDecayMs: 18,
     corkGain: 0.48 * energy,
-    corkStartHz: 175,
-    corkEndHz: 82,
+    featherRushGain: 0.14 * energy,
+    featherRushMs: 16,
     whooshGain: 0.18 * energy,
-    whooshStartHz: 340,
-    whooshEndHz: 980,
-    reverbSendGain: 0.12,
+    whooshStartHz: 300,
+    whooshEndHz: 680,
+    hallIrDurationSec: 0.85,
+    earlyReflectionMs: hall.earlyReflectionMs as [11, 22, 36, 52],
+    reverbSendGain: 0.18,
+    crackGain: 0.38 * energy,
+    crackFreqHz: 2900,
+    crackQ: 3.0,
+    pingGain: 0.14,
+    pingStartHz: 1180,
+    pingEndHz: 1180,
+    corkStartHz: 175,
+    corkEndHz: 175,
   };
 }
 
 /**
- * 4-Layer Procedural Web Audio API 3D HRTF Spatial Audio Synthesizer:
- * 1) High-tension string crack + downward tension ping (2.6–5.4 kHz + 1180->440 Hz)
- * 2) Cork low-frequency body impact (200->80 Hz)
- * 3) Speed-linked swing whoosh (350->1500 Hz)
- * 4) Indoor badminton hall Convolver reverb (0.38 s IR, 14% wet mix)
+ * Physical Acoustic Badminton Audio Engine:
+ * 1) 3 parallel high-Q bandpass noise resonators (430 Hz, 1380 Hz, 3.6-5.2 kHz; 0.3 ms attack, 6-12 ms decay, ±4% jitter)
+ * 2) Ultra-short fixed low-freq cork thump (155-220 Hz, 16-22 ms, zero sine sweeps)
+ * 3) Swing airflow whoosh (300-850 Hz) + feather air rush (4.8-9.2 kHz, 4-40 ms)
+ * 4) Stereo/HRTF panning + distance air HF rolloff + 0.85 s dual-stage Hall IR (11/22/36/52 ms early reflections)
  */
 export class SpatialAudioEngine {
   private ctx: AudioContext | null = null;
@@ -154,6 +234,7 @@ export class SpatialAudioEngine {
   private volume = 0.75;
   private muted = false;
   private lastSqueakTimeMs = 0;
+  private listenerPos: Vec3 = { x: 0, y: 1.65, z: -6.5 };
 
   public unlock(): void {
     if (typeof window === 'undefined') {
@@ -173,10 +254,11 @@ export class SpatialAudioEngine {
       this.noiseBuffer = this.buildNoiseBuffer(this.ctx);
 
       try {
+        const hallProfile = buildHallImpulseProfile();
         this.reverbNode = this.ctx.createConvolver();
-        this.reverbNode.buffer = this.buildHallImpulseBuffer(this.ctx, 0.38);
+        this.reverbNode.buffer = this.buildHallImpulseBuffer(this.ctx, hallProfile.durationSec);
         this.reverbWetGain = this.ctx.createGain();
-        this.reverbWetGain.gain.value = 0.14;
+        this.reverbWetGain.gain.value = 0.24;
         this.reverbNode.connect(this.reverbWetGain);
         this.reverbWetGain.connect(this.masterGain);
       } catch {
@@ -212,16 +294,32 @@ export class SpatialAudioEngine {
   }
 
   private buildHallImpulseBuffer(ctx: AudioContext, durationSec: number): AudioBuffer {
-    const length = Math.max(256, Math.floor(ctx.sampleRate * durationSec));
-    const buffer = ctx.createBuffer(2, length, ctx.sampleRate);
+    const sr = ctx.sampleRate;
+    const length = Math.max(256, Math.floor(sr * durationSec));
+    const buffer = ctx.createBuffer(2, length, sr);
+    const earlyMs = [11, 22, 36, 52];
+    const earlyAmps = [0.68, 0.52, 0.38, 0.26];
+    // 1-pole < 3.2 kHz lowpass RC coefficient for air absorption in hall tail
+    const dt = 1 / sr;
+    const rc = 1 / (2 * Math.PI * 3200);
+    const lpAlpha = dt / (rc + dt);
+
     for (let ch = 0; ch < 2; ch++) {
       const data = buffer.getChannelData(ch);
+      let lpState = 0;
       for (let i = 0; i < length; i++) {
-        const tNorm = i / length;
-        const decay = Math.exp(-5.4 * tNorm);
-        // Subtle early reflection boost + diffuse hall tail
-        const early = i < ctx.sampleRate * 0.03 ? 1.15 : 0.72;
-        data[i] = (Math.random() * 2 - 1) * decay * early;
+        const tSec = i / sr;
+        const decay = Math.exp(-4.6 * tSec);
+        const white = (Math.random() * 2 - 1) * decay * 0.42;
+        lpState = lpState + lpAlpha * (white - lpState);
+        data[i] = tSec < 0.055 ? lpState * 0.35 : lpState;
+      }
+      // Inject 4 discrete indoor early reflections (floor 11 ms, side walls 22 ms, ceiling 36 ms, rear 52 ms)
+      for (let e = 0; e < earlyMs.length; e++) {
+        const jitterSamples = ch === 1 ? e * 7 - 5 : 0;
+        const idx = Math.max(1, Math.min(length - 1, Math.round((earlyMs[e] / 1000) * sr) + jitterSamples));
+        const sign = e % 2 === ch ? 1 : -1;
+        data[idx] += sign * earlyAmps[e];
       }
     }
     return buffer;
@@ -255,6 +353,7 @@ export class SpatialAudioEngine {
   }
 
   public updateListener(pos: Vec3, forward: Vec3, up: Vec3): void {
+    this.listenerPos = { x: pos.x, y: pos.y, z: pos.z };
     if (!this.ctx || this.ctx.state !== 'running') {
       return;
     }
@@ -275,10 +374,22 @@ export class SpatialAudioEngine {
     }
   }
 
-  private createHrtfPanner(pos: Vec3, reverbSend = 0): PannerNode | null {
+  private createHrtfPanner(pos: Vec3, reverbSend = 0): AudioNode | null {
     if (!this.ctx || !this.masterGain) {
       return null;
     }
+    const dist = Math.hypot(
+      pos.x - this.listenerPos.x,
+      pos.y - this.listenerPos.y,
+      pos.z - this.listenerPos.z,
+    );
+    const dynamicWet = reverbSend > 0 ? computeSpatialWetMix(dist) * (reverbSend / 0.24) : 0;
+
+    // Distance air absorption lowpass rolloff (20 kHz near -> 6.5 kHz far court)
+    const airLp = this.ctx.createBiquadFilter();
+    airLp.type = 'lowpass';
+    airLp.frequency.value = Math.max(6200, 19500 - dist * 850);
+
     const panner = this.ctx.createPanner();
     panner.panningModel = 'HRTF';
     panner.distanceModel = 'inverse';
@@ -293,14 +404,15 @@ export class SpatialAudioEngine {
     } else {
       panner.setPosition(pos.x, pos.y, pos.z);
     }
+    airLp.connect(panner);
     panner.connect(this.masterGain);
-    if (reverbSend > 0 && this.reverbNode) {
+    if (dynamicWet > 0 && this.reverbNode) {
       const sendGain = this.ctx.createGain();
-      sendGain.gain.value = reverbSend;
+      sendGain.gain.value = Math.min(0.45, Math.max(0.12, dynamicWet));
       panner.connect(sendGain);
       sendGain.connect(this.reverbNode);
     }
-    return panner;
+    return airLp;
   }
 
   public dispatchEvent(evt: SpatialAudioEvent): void {
@@ -313,6 +425,9 @@ export class SpatialAudioEngine {
         break;
       case 'net':
         this.playNetContact(evt.pos, evt.kind);
+        break;
+      case 'floor_drop':
+        this.playFloorDrop(evt.pos);
         break;
       case 'hawkeye_start':
         this.playHawkEyeScanCue();
@@ -327,7 +442,10 @@ export class SpatialAudioEngine {
   }
 
   /**
-   * 4-Layer Physical Acoustic Racket Hit Synthesis
+   * Physical Acoustic Racket Hit Synthesis (Zero downward sine-sweeps):
+   *  - 3 parallel non-harmonic high-Q bandpass noise resonators (±4% jitter, 0.3 ms attack, 6–12 ms decay)
+   *  - Ultra-short fixed low-frequency cork body thump (155–220 Hz, 16–22 ms decay)
+   *  - Swing airflow (300–850 Hz) + high-speed feather air rush (4.8–9.2 kHz, 4–40 ms)
    */
   public playRacketHit(
     pos: Vec3,
@@ -339,66 +457,106 @@ export class SpatialAudioEngine {
       return;
     }
     const prof = computeHitAcousticProfile(quality, speedMs, shotCategory);
-    const panner = this.createHrtfPanner(pos, prof.reverbSendGain);
-    if (!panner) return;
+    const outNode = this.createHrtfPanner(pos, prof.reverbSendGain);
+    if (!outNode) return;
 
     const now = this.ctx.currentTime;
+    const decaySec = prof.resonatorDecayMs / 1000;
 
-    // Layer 1A: High-tension string crack (2.6–5.4 kHz high-Q bandpass noise, 0–22 ms)
-    const crackNoise = this.ctx.createBufferSource();
-    crackNoise.buffer = this.noiseBuffer;
-    const crackBp = this.ctx.createBiquadFilter();
-    crackBp.type = 'bandpass';
-    crackBp.frequency.setValueAtTime(prof.crackFreqHz, now);
-    crackBp.Q.value = prof.crackQ;
-    const crackGain = this.ctx.createGain();
-    crackGain.gain.setValueAtTime(Math.max(0.001, prof.crackGain), now);
-    crackGain.gain.exponentialRampToValueAtTime(0.001, now + 0.026);
-    crackNoise.connect(crackBp).connect(crackGain).connect(panner);
-    crackNoise.start(now);
-    crackNoise.stop(now + 0.032);
+    // 1. 3 parallel non-harmonic high-Q bandpass noise resonators (with ±4% per-hit micro-jitter)
+    for (let b = 0; b < 3; b++) {
+      const freqJitter = 1 + (Math.random() * 2 - 1) * 0.04;
+      const gainJitter = 1 + (Math.random() * 2 - 1) * 0.04;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(prof.resonatorBandsHz[b] * freqJitter, now);
+      bp.Q.value = prof.resonatorQs[b];
 
-    // Layer 1B: String tension harmonic ping (1180 Hz -> 440 Hz fast drop)
-    const pingOsc = this.ctx.createOscillator();
-    pingOsc.type = prof.isFrameHit ? 'triangle' : 'sine';
-    pingOsc.frequency.setValueAtTime(prof.pingStartHz, now);
-    pingOsc.frequency.exponentialRampToValueAtTime(prof.pingEndHz, now + 0.024);
-    const pingGain = this.ctx.createGain();
-    pingGain.gain.setValueAtTime(Math.max(0.001, prof.pingGain), now);
-    pingGain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
-    pingOsc.connect(pingGain).connect(panner);
-    pingOsc.start(now);
-    pingOsc.stop(now + 0.032);
+      const g = this.ctx.createGain();
+      const peak = Math.max(0.002, prof.resonatorGains[b] * gainJitter);
+      g.gain.setValueAtTime(0.0005, now);
+      g.gain.linearRampToValueAtTime(peak, now + 0.0003); // 0.3 ms crisp transient attack
+      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.0003 + decaySec);
 
-    // Layer 2: Cork low-frequency punch (200 Hz -> 80 Hz, 0–38 ms)
+      src.connect(bp).connect(g).connect(outNode);
+      src.start(now, Math.random() * 0.05);
+      src.stop(now + decaySec + 0.012);
+    }
+
+    // 2. Fixed low-frequency cork body thump (155–220 Hz, 16–22 ms decay, NO downward pitch sweep)
     const corkOsc = this.ctx.createOscillator();
     corkOsc.type = 'triangle';
-    corkOsc.frequency.setValueAtTime(prof.corkStartHz, now);
-    corkOsc.frequency.exponentialRampToValueAtTime(prof.corkEndHz, now + 0.038);
+    corkOsc.frequency.setValueAtTime(prof.corkFreqHz * (1 + (Math.random() * 2 - 1) * 0.04), now);
+    const corkLp = this.ctx.createBiquadFilter();
+    corkLp.type = 'lowpass';
+    corkLp.frequency.value = 480;
     const corkGain = this.ctx.createGain();
-    corkGain.gain.setValueAtTime(Math.max(0.001, prof.corkGain), now);
-    corkGain.gain.exponentialRampToValueAtTime(0.001, now + 0.044);
-    corkOsc.connect(corkGain).connect(panner);
+    const corkSec = prof.corkDecayMs / 1000;
+    corkGain.gain.setValueAtTime(0.001, now);
+    corkGain.gain.linearRampToValueAtTime(Math.max(0.01, prof.corkGain), now + 0.0008);
+    corkGain.gain.exponentialRampToValueAtTime(0.0008, now + corkSec);
+    corkOsc.connect(corkLp).connect(corkGain).connect(outNode);
     corkOsc.start(now);
-    corkOsc.stop(now + 0.048);
+    corkOsc.stop(now + corkSec + 0.008);
 
-    // Layer 3: Swing aerodynamic whoosh (swept 350 Hz -> 1500 Hz bandpass)
-    if (prof.whooshGain > 0.03) {
+    // 3A. Swing airflow noise (300–850 Hz)
+    if (prof.whooshGain > 0.025) {
       const whoosh = this.ctx.createBufferSource();
       whoosh.buffer = this.noiseBuffer;
       const wBp = this.ctx.createBiquadFilter();
       wBp.type = 'bandpass';
-      wBp.frequency.setValueAtTime(prof.whooshStartHz, now);
-      wBp.frequency.exponentialRampToValueAtTime(prof.whooshEndHz, now + 0.075);
-      wBp.Q.value = 1.6;
+      wBp.frequency.setValueAtTime((prof.whooshStartHz + prof.whooshEndHz) * 0.5, now);
+      wBp.Q.value = 1.1;
       const wGain = this.ctx.createGain();
-      wGain.gain.setValueAtTime(0.001, now);
-      wGain.gain.linearRampToValueAtTime(prof.whooshGain, now + 0.015);
-      wGain.gain.exponentialRampToValueAtTime(0.001, now + 0.082);
-      whoosh.connect(wBp).connect(wGain).connect(panner);
-      whoosh.start(now);
-      whoosh.stop(now + 0.09);
+      wGain.gain.setValueAtTime(0.0008, now);
+      wGain.gain.linearRampToValueAtTime(prof.whooshGain, now + 0.012);
+      wGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.068);
+      whoosh.connect(wBp).connect(wGain).connect(outNode);
+      whoosh.start(now, Math.random() * 0.05);
+      whoosh.stop(now + 0.075);
     }
+
+    // 3B. Feather high-frequency air rush (4.8–9.2 kHz, 4–40 ms scaled by speed)
+    if (prof.featherRushGain > 0.02) {
+      const rush = this.ctx.createBufferSource();
+      rush.buffer = this.noiseBuffer;
+      const rBp = this.ctx.createBiquadFilter();
+      rBp.type = 'bandpass';
+      rBp.frequency.setValueAtTime(6400 + Math.min(2400, speedMs * 24), now);
+      rBp.Q.value = 1.4;
+      const rushSec = Math.max(0.004, Math.min(0.04, prof.featherRushMs / 1000));
+      const rGain = this.ctx.createGain();
+      rGain.gain.setValueAtTime(0.0008, now);
+      rGain.gain.linearRampToValueAtTime(prof.featherRushGain, now + 0.002);
+      rGain.gain.exponentialRampToValueAtTime(0.0008, now + rushSec + 0.006);
+      rush.connect(rBp).connect(rGain).connect(outNode);
+      rush.start(now, Math.random() * 0.06);
+      rush.stop(now + rushSec + 0.012);
+    }
+  }
+
+  public playFloorDrop(pos: Vec3): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
+      return;
+    }
+    const outNode = this.createHrtfPanner({ x: pos.x, y: 0.02, z: pos.z }, 0.14);
+    if (!outNode) return;
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.setValueAtTime(290, now);
+    bp.Q.value = 3.2;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.001);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
+    src.connect(bp).connect(g).connect(outNode);
+    src.start(now);
+    src.stop(now + 0.034);
   }
 
   /**
@@ -465,29 +623,33 @@ export class SpatialAudioEngine {
       return;
     }
 
-    const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(kind === 'net_cord' ? 340 : 195, now);
-    osc.frequency.exponentialRampToValueAtTime(122, now + 0.14);
-    const og = this.ctx.createGain();
-    og.gain.setValueAtTime(0.38, now);
-    og.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
-    osc.connect(og).connect(panner);
-    osc.start(now);
-    osc.stop(now + 0.16);
-
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
+    const cordBp = this.ctx.createBiquadFilter();
+    cordBp.type = 'bandpass';
+    cordBp.frequency.value = kind === 'net_cord' ? 320 : 195;
+    cordBp.Q.value = 6.5;
+    const og = this.ctx.createGain();
+    og.gain.setValueAtTime(0.001, now);
+    og.gain.linearRampToValueAtTime(0.32, now + 0.001);
+    og.gain.exponentialRampToValueAtTime(0.001, now + 0.075);
+    noise.connect(cordBp).connect(og).connect(panner);
+
+    const meshNoise = this.ctx.createBufferSource();
+    meshNoise.buffer = this.noiseBuffer;
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = 1400;
-    bp.Q.value = 1.4;
+    bp.frequency.value = 1650;
+    bp.Q.value = 1.8;
     const ng = this.ctx.createGain();
     ng.gain.setValueAtTime(0.22, now);
-    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
-    noise.connect(bp).connect(ng).connect(panner);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.065);
+    meshNoise.connect(bp).connect(ng).connect(panner);
+
     noise.start(now);
-    noise.stop(now + 0.1);
+    noise.stop(now + 0.085);
+    meshNoise.start(now, 0.02);
+    meshNoise.stop(now + 0.075);
   }
 
   public playHawkEyeScanCue(): void {

@@ -215,6 +215,8 @@ export class ShuttlecockMesh {
         })
       : new THREE.MeshStandardMaterial({
           color: 0xf4f1e8,
+          emissive: 0x3b362b,
+          emissiveIntensity: 0.16,
           roughness: 0.62,
           metalness: 0.0,
           transparent: false,
@@ -275,6 +277,8 @@ export class ShuttlecockMesh {
         })
       : new THREE.MeshStandardMaterial({
           color: 0xfcfbf7,
+          emissive: 0x2b303a,
+          emissiveIntensity: 0.12,
           roughness: 0.85,
           metalness: 0.0,
           side: THREE.DoubleSide,
@@ -288,6 +292,7 @@ export class ShuttlecockMesh {
           color: 0xffffff,
           roughness: 0.9,
           metalness: 0.0,
+          side: THREE.DoubleSide,
           transparent: false,
           depthWrite: true,
         });
@@ -314,8 +319,14 @@ export class ShuttlecockMesh {
     this.collarMesh.castShadow = !isGhost;
     bodyOffsetGroup.add(this.collarMesh);
 
-    const trimRingGeo = new THREE.TorusGeometry(CORK_RADIUS * 0.96 + 0.0002, 0.00035, 8, 36);
-    trimRingGeo.rotateX(Math.PI * 0.5);
+    const trimRingGeo = new THREE.CylinderGeometry(
+      CORK_RADIUS * 0.96 + 0.0004,
+      CORK_RADIUS * 0.96 + 0.0004,
+      0.0009,
+      36,
+      1,
+      true,
+    );
     this.geometries.push(trimRingGeo);
     const trimRing = new THREE.Mesh(trimRingGeo, goldAccentMat);
     trimRing.position.y = CORK_TOTAL_HEIGHT - COLLAR_HEIGHT;
@@ -409,16 +420,17 @@ export class ShuttlecockMesh {
     ];
 
     for (const spec of ringSpecs) {
-      const torusGeo = new THREE.TorusGeometry(
+      const bandGeo = new THREE.CylinderGeometry(
         spec.radius,
-        BWF_SHUTTLE_GEOM.THREAD_DIAMETER * 0.5,
-        10,
+        spec.radius,
+        BWF_SHUTTLE_GEOM.THREAD_DIAMETER * 1.15,
         32,
+        1,
+        true,
       );
-      torusGeo.rotateX(Math.PI * 0.5);
-      this.geometries.push(torusGeo);
+      this.geometries.push(bandGeo);
 
-      const ringMesh = new THREE.Mesh(torusGeo, threadMat);
+      const ringMesh = new THREE.Mesh(bandGeo, threadMat);
       ringMesh.name = spec.name;
       ringMesh.userData.part = 'binding_ring';
       ringMesh.position.y = CORK_TOTAL_HEIGHT + spec.yOffset;

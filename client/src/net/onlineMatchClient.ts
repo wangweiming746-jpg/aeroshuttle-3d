@@ -6,6 +6,7 @@ import {
   NORMAL_REACH,
   UNIVERSAL_CHARGE_FULL_SEC,
   Vec3Math,
+  canLocalPlayerChallenge,
   cloneGameBalanceConfig,
   computeContactSweetSpotOffset,
   createPlayerState,
@@ -42,6 +43,7 @@ import {
   type PlayerMoveInput,
   type PlayerSlotId,
   type PlayerState,
+  type PointEligibilityEvent,
   type RoomAssistPolicy,
   type RoomPlayerMeta,
   type RoomRuleOptions,
@@ -108,6 +110,7 @@ export interface OnlineHUDState {
   pointBanner: string | null;
   intervalBanner: string | null;
   matchWinner: CompetitorId | null;
+  lastPoint: PointEligibilityEvent | null;
   lastLineCall: LineJudgeCallResult | null;
   hawkEyeReplay: HawkEyeReplayState | null;
   humanBurstStamina: number;
@@ -525,7 +528,10 @@ export class OnlineMatchClient {
     if (snap.phase !== 'HAWKEYE_REPLAY') {
       this.hawkEyeReplay = null;
     }
-    if (prevPhase !== snap.phase && snap.phase === 'CHALLENGE_WINDOW') {
+    if (
+      prevPhase !== snap.phase &&
+      (snap.phase === 'CHALLENGE_WINDOW' || snap.phase === 'POINT_SCORED')
+    ) {
       this.trailPoints.length = 0;
       const winnerIsMe =
         snap.scores[this.mySlot] > prevMyScore || snap.gamesWon[this.mySlot] > prevMyGames;
@@ -674,7 +680,13 @@ export class OnlineMatchClient {
     }
 
     const phase = this.latestSnapshot?.phase ?? 'WAITING_FOR_OPPONENT';
-    if (phase === 'WAITING_FOR_OPPONENT' || phase === 'CHALLENGE_WINDOW' || phase === 'INTERVAL' || phase === 'MATCH_OVER') {
+    if (
+      phase === 'WAITING_FOR_OPPONENT' ||
+      phase === 'POINT_SCORED' ||
+      phase === 'CHALLENGE_WINDOW' ||
+      phase === 'INTERVAL' ||
+      phase === 'MATCH_OVER'
+    ) {
       this.updateInterpolatedRemotePlayers(nowMs);
       return;
     }
@@ -1168,11 +1180,23 @@ export class OnlineMatchClient {
       windZ: snap?.windZ ?? 1.2,
       rallyCount: snap?.rallyCount ?? 0,
       challengeWindowSecRemaining: snap?.challengeWindowSecRemaining ?? 0,
-      canMyChallenge: snap ? snap.canChallenge[this.mySlot] : false,
+      canMyChallenge: snap
+        ? snap.lastPoint
+          ? canLocalPlayerChallenge(
+              {
+                phase: snap.phase,
+                lastPoint: snap.lastPoint,
+                challengesRemaining: snap.challengesRemaining,
+              },
+              this.mySlot,
+            ) && snap.canChallenge[this.mySlot]
+          : snap.canChallenge[this.mySlot]
+        : false,
       lineJudgeAnnouncement: snap?.lineJudgeAnnouncement ?? null,
       pointBanner: snap?.pointBanner ?? (this.roomCode ? '等待球員加入房間…' : '連線至伺服器中…'),
       intervalBanner: snap?.intervalBanner ?? null,
       matchWinner: snap?.matchWinner ?? null,
+      lastPoint: snap?.lastPoint ?? null,
       lastLineCall: snap?.lastLineCall ?? null,
       hawkEyeReplay: this.hawkEyeReplay ? { ...this.hawkEyeReplay } : null,
       humanBurstStamina: this.localPlayer.burstStamina,

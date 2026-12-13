@@ -5,13 +5,8 @@ import type { TouchInputController, TouchVisualState } from '../input/TouchInput
 export interface TouchControlsOverlayProps {
   controller: TouchInputController;
   isServeTurn: boolean;
-  inChallengeWindow: boolean;
-  canChallenge: boolean;
-  challengesRemaining: number;
   onUnlockAudio: () => void;
   onTriggerHaptic?: (style: 'light' | 'medium' | 'heavy') => void;
-  onChallenge: () => void;
-  onSkipWait: () => void;
 }
 
 const INITIAL_VISUAL: TouchVisualState = {
@@ -27,13 +22,8 @@ const INITIAL_VISUAL: TouchVisualState = {
 export function TouchControlsOverlay({
   controller,
   isServeTurn,
-  inChallengeWindow,
-  canChallenge,
-  challengesRemaining,
   onUnlockAudio,
   onTriggerHaptic,
-  onChallenge,
-  onSkipWait,
 }: TouchControlsOverlayProps) {
   const [vis, setVis] = useState<TouchVisualState>(INITIAL_VISUAL);
   const joyZoneRef = useRef<HTMLDivElement | null>(null);
@@ -164,35 +154,6 @@ export function TouchControlsOverlay({
           跨步/撲
         </button>
       </div>
-
-      {/* Center-Bottom Hawk-Eye Challenge Touch Bar */}
-      {inChallengeWindow && (
-        <div className="touch-hawkeye-bar">
-          <button
-            type="button"
-            className="touch-btn touch-btn-hawkeye"
-            disabled={!canChallenge}
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onUnlockAudio();
-              onChallenge();
-              onTriggerHaptic?.('heavy');
-            }}
-          >
-            提出鷹眼挑戰（剩 {challengesRemaining}）
-          </button>
-          <button
-            type="button"
-            className="touch-btn touch-btn-skip"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              onSkipWait();
-            }}
-          >
-            跳過
-          </button>
-        </div>
-      )}
 
       {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Jump Smash */}
       <div className="touch-right-cluster">

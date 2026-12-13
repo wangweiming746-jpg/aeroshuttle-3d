@@ -182,7 +182,7 @@ describe('M6 Zero-Trust Authoritative Server Anti-Cheat (8 Vectors) & /health Pr
     for (let i = 0; i < 360 && zeroRoom.getPhase() === 'IN_RALLY'; i++) {
       zeroRoom.advance(0.016);
     }
-    expect(zeroRoom.getPhase()).toBe('CHALLENGE_WINDOW');
+    expect(zeroRoom.getPhase()).toBe('POINT_SCORED');
     expect(zeroRoom.getRuleMachine().getState().challengesRemaining.playerA).toBe(0);
     expect(zeroRoom.handleChallengeRequest('playerA1')).toBe(false);
     expect(zeroRoom.getAntiCheatLog().some((e) => e.code === 'INVALID_CHALLENGE')).toBe(true);

@@ -5,13 +5,16 @@ import {
   type HitQuality,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadge.js';
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
+import { HawkEyePromptBar } from '../components/HawkEyePromptBar.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import {
+  type InputDeviceMode,
   type InputModePreference,
   TouchInputController,
-  detectTouchDevice,
+  detectInitialInputDeviceMode,
   loadInputModePreference,
   resolveEffectiveInputMode,
   saveInputModePreference,
@@ -34,6 +37,7 @@ import {
 } from '../scene/footworkAssistVisuals.js';
 import {
   type ActiveModal,
+  canShowOverheadIndicator,
   deriveCanRenderChargeBar,
   deriveHudVisibility,
 } from '../utils/hudState.js';
@@ -103,19 +107,29 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     loadFirstPersonRacketMode(),
   );
   const [showSettings, setShowSettings] = useState<boolean>(false);
-  const toastController = useMemo(() => new ToastController(1800), []);
+  const toastController = useMemo(() => new ToastController(2000), []);
   const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
   const lastAnnouncementRef = useRef<string | null>(null);
-  const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
-    () => !detectTouchDevice() && (typeof window === 'undefined' || window.innerWidth >= 900),
-  );
-  const [showNetDebug, setShowNetDebug] = useState<boolean>(
-    () => !detectTouchDevice() && (typeof window === 'undefined' || window.innerWidth >= 900),
+  const prevWindSignRef = useRef<number | null>(null);
+  const [windPulse, setWindPulse] = useState<boolean>(false);
+  const [runtimeDeviceMode, setRuntimeDeviceMode] = useState<InputDeviceMode>(() =>
+    detectInitialInputDeviceMode(),
   );
   const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
   const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
   const touchController = useMemo(() => new TouchInputController(), []);
-  const touchActive = resolveEffectiveInputMode(inputPref) === 'touch';
+  const touchActive =
+    inputPref === 'touch'
+      ? true
+      : inputPref === 'desktop'
+        ? false
+        : runtimeDeviceMode === 'TOUCH';
+  const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
+    () => !touchActive && (typeof window === 'undefined' || window.innerWidth >= 900),
+  );
+  const [showNetDebug, setShowNetDebug] = useState<boolean>(
+    () => !touchActive && (typeof window === 'undefined' || window.innerWidth >= 900),
+  );
   const [isCompactMobile, setIsCompactMobile] = useState<boolean>(
     () =>
       resolveEffectiveInputMode(loadInputModePreference()) === 'touch' ||
@@ -236,9 +250,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
 
   const toggleTouchPreview = () => {
     setInputPref((prev) => {
-      const currentlyTouch = resolveEffectiveInputMode(prev) === 'touch';
+      const currentlyTouch =
+        prev === 'touch' ? true : prev === 'desktop' ? false : runtimeDeviceMode === 'TOUCH';
       const next: InputModePreference = currentlyTouch ? 'desktop' : 'touch';
       saveInputModePreference(next);
+      setRuntimeDeviceMode(next === 'touch' ? 'TOUCH' : 'DESKTOP');
       if (next === 'touch') {
         setShowKeyGuide(false);
         setShowNetDebug(false);
@@ -287,10 +303,41 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   };
 
   useEffect(() => {
+    const onPointerDownSwitch = (e: PointerEvent) => {
+      if (e.pointerType === 'mouse') {
+        setRuntimeDeviceMode('DESKTOP');
+      } else if (e.pointerType === 'touch' && detectInitialInputDeviceMode() === 'TOUCH') {
+        setRuntimeDeviceMode('TOUCH');
+      }
+    };
+    window.addEventListener('pointerdown', onPointerDownSwitch);
+    return () => window.removeEventListener('pointerdown', onPointerDownSwitch);
+  }, []);
+
+  useEffect(() => {
+    if (!hud) return undefined;
+    const curSign = hud.windZ >= 0 ? 1 : -1;
+    const facingZ: 1 | -1 = hud.mySlot === 'playerB' ? -1 : 1;
+    if (prevWindSignRef.current !== null && prevWindSignRef.current !== curSign) {
+      const rel = computeRelativeWind(0, hud.windZ, facingZ);
+      setWindPulse(true);
+      toastController.show(`換邊完成：風向反轉為 ${rel.label}`, 'info');
+      const timer = setTimeout(() => setWindPulse(false), 1500);
+      prevWindSignRef.current = curSign;
+      return () => clearTimeout(timer);
+    }
+    prevWindSignRef.current = curSign;
+    return undefined;
+  }, [hud?.windZ, hud?.mySlot, toastController]);
+
+  useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
+      setRuntimeDeviceMode('DESKTOP');
       const tag = (e.target as HTMLElement | null)?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.code === 'KeyH') {
+      if (e.code === 'Escape') {
+        setShowSettings((v) => !v);
+      } else if (e.code === 'KeyH') {
         setShowKeyGuide((v) => !v);
       } else if (e.code === 'KeyN') {
         setShowNetDebug((v) => !v);
@@ -451,6 +498,12 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             <div className="stage-status-pill">{onlineStageStatus}</div>
           )}
 
+          <ArenaWindBadge
+            windZ={hud.windZ}
+            playerFacingZ={hud.mySlot === 'playerB' ? -1 : 1}
+            flippedPulse={windPulse}
+          />
+
           {toastMsg && (
             <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
               {toastMsg.text}
@@ -459,10 +512,17 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
       )}
 
-      {/* M7.3 First-Person Overhead High-Shuttle Indicator */}
-      {hudVis.showTopScoreboard &&
-        cameraMode === 'first_person' &&
-        camTelemetry.overheadIndicator?.visible && (
+      {/* M7.4 Fix 4: First-Person Overhead High-Shuttle Indicator (strictly gated) */}
+      {canShowOverheadIndicator({
+        matchPhase: hud?.phase ?? 'WAITING_FOR_OPPONENT',
+        isPaused: false,
+        activeModal,
+        cameraMode,
+        shuttleInFlight: Boolean(camTelemetry.overheadIndicator?.visible),
+        isProjectedAboveViewportTop: Boolean(camTelemetry.overheadIndicator?.visible),
+        timeToLandSec: camTelemetry.overheadIndicator?.timeToLandSec ?? null,
+      }) &&
+        camTelemetry.overheadIndicator && (
           <div
             className="fpv-overhead-arrow"
             style={{
@@ -830,59 +890,19 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           </div>
         )}
 
-      {hudVis.showTopScoreboard && hud?.phase === 'CHALLENGE_WINDOW' && (
-        <div className="hud-card challenge-window-card">
-          {hud.lineJudgeAnnouncement && (
-            <div
-              className={`line-judge-call ${
-                hud.lastLineCall?.callType === 'EGREGIOUS_BLUNDER'
-                  ? 'line-judge-call-blunder'
-                  : ''
-              }`}
-            >
-              {hud.lineJudgeAnnouncement}
-            </div>
-          )}
-          <div className="challenge-sub">
-            {formatUiText(hud.pointBanner ?? '', hud.pointBanner ?? '', touchActive)}
-          </div>
-          {hud.lastLineCall?.isChallengeable && (
-            <>
-              <div className="challenge-timer-bg">
-                <div
-                  className="challenge-timer-fill"
-                  style={{
-                    width: `${Math.max(0, Math.min(100, (hud.challengeWindowSecRemaining / 4.5) * 100))}%`,
-                  }}
-                />
-              </div>
-              <div className="cam-row">
-                <button
-                  type="button"
-                  className={`btn btn-hawkeye ${
-                    hud.lastLineCall.callType === 'EGREGIOUS_BLUNDER' ? 'btn-hawkeye-pulse' : ''
-                  }`}
-                  disabled={!hud.canMyChallenge}
-                  onClick={() => netClientRef.current?.requestChallenge()}
-                >
-                  {formatUiText(
-                    `提出鷹眼挑戰 [V]（剩 ${hud.challengesRemaining[hud.mySlot]} 次）`,
-                    `提出鷹眼挑戰（剩 ${hud.challengesRemaining[hud.mySlot]} 次）`,
-                    touchActive,
-                  )}
-                </button>
-                <button
-                  type="button"
-                  className="btn"
-                  onClick={() => netClientRef.current?.skipWait()}
-                >
-                  {formatUiText('跳過繼續 [Space]', '跳過繼續', touchActive)}
-                </button>
-              </div>
-            </>
-          )}
-        </div>
-      )}
+      {/* M7.4 Fix 3: Single Authoritative Hawk-Eye Prompt Bar */}
+      <HawkEyePromptBar
+        visible={hudVis.showTopScoreboard && hud?.phase === 'CHALLENGE_WINDOW'}
+        canChallenge={Boolean(hud?.canMyChallenge)}
+        challengesRemaining={hud ? hud.challengesRemaining[hud.mySlot] : 0}
+        windowSecRemaining={hud?.challengeWindowSecRemaining ?? 0}
+        announcement={hud?.lineJudgeAnnouncement ?? null}
+        pointBanner={hud?.pointBanner ?? null}
+        isBlunder={hud?.lastLineCall?.callType === 'EGREGIOUS_BLUNDER'}
+        touchActive={touchActive}
+        onChallenge={() => netClientRef.current?.requestChallenge()}
+        onSkip={() => netClientRef.current?.skipWait()}
+      />
 
       {hudVis.showTopScoreboard && hud?.phase === 'HAWKEYE_REPLAY' && replay && replay.stage < 3 && (
         <div className="hawkeye-overlay">
@@ -1002,19 +1022,19 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                 ? hud.activeServerSlot === hud.mySlotId
                 : hud.server === hud.mySlot)
             }
-            inChallengeWindow={
-              hud.phase === 'CHALLENGE_WINDOW' && Boolean(hud.lastLineCall?.isChallengeable)
-            }
-            canChallenge={Boolean(hud.canMyChallenge)}
-            challengesRemaining={hud.challengesRemaining[hud.mySlot]}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);
             }}
-            onChallenge={() => netClientRef.current?.requestChallenge()}
-            onSkipWait={() => netClientRef.current?.skipWait()}
           />
         )}
+
+      {/* M7.4 Fix 7: Minimal Desktop Translucent Shortcut Bar (<= 28 px, toggleable with H) */}
+      {hudVis.showTopScoreboard && !touchActive && showKeyGuide && (
+        <div className="desktop-shortcut-bar" data-testid="desktop-shortcut-bar">
+          WASD 移動｜左鍵 殺/抽｜中鍵 高遠/挑｜右鍵 過渡/小球｜Space 跳殺｜Shift 啟動步/跨步｜C 視角｜Esc 設定｜H 隱藏提示
+        </div>
+      )}
 
       {/* M7.3 Centered Exclusive System Modal Overlay (z-index: 50, zero HUD overlap) */}
       {hudVis.showModalBackdrop && activeModal !== null && (
@@ -1188,6 +1208,14 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     回大廳
                   </button>
                 </div>
+                {!touchActive && (
+                  <div className="key-guide-grid" style={{ marginTop: 8 }}>
+                    <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>移動</div>
+                    <div><kbd>左鍵</kbd> / <kbd>中鍵</kbd> / <kbd>右鍵</kbd></div><div>殺抽 / 高遠挑 / 過渡小球</div>
+                    <div><kbd>Space</kbd> / <kbd>Shift</kbd></div><div>跳殺 / 啟動步與跨步</div>
+                    <div><kbd>C</kbd> / <kbd>Esc</kbd> / <kbd>H</kbd></div><div>切視角 / 選單 / 隱藏快捷列</div>
+                  </div>
+                )}
               </>
             )}
 

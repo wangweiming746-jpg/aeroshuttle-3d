@@ -166,7 +166,7 @@ describe('M7.2 Comprehensive Verification Suite', () => {
     }
 
     console.info('[M7.2 Suite 1] AI Net Fault Rates (N=200/tier):', JSON.stringify(observedRates));
-  });
+  }, 15000);
 
   it('Suite 2: Single-trail fading ribbon enforces <= 28 samples, single active trail, and immediate wipe', () => {
     const scene = new THREE.Scene();

@@ -109,6 +109,7 @@ export interface HitResolutionResult {
   extraRecoverySec: number;
   chargeRatio?: number;
   chargeZone?: ChargeZone;
+  aimTarget?: Vec3;
 }
 
 const RACKET_HEAD_RX = 0.11; // 22 cm width
@@ -519,6 +520,8 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   let elevDeg = 20;
   let minNetClearance = 0.06;
   let solvedSim: BallisticSimResult | null = null;
+  let finalSolveDirX = solveDirX;
+  let finalSolveDirZ = solveDirZ;
 
   if (intent === 'serve') {
     const resolvedServeStyle: ServeStyle =
@@ -571,10 +574,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 42,
+        minSpeed: matchMode === 'doubles' ? 18 : 30,
         maxSpeed: 76,
         minElevDeg: 26,
-        maxElevDeg: 52,
+        maxElevDeg: 68,
         preferredApexY: serveApex,
         maxApexY: 8.95,
         minNetClearance,
@@ -871,42 +874,49 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       elevDeg = dropSol.elevDeg;
     }
   } else {
-    // CLEAR_LIFT: explosive 50–66 m/s launch peaking at 6.8–8.4 m then plummeting steeply
+    // CLEAR_LIFT: Closed-loop 240 Hz RK4 aerodynamic clear/lift [20, 110] m/s, [24°, 46°] with live wind compensation
     shotCategory = effectiveCtxType === 'LIFT' ? 'lift' : 'clear';
+    const isDeepSpan = targetR > 10.5;
     let preferredApex: number;
     if (chargeRatio < 0.45) {
-      preferredApex = 5.6 + (chargeRatio / 0.45) * 1.2; // 5.6–6.8 m flat attacking clear
+      preferredApex = 5.8 + (chargeRatio / 0.45) * 1.2;
     } else if (chargeRatio < 0.85) {
-      preferredApex = 6.8 + ((chargeRatio - 0.45) / 0.4) * 1.3; // 6.8–8.1 m crisp standard
+      preferredApex = 7.0 + ((chargeRatio - 0.45) / 0.4) * 1.4 + (isDeepSpan ? 0.35 : 0);
     } else if (chargeRatio < 0.95) {
-      preferredApex = 8.1 + ((chargeRatio - 0.85) / 0.1) * 0.3; // 8.1–8.4 m deep golden clear
+      preferredApex = 8.2 + ((chargeRatio - 0.85) / 0.1) * 0.3 + (isDeepSpan ? 0.35 : 0);
     } else {
-      preferredApex = 8.6;
+      preferredApex = 8.5;
     }
 
-    if (minNetClearanceOverride !== undefined) {
-      minNetClearance = Math.max(minNetClearance, 0.6, minNetClearanceOverride);
-    }
-    const isFrontLift = shotCategory === 'lift' || targetR < 8.6;
-    const lobMinSpeed = isFrontLift ? 34 : chargeRatio >= 0.45 ? 50 : 44;
+    minNetClearance = Math.max(minNetClearance, 0.6, minNetClearanceOverride ?? 0);
+    const isFrontLift = Math.abs(contactPos.z) < 3.0;
     const lobSol = solveLobBallistic({
       startPos: contactPos,
       dirX: solveDirX,
       dirZ: solveDirZ,
       targetR,
-      minSpeed: lobMinSpeed,
-      maxSpeed: isFrontLift ? 58 : 66,
-      minElevDeg: shotCategory === 'lift' ? 28 : 22,
-      maxElevDeg:
-        chargeRatio < 0.45 ? (targetR < 7.6 && chargeRatio < 0.2 ? 54 : 64) : 74,
-      preferredApexY: preferredApex,
-      maxApexY: 8.85,
+      targetX: effTargetX,
+      targetZ: effTargetZ,
+      minSpeed: 20,
+      maxSpeed: 110,
+      minElevDeg: 24,
+      maxElevDeg: isFrontLift ? 62 : 46,
+      preferredElevMinDeg: 30,
+      preferredElevMaxDeg: isFrontLift ? 58 : 42,
+      preferredApexY: Math.min(8.5, preferredApex),
+      maxApexY: 9.15,
+      hardMaxApexY: 10.5,
       minNetClearance,
       hitterSide: player.side,
       wind,
     });
     launchSpeed = lobSol.speed;
     elevDeg = lobSol.elevDeg;
+    solvedSim = lobSol.sim;
+    if (lobSol.dirX !== undefined && lobSol.dirZ !== undefined) {
+      finalSolveDirX = lobSol.dirX;
+      finalSolveDirZ = lobSol.dirZ;
+    }
   }
 
   const totalSpin =
@@ -933,8 +943,8 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     if (!alreadyInsideCaps) {
       const capped = enforceHardLandingCaps({
         startPos: contactPos,
-        dirX: solveDirX,
-        dirZ: solveDirZ,
+        dirX: finalSolveDirX,
+        dirZ: finalSolveDirZ,
         speed: launchSpeed,
         elevDeg,
         maxAbsZ: capZ,
@@ -952,9 +962,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   const cosD = Math.cos(deflectionRad);
   const sinD = Math.sin(deflectionRad);
   const deflectedHoriz: Vec3 = {
-    x: solveDirX * cosD - solveDirZ * sinD,
+    x: finalSolveDirX * cosD - finalSolveDirZ * sinD,
     y: 0,
-    z: solveDirX * sinD + solveDirZ * cosD,
+    z: finalSolveDirX * sinD + finalSolveDirZ * cosD,
   };
 
   // Final guard for non-frame off-center lateral deflection cap
@@ -1068,5 +1078,6 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     extraRecoverySec,
     chargeRatio,
     chargeZone,
+    aimTarget: { x: effTargetX, y: 0, z: effTargetZ },
   };
 }

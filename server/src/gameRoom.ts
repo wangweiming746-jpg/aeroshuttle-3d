@@ -12,6 +12,7 @@ import {
   RallyTrajectoryRecorder,
   SparringAI,
   Vec3Math,
+  canLocalPlayerChallenge,
   clampEgregiousErrorRate,
   computeContactSweetSpotOffset,
   createMatchRuleConfig,
@@ -23,6 +24,7 @@ import {
   normalizeChargeFromHold,
   resolveRacketHit,
   resolveServeTarget,
+  resolveWind,
   slotToTeam,
   stepPlayerFootwork,
   stepShuttle,
@@ -41,6 +43,7 @@ import {
   type PlayerMoveInput,
   type PlayerSlotId,
   type PlayerState,
+  type PointReasonCode,
   type RoomPlayerMeta,
   type RoomRuleOptions,
   type ServerMessage,
@@ -623,7 +626,7 @@ export class GameRoom {
         shuttleNoseY: serveShuttle.noseAxis.y,
       });
       if (!check.legal) {
-        this.handleNonChallengeableFault(team, check.reason ?? '發球違例！');
+        this.handleNonChallengeableFault(team, check.reason ?? '發球違例！', 'SERVICE_FAULT');
         this.sendRejectHit(slotId, claim.sequence, check.reason ?? '發球違例');
         return;
       }
@@ -642,6 +645,11 @@ export class GameRoom {
         sweetSpotOffset: 0.16,
         reachUsed: 'normal',
         matchMode: this.matchMode,
+        wind: {
+          x: this.baseWind.x * rs.windMultiplier,
+          y: 0,
+          z: this.baseWind.z * rs.windMultiplier,
+        },
       });
 
       this.recorder.clear();
@@ -681,7 +689,7 @@ export class GameRoom {
     if (!recvCheck.legal) {
       const msg = recvCheck.faultReason ?? '雙打發球違例：非指定接發球員！';
       this.recordViolation(slotId, 'UNAUTHORIZED_ACTION', msg);
-      this.handleNonChallengeableFault(team, msg);
+      this.handleNonChallengeableFault(team, msg, 'SERVICE_FAULT');
       this.sendRejectHit(slotId, claim.sequence, msg, 'UNAUTHORIZED_ACTION');
       this.emitSnapshot();
       return;
@@ -783,6 +791,7 @@ export class GameRoom {
       localOffsetY: contact.localY,
       reachUsed: contact.reachUsed,
       matchMode: this.matchMode,
+      wind: resolveWind(this.getEffectiveSimOptions().wind, shuttleAtHit.position, hitTime),
     });
 
     this.isServeFlight = false;
@@ -924,7 +933,7 @@ export class GameRoom {
   }
 
   public handleSkipWait(): void {
-    if (this.phase === 'CHALLENGE_WINDOW') {
+    if (this.phase === 'CHALLENGE_WINDOW' || this.phase === 'POINT_SCORED') {
       this.finishChallengeWindow();
       this.emitSnapshot();
     } else if (this.phase === 'INTERVAL') {
@@ -1019,12 +1028,16 @@ export class GameRoom {
     return true;
   }
 
-  private handleNonChallengeableFault(faultTeam: CompetitorId, reason: string): void {
-    this.ruleMachine.recordNonChallengeableFault(faultTeam, reason);
+  private handleNonChallengeableFault(
+    faultTeam: CompetitorId,
+    reason: string,
+    reasonCode?: PointReasonCode,
+  ): void {
+    this.ruleMachine.recordNonChallengeableFault(faultTeam, reason, reasonCode);
     this.pointBanner = reason;
     this.lineJudgeAnnouncement = null;
     this.nonChallengePauseTimer = NON_CHALLENGE_PAUSE_SEC;
-    this.phase = 'CHALLENGE_WINDOW';
+    this.phase = 'POINT_SCORED';
     this.challengeWindowRemaining = NON_CHALLENGE_PAUSE_SEC;
   }
 
@@ -1078,7 +1091,7 @@ export class GameRoom {
       return 0;
     }
 
-    if (this.phase === 'CHALLENGE_WINDOW') {
+    if (this.phase === 'CHALLENGE_WINDOW' || this.phase === 'POINT_SCORED') {
       this.challengeWindowRemaining = Math.max(0, this.challengeWindowRemaining - deltaSec);
       if (this.challengeWindowRemaining <= 0) {
         this.finishChallengeWindow();
@@ -1169,6 +1182,7 @@ export class GameRoom {
             this.players[rs.activeReceiverSlot],
             serveRight,
             this.matchMode,
+            this.getEffectiveSimOptions(),
           );
           this.recorder.clear();
           this.isServeFlight = true;
@@ -1258,7 +1272,7 @@ export class GameRoom {
     if (shuttleRes.netCollision && !shuttleRes.netCollision.crossedOver) {
       if (shuttleRes.netCollision.kind === 'mesh' || shuttleRes.netCollision.kind === 'post') {
         const teamLabel = this.lastHitter === 'playerA' ? 'Team A' : 'Team B';
-        this.handleNonChallengeableFault(this.lastHitter, `${teamLabel} 觸網失誤！`);
+        this.handleNonChallengeableFault(this.lastHitter, `${teamLabel} 觸網失誤！`, 'NET_HIT');
         return;
       }
     }
@@ -1283,9 +1297,40 @@ export class GameRoom {
         ? `⚠ 司線作出高度爭議判決：${callText}！（建議立即挑戰）`
         : `司線初判：${callText}`;
       this.pointBanner = `${callText} · ${winTeamLabel} 得分`;
-      this.phase = 'CHALLENGE_WINDOW';
-      this.nonChallengePauseTimer = 0;
-      this.challengeWindowRemaining = updatedRs.config.challengeWindowSec;
+
+      const canA = canLocalPlayerChallenge(
+        {
+          phase: 'CHALLENGE_WINDOW',
+          lastPoint: updatedRs.lastPoint,
+          challengesRemaining: updatedRs.challengesRemaining,
+          alreadyChallengedThisPoint: updatedRs.challengeUsedOnCurrentPoint,
+        },
+        'playerA',
+      );
+      const canB = canLocalPlayerChallenge(
+        {
+          phase: 'CHALLENGE_WINDOW',
+          lastPoint: updatedRs.lastPoint,
+          challengesRemaining: updatedRs.challengesRemaining,
+          alreadyChallengedThisPoint: updatedRs.challengeUsedOnCurrentPoint,
+        },
+        'playerB',
+      );
+      const teamBAllBots =
+        this.matchMode === 'singles'
+          ? this.isBotSlot.playerB1
+          : this.isBotSlot.playerB1 && this.isBotSlot.playerB2;
+      const anyHumanCanChallenge = canA || (canB && !teamBAllBots);
+
+      if (!anyHumanCanChallenge) {
+        this.phase = 'POINT_SCORED';
+        this.nonChallengePauseTimer = 1.2;
+        this.challengeWindowRemaining = 1.2;
+      } else {
+        this.phase = 'CHALLENGE_WINDOW';
+        this.nonChallengePauseTimer = 0;
+        this.challengeWindowRemaining = updatedRs.config.challengeWindowSec;
+      }
     }
   }
 
@@ -1325,11 +1370,13 @@ export class GameRoom {
 
   public buildSnapshot(): OnlineStateSnapshot {
     const rs = this.ruleMachine.getState();
-    const canChallengeBase =
-      this.phase === 'CHALLENGE_WINDOW' &&
-      this.nonChallengePauseTimer === 0 &&
-      Boolean(rs.lastLineCall?.isChallengeable) &&
-      !rs.challengeUsedOnCurrentPoint;
+    const canChallengeBase = this.nonChallengePauseTimer === 0;
+    const challengeGateInput = {
+      phase: this.phase,
+      lastPoint: rs.lastPoint,
+      challengesRemaining: rs.challengesRemaining,
+      alreadyChallengedThisPoint: rs.challengeUsedOnCurrentPoint,
+    };
 
     const roster: Partial<Record<PlayerSlotId, OnlinePlayerStateDTO>> = {};
     for (const s of this.activeSlots) {
@@ -1360,13 +1407,14 @@ export class GameRoom {
       rallyCount: this.rallyCount,
       challengeWindowSecRemaining: this.challengeWindowRemaining,
       canChallenge: {
-        playerA: canChallengeBase && rs.challengesRemaining.playerA > 0,
-        playerB: canChallengeBase && rs.challengesRemaining.playerB > 0,
+        playerA: canChallengeBase && canLocalPlayerChallenge(challengeGateInput, 'playerA'),
+        playerB: canChallengeBase && canLocalPlayerChallenge(challengeGateInput, 'playerB'),
       },
       lineJudgeAnnouncement: this.lineJudgeAnnouncement,
       pointBanner: this.pointBanner,
       intervalBanner: this.intervalBanner,
       matchWinner: rs.matchWinner,
+      lastPoint: rs.lastPoint ? { ...rs.lastPoint } : null,
       lastLineCall: rs.lastLineCall,
       lastHitFeedback: this.lastHitFeedback ? { ...this.lastHitFeedback } : null,
       aiDifficulty: this.options.aiDifficulty ?? 'INTERMEDIATE',
