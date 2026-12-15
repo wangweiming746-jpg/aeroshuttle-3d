@@ -5,7 +5,9 @@ import {
   type BallisticSimResult,
   enforceHardLandingCaps,
   simulateBallistic3D,
+  solveAttackingClearBallistic,
   solveControlledBallistic,
+  solveJumpDropBallistic,
   solveLobBallistic,
   solveNetShotBallistic,
   solveSmashBallistic,
@@ -17,8 +19,10 @@ import {
   type ServeStyle,
   type TacticalShotCategory,
   intentToTacticalCategory,
+  isPlayerJumpAirborne,
   normalizeChargeFromHold,
   resolveContextualShot,
+  sampleTouchRandomSmashTarget,
 } from './contextualShot.js';
 import type { PlayerState } from './playerFootwork.js';
 import { createShuttleState } from './shuttleEngine.js';
@@ -31,6 +35,8 @@ export type HitQuality = 'sweet_spot' | 'off_center' | 'frame_hit';
 
 export type ShotCategory =
   | 'jump_smash'
+  | 'jump_drop'
+  | 'attacking_clear'
   | 'smash'
   | 'drive'
   | 'net_kill'
@@ -87,6 +93,12 @@ export interface HitParameters {
   reachUsed?: 'normal' | 'lunge' | 'dive';
   matchMode?: MatchMode;
   wind?: Vec3;
+  /** Desktop vs Touch input mode; Touch smashes randomize target in mid/backcourt */
+  inputMode?: 'DESKTOP' | 'TOUCH';
+  /** Flag enabling mid/backcourt random smash target (also used for online client/server sync) */
+  autoRandomSmashTarget?: boolean;
+  /** True when aimTarget already contains the pre-sampled random smash coordinates */
+  preSampledRandomTarget?: boolean;
   /** Optional minimum net clearance override enforced by AI difficulty tier (m) */
   minNetClearanceOverride?: number;
   /** Optional override (used by AI below 1.75 m) to forbid overhead smash and stay Drive */
@@ -282,6 +294,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     reachUsed = 'normal',
     matchMode = 'singles',
     wind,
+    inputMode = 'DESKTOP',
+    autoRandomSmashTarget = false,
+    preSampledRandomTarget = false,
     minNetClearanceOverride,
     rng,
   } = params;
@@ -289,9 +304,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   const cfg = getActiveBalanceConfig();
   const baseQuality = classifyHitQuality(sweetSpotOffset);
   const rawContactPos = shuttle.position;
-  const forwardZ = -player.side;
+  const forwardZ: 1 | -1 = player.side === 1 ? -1 : 1;
   const netTopHere = getNetTopHeight(rawContactPos.x);
   const foreAft = (rawContactPos.z - player.position.z) * forwardZ; // >0 in front of body
+  const jumpAirborne = isPlayerJumpAirborne(player);
 
   // 1. Contact-point geometry classification & shared contextual decision
   const chargeRatio = normalizeChargeFromHold(holdDurationSec, explicitCharge);
@@ -304,12 +320,13 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     aimTarget,
     chargeRatio,
     sliceVelocity,
+    jumpAirborne,
   );
   // Explicit X / side-button backup ('net_shot') guarantees frontcourt net shot feel even slightly behind 2.40 m
   const effectiveCtxType: ContextualShotType | undefined =
     intent === 'serve'
       ? undefined
-      : intent === 'net_shot' && !explicitTacticalCat
+      : intent === 'net_shot' && !explicitTacticalCat && !jumpAirborne
         ? 'NET_SHOT'
         : ctxDecision.shotType;
 
@@ -321,6 +338,16 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     effectiveCtxType === 'NET_KILL' &&
     rawContactPos.y >= netTopHere + 0.08 &&
     foreAft >= -0.2;
+
+  const useTouchRandomSmash =
+    intent !== 'serve' &&
+    (inputMode === 'TOUCH' || autoRandomSmashTarget) &&
+    effectiveCtxType === 'SMASH' &&
+    canOverheadSmash;
+  const effectiveAimTarget =
+    useTouchRandomSmash && !preSampledRandomTarget
+      ? sampleTouchRandomSmashTarget(forwardZ, matchMode, rng)
+      : aimTarget;
 
   // Automatic small hop elevation boost for grounded smashes (0.25–0.45 m) creating crisp downward angles
   const autoHopBoostM =
@@ -433,13 +460,13 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z - 0.12
       : BWF_COURT.HALF_COURT_LENGTH;
 
-  const baseTargetX = clamp(aimTarget.x, -courtHalfW, courtHalfW);
+  const baseTargetX = clamp(effectiveAimTarget.x, -courtHalfW, courtHalfW);
   const isNetPushMode = isNetShotMode && chargeRatio >= 0.72 && chargeRatio < 0.9;
   const isSoftTransitionMode = effectiveCtxType === 'SOFT_TRANSITION';
 
   const minLegalZ = forwardZ > 0 ? (isNetShotMode && !isNetPushMode ? 0.32 : 0.65) : -maxLegalDepth;
   const maxLegalZ = forwardZ > 0 ? maxLegalDepth : isNetShotMode && !isNetPushMode ? -0.32 : -0.65;
-  const baseTargetZ = clamp(aimTarget.z, minLegalZ, maxLegalZ);
+  const baseTargetZ = clamp(effectiveAimTarget.z, minLegalZ, maxLegalZ);
 
   // Horizontal unit aim ray from contactPos to baseTarget
   const rawDx = baseTargetX - contactPos.x;
@@ -506,6 +533,22 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   } else if (effectiveCtxType === 'DROP') {
     const maxDropDepth = chargeRatio >= 0.95 ? 4.35 : chargeRatio < 0.45 ? 2.85 : 3.45;
     effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.75, maxDropDepth);
+  } else if (effectiveCtxType === 'JUMP_DROP') {
+    const safeX = Math.max(0.5, courtHalfW - 0.35);
+    effTargetX = clamp(baseTargetX, -safeX, safeX);
+    const rawAbsZ = Math.abs(baseTargetZ);
+    const jdAbsZ =
+      rawAbsZ > 1.95
+        ? 1.05 + clamp((rawAbsZ - 1.95) / 4.75, 0, 1) * 0.8
+        : clamp(rawAbsZ, 0.9, 1.88);
+    effTargetZ = forwardZ * jdAbsZ;
+  } else if (effectiveCtxType === 'ATTACKING_CLEAR') {
+    const safeX = Math.max(0.5, courtHalfW - 0.35);
+    effTargetX = clamp(baseTargetX, -safeX, safeX);
+    const rawAbsZ = Math.abs(baseTargetZ);
+    const acAbsZ =
+      rawAbsZ < 5.45 ? 5.55 + clamp(rawAbsZ / 5.45, 0, 1) * 0.55 : clamp(rawAbsZ, 5.45, 6.2);
+    effTargetZ = forwardZ * acAbsZ;
   }
 
   const solvedDx = effTargetX - contactPos.x;
@@ -872,6 +915,49 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       });
       launchSpeed = dropSol.speed;
       elevDeg = dropSol.elevDeg;
+    }
+  } else if (effectiveCtxType === 'JUMP_DROP') {
+    shotCategory = 'jump_drop';
+    baseSliceSpin = 16 + sliceMag * 12;
+    minNetClearance = Math.max(0.055, minNetClearanceOverride ?? 0);
+    const jdSol = solveJumpDropBallistic({
+      startPos: contactPos,
+      dirX: solveDirX,
+      dirZ: solveDirZ,
+      targetR,
+      targetX: effTargetX,
+      targetZ: effTargetZ,
+      minNetClearance,
+      hitterSide: player.side,
+      wind,
+    });
+    launchSpeed = jdSol.speed;
+    elevDeg = jdSol.elevDeg;
+    solvedSim = jdSol.sim;
+    if (jdSol.dirX !== undefined && jdSol.dirZ !== undefined) {
+      finalSolveDirX = jdSol.dirX;
+      finalSolveDirZ = jdSol.dirZ;
+    }
+  } else if (effectiveCtxType === 'ATTACKING_CLEAR') {
+    shotCategory = 'attacking_clear';
+    minNetClearance = Math.max(1.05, minNetClearanceOverride ?? 0);
+    const acSol = solveAttackingClearBallistic({
+      startPos: contactPos,
+      dirX: solveDirX,
+      dirZ: solveDirZ,
+      targetR,
+      targetX: effTargetX,
+      targetZ: effTargetZ,
+      minNetClearance,
+      hitterSide: player.side,
+      wind,
+    });
+    launchSpeed = acSol.speed;
+    elevDeg = acSol.elevDeg;
+    solvedSim = acSol.sim;
+    if (acSol.dirX !== undefined && acSol.dirZ !== undefined) {
+      finalSolveDirX = acSol.dirX;
+      finalSolveDirZ = acSol.dirZ;
     }
   } else {
     // CLEAR_LIFT: Closed-loop 240 Hz RK4 aerodynamic clear/lift [20, 110] m/s, [24°, 46°] with live wind compensation

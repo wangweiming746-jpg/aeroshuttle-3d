@@ -985,6 +985,7 @@ export function OfflineMatchView({
           <TouchControlsOverlay
             controller={touchController}
             isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
+            isServePhase={hud.phase === 'SERVE_READY'}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);

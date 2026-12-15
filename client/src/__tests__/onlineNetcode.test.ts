@@ -253,6 +253,8 @@ describe('Client Netcode: Prediction, Reconciliation, Interpolation & 80 ms RTT 
     const wireClient = (t: VirtualClientTransport, slot: CompetitorId) => {
       t.bindServerReceiver((msg) => {
         if (msg.type === 'INPUT') room.handleInput(slot, msg.packet);
+        else if (msg.type === 'SERVE') room.handleServe(slot, msg);
+        else if (msg.type === 'CLIENT_SCENE_READY') room.handleClientSceneReady(slot);
         else if (msg.type === 'HIT_CLAIM') room.handleHitClaim(slot, msg.claim);
         else if (msg.type === 'REQUEST_CHALLENGE') room.handleChallengeRequest(slot);
         else if (msg.type === 'SKIP_WAIT') room.handleSkipWait();

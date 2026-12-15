@@ -500,6 +500,9 @@ export class BwfMatchStateMachine {
       params.forceLineJudgeError,
       params.forceEgregiousBlunder,
     );
+    if (cfg.hawkEyeEnabled === false || cfg.challengesPerGame <= 0) {
+      lineCall.isChallengeable = false;
+    }
     this.state.lastLineCall = lineCall;
 
     // Determine winner according to Line Judge's initial call

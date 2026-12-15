@@ -14,6 +14,7 @@ import {
   Vec3Math,
   canLocalPlayerChallenge,
   clampEgregiousErrorRate,
+  clampTouchRandomSmashTarget,
   computeContactSweetSpotOffset,
   createMatchRuleConfig,
   createPlayerState,
@@ -64,7 +65,8 @@ const SINGLES_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerB1'];
 
 const HISTORY_CAPACITY = 48; // fixed pre-allocated ring buffer slots (~200 ms at 240 Hz)
 const MAX_LAG_COMP_TICKS = 29; // ~120.8 ms one-way lag compensation limit
-const RECONNECT_GRACE_SEC = 30;
+export const RECONNECT_GRACE_SEC = 15;
+const SCENE_READY_FAILSAFE_SEC = 3.5;
 const HAWKEYE_REPLAY_SEC = 5.4;
 const NON_CHALLENGE_PAUSE_SEC = 1.65;
 
@@ -81,9 +83,9 @@ export function normalizeSlotId(slotOrTeam: CompetitorId | PlayerSlotId): Player
 
 export class GameRoom {
   public readonly roomCode: string;
-  public readonly options: RoomRuleOptions;
-  public readonly matchMode: MatchMode;
-  private readonly activeSlots: readonly PlayerSlotId[];
+  public options: RoomRuleOptions;
+  public matchMode: MatchMode;
+  private activeSlots: readonly PlayerSlotId[];
   private readonly callbacks: RoomTransportCallbacks;
   private readonly ruleMachine: BwfMatchStateMachine;
   private readonly recorder = new RallyTrajectoryRecorder();
@@ -183,6 +185,33 @@ export class GameRoom {
     playerB1: -999,
     playerB2: -999,
   };
+  private readonly lastConsumedServeSeq: Record<PlayerSlotId, number> = {
+    playerA1: -1,
+    playerA2: -1,
+    playerB1: -1,
+    playerB2: -1,
+  };
+  private readonly readyState: Record<PlayerSlotId, boolean> = {
+    playerA1: true,
+    playerA2: false,
+    playerB1: false,
+    playerB2: false,
+  };
+  private readonly playerPings: Record<PlayerSlotId, number> = {
+    playerA1: 0,
+    playerA2: 0,
+    playerB1: 0,
+    playerB2: 0,
+  };
+  private readonly sceneReadySlots: Record<PlayerSlotId, boolean> = {
+    playerA1: false,
+    playerA2: false,
+    playerB1: false,
+    playerB2: false,
+  };
+  private sceneReadyWaitRemaining = 0;
+  private sceneReadyComplete = false;
+  private rematchProposerSlot: PlayerSlotId | null = null;
 
   constructor(
     roomCode: string,
@@ -202,26 +231,14 @@ export class GameRoom {
       assistPolicy: options.assistPolicy ?? 'open',
       egregiousErrorRate: blunderRate,
       aiDifficulty: normalizeAiDifficulty(options.aiDifficulty),
+      windEnabled: options.windEnabled ?? true,
+      hawkEyeEnabled: options.hawkEyeEnabled ?? true,
+      emptySlotPolicy: options.emptySlotPolicy ?? 'wait_human',
     };
     this.activeSlots = this.matchMode === 'doubles' ? ALL_SLOTS : SINGLES_SLOTS;
     this.callbacks = callbacks;
 
-    const rj = this.balanceConfig.rulesAndJudge;
-    this.ruleMachine = new BwfMatchStateMachine(
-      createMatchRuleConfig(options.presetId, {
-        lineJudgeMode: options.lineJudgeMode,
-        matchMode: this.matchMode,
-        targetPoints: options.presetId === 'BWF_15' ? rj.bwf15Target : rj.bwf21Target,
-        capPoints: options.presetId === 'BWF_15' ? rj.bwf15Cap : rj.bwf21Cap,
-        challengesPerGame: rj.challengesPerGame,
-        challengeWindowSec: rj.challengeWindowSec,
-        lineJudgeDisputeZoneMeters: rj.lineJudgeDisputeZoneMm / 1000,
-        lineJudge: {
-          egregiousMaxDistanceMm: rj.egregiousMaxDistanceMm ?? DEFAULT_EGREGIOUS_MAX_DISTANCE_MM,
-          egregiousErrorRate: blunderRate,
-        },
-      }),
-    );
+    this.ruleMachine = new BwfMatchStateMachine(this.buildRuleConfigFromOptions(this.options));
 
     this.tokens = {
       playerA1: `${roomCode}-A1-${Math.random().toString(36).slice(2, 10)}`,
@@ -239,8 +256,40 @@ export class GameRoom {
     this.shuttle = this.makeServeReadyShuttle('playerA1');
   }
 
+  private buildRuleConfigFromOptions(opts: RoomRuleOptions) {
+    const rj = this.balanceConfig.rulesAndJudge;
+    const blunderRate = clampEgregiousErrorRate(
+      opts.egregiousErrorRate ?? rj.egregiousErrorRate ?? DEFAULT_EGREGIOUS_ERROR_RATE,
+    );
+    const hawkEyeEnabled = opts.hawkEyeEnabled ?? true;
+    const isCustomBwf15 = opts.presetId === 'BWF_15';
+    const isBwf21 = opts.presetId === 'BWF_21';
+    return createMatchRuleConfig(opts.presetId, {
+      lineJudgeMode: opts.lineJudgeMode,
+      matchMode: opts.matchMode ?? 'singles',
+      ...(isBwf21
+        ? { targetPoints: rj.bwf21Target, capPoints: rj.bwf21Cap }
+        : isCustomBwf15
+          ? { targetPoints: rj.bwf15Target, capPoints: rj.bwf15Cap }
+          : {}),
+      windEnabled: opts.windEnabled ?? true,
+      hawkEyeEnabled,
+      challengesPerGame: hawkEyeEnabled ? rj.challengesPerGame : 0,
+      challengeWindowSec: rj.challengeWindowSec,
+      lineJudgeDisputeZoneMeters: rj.lineJudgeDisputeZoneMm / 1000,
+      lineJudge: {
+        egregiousMaxDistanceMm: rj.egregiousMaxDistanceMm ?? DEFAULT_EGREGIOUS_MAX_DISTANCE_MM,
+        egregiousErrorRate: blunderRate,
+      },
+    });
+  }
+
   public getTick(): number {
     return this.tick;
+  }
+
+  public getSlotToken(slotId: PlayerSlotId): string {
+    return this.tokens[slotId];
   }
 
   public getPhase(): OnlineMatchPhase {
@@ -308,6 +357,9 @@ export class GameRoom {
           playerName: this.playerNames[s],
           connected: this.connected[s],
           isBot: this.isBotSlot[s],
+          ready: this.isBotSlot[s] ? true : this.readyState[s],
+          pingMs: this.isBotSlot[s] ? 0 : this.playerPings[s],
+          isHost: s === 'playerA1',
         });
       }
     }
@@ -334,7 +386,7 @@ export class GameRoom {
           return { ok: true, slot: slotToTeam(s), slotId: s, token: this.tokens[s], reconnected: true };
         }
       }
-      return { ok: false, reason: '重連憑證已失效或超過 30 秒保留期' };
+      return { ok: false, reason: `重連憑證已失效或超過 ${RECONNECT_GRACE_SEC} 秒保留期` };
     }
 
     // Balance assignment order: A1 -> B1 -> A2 -> B2
@@ -347,8 +399,12 @@ export class GameRoom {
     this.connected[nextSlot] = true;
     this.isBotSlot[nextSlot] = false;
     this.playerNames[nextSlot] = playerName.trim() || nextSlot;
+    this.readyState[nextSlot] = nextSlot === 'playerA1';
+    this.sceneReadySlots[nextSlot] = false;
 
     if (this.isFull() && this.phase === 'WAITING_FOR_OPPONENT') {
+      this.sceneReadyWaitRemaining = SCENE_READY_FAILSAFE_SEC;
+      this.sceneReadyComplete = this.checkAllHumansSceneReady();
       this.prepareNextPoint();
     }
 
@@ -360,6 +416,273 @@ export class GameRoom {
       token: this.tokens[nextSlot],
       reconnected: false,
     };
+  }
+
+  private checkAllHumansSceneReady(): boolean {
+    let anyHuman = false;
+    for (const s of this.activeSlots) {
+      if (this.occupied[s] && !this.isBotSlot[s]) {
+        anyHuman = true;
+        if (!this.sceneReadySlots[s]) {
+          return false;
+        }
+      }
+    }
+    return anyHuman;
+  }
+
+  public handleClientSceneReady(slotOrTeam: CompetitorId | PlayerSlotId): void {
+    const slotId = normalizeSlotId(slotOrTeam);
+    this.sceneReadySlots[slotId] = true;
+    if (this.phase === 'SERVE_READY') {
+      const serverSlot = this.ruleMachine.getState().activeServerSlot;
+      this.shuttle = this.makeServeReadyShuttle(serverSlot);
+      if (this.checkAllHumansSceneReady()) {
+        this.sceneReadyComplete = true;
+        this.sceneReadyWaitRemaining = 0;
+      }
+      this.emitSnapshot();
+    }
+  }
+
+  public updatePlayerPing(slotOrTeam: CompetitorId | PlayerSlotId, pingMs: number): void {
+    const slotId = normalizeSlotId(slotOrTeam);
+    if (!this.occupied[slotId]) return;
+    const rounded = Math.max(0, Math.min(9999, Math.round(pingMs)));
+    if (Math.abs(this.playerPings[slotId] - rounded) >= 2) {
+      this.playerPings[slotId] = rounded;
+      this.callbacks.broadcast({ type: 'ROOM_PLAYERS_UPDATED', players: this.getPlayersMeta() });
+    }
+  }
+
+  public updateRoomOptions(
+    requester: CompetitorId | PlayerSlotId,
+    partial: Partial<RoomRuleOptions>,
+  ): boolean {
+    const slotId = normalizeSlotId(requester);
+    if (slotId !== 'playerA1' || this.phase !== 'WAITING_FOR_OPPONENT') {
+      return false;
+    }
+
+    const prevMode = this.matchMode;
+    const nextMode = partial.matchMode ?? this.options.matchMode ?? 'singles';
+    const nextAiDiff =
+      partial.aiDifficulty !== undefined
+        ? normalizeAiDifficulty(partial.aiDifficulty)
+        : this.options.aiDifficulty ?? 'INTERMEDIATE';
+    const nextBlunder =
+      partial.egregiousErrorRate !== undefined
+        ? clampEgregiousErrorRate(partial.egregiousErrorRate)
+        : this.options.egregiousErrorRate;
+
+    this.options = {
+      ...this.options,
+      ...partial,
+      matchMode: nextMode,
+      aiDifficulty: nextAiDiff,
+      egregiousErrorRate: nextBlunder,
+      windEnabled: partial.windEnabled ?? this.options.windEnabled ?? true,
+      hawkEyeEnabled: partial.hawkEyeEnabled ?? this.options.hawkEyeEnabled ?? true,
+      assistPolicy: partial.assistPolicy ?? this.options.assistPolicy ?? 'open',
+      emptySlotPolicy: partial.emptySlotPolicy ?? this.options.emptySlotPolicy ?? 'wait_human',
+    };
+    this.matchMode = nextMode;
+    this.activeSlots = nextMode === 'doubles' ? ALL_SLOTS : SINGLES_SLOTS;
+
+    if (prevMode !== nextMode && nextMode === 'singles') {
+      // Clear doubles-only slots if shrinking back to singles
+      this.occupied.playerA2 = false;
+      this.connected.playerA2 = false;
+      this.isBotSlot.playerA2 = false;
+      this.occupied.playerB2 = false;
+      this.connected.playerB2 = false;
+      this.isBotSlot.playerB2 = false;
+    }
+
+    for (const s of ALL_SLOTS) {
+      if (this.botControllers[s]) {
+        this.botControllers[s] = new SparringAI(nextAiDiff);
+      }
+    }
+
+    this.ruleMachine.reset(this.buildRuleConfigFromOptions(this.options));
+    this.callbacks.broadcast({
+      type: 'ROOM_OPTIONS_UPDATED',
+      options: { ...this.options },
+      players: this.getPlayersMeta(),
+    });
+    this.emitSnapshot();
+    return true;
+  }
+
+  public swapSeat(
+    requester: CompetitorId | PlayerSlotId,
+    explicitTarget?: PlayerSlotId,
+  ): { ok: true; oldSlotId: PlayerSlotId; newSlotId: PlayerSlotId } | { ok: false; reason: string } {
+    const oldSlotId = normalizeSlotId(requester);
+    if (this.phase !== 'WAITING_FOR_OPPONENT') {
+      return { ok: false, reason: '僅限開賽前大廳可更換隊伍／站位' };
+    }
+    const oppositeTeam: CompetitorId = slotToTeam(oldSlotId) === 'playerA' ? 'playerB' : 'playerA';
+    const candidateSlots = explicitTarget
+      ? [explicitTarget]
+      : this.activeSlots.filter((s) => slotToTeam(s) === oppositeTeam);
+    const target = candidateSlots.find((s) => this.activeSlots.includes(s) && !this.occupied[s]);
+    if (!target) {
+      return { ok: false, reason: '目標隊伍已無空位可換邊' };
+    }
+
+    // Move player data to target slot cleanly
+    this.occupied[target] = true;
+    this.connected[target] = this.connected[oldSlotId];
+    this.isBotSlot[target] = false;
+    this.playerNames[target] = this.playerNames[oldSlotId];
+    this.readyState[target] = this.readyState[oldSlotId];
+    this.playerPings[target] = this.playerPings[oldSlotId];
+    this.sceneReadySlots[target] = this.sceneReadySlots[oldSlotId];
+    const token = this.tokens[oldSlotId];
+    this.tokens[oldSlotId] = `${this.roomCode}-${oldSlotId}-${Math.random().toString(36).slice(2, 10)}`;
+    this.tokens[target] = token;
+
+    this.occupied[oldSlotId] = false;
+    this.connected[oldSlotId] = false;
+    this.isBotSlot[oldSlotId] = false;
+    this.readyState[oldSlotId] = false;
+    this.playerPings[oldSlotId] = 0;
+    this.sceneReadySlots[oldSlotId] = false;
+
+    this.callbacks.broadcast({ type: 'ROOM_PLAYERS_UPDATED', players: this.getPlayersMeta() });
+    this.emitSnapshot();
+    return { ok: true, oldSlotId, newSlotId: target };
+  }
+
+  public toggleReady(requester: CompetitorId | PlayerSlotId, explicit?: boolean): void {
+    const slotId = normalizeSlotId(requester);
+    if (!this.occupied[slotId] || this.isBotSlot[slotId]) return;
+    this.readyState[slotId] = explicit ?? !this.readyState[slotId];
+    this.callbacks.broadcast({ type: 'ROOM_PLAYERS_UPDATED', players: this.getPlayersMeta() });
+  }
+
+  public kickPlayer(
+    requester: CompetitorId | PlayerSlotId,
+    targetSlotId: PlayerSlotId,
+  ): { ok: true; kickedSlot: PlayerSlotId } | { ok: false; reason: string } {
+    const req = normalizeSlotId(requester);
+    if (req !== 'playerA1') {
+      return { ok: false, reason: '僅房主可移除座位成員' };
+    }
+    if (targetSlotId === 'playerA1' || !this.occupied[targetSlotId]) {
+      return { ok: false, reason: '無法移除自己或空位' };
+    }
+
+    this.occupied[targetSlotId] = false;
+    this.connected[targetSlotId] = false;
+    this.isBotSlot[targetSlotId] = false;
+    this.readyState[targetSlotId] = false;
+    this.playerPings[targetSlotId] = 0;
+    this.disconnectGraceRemaining[targetSlotId] = 0;
+    delete this.botControllers[targetSlotId];
+    this.tokens[targetSlotId] = `${this.roomCode}-${targetSlotId}-${Math.random().toString(36).slice(2, 10)}`;
+
+    if (this.phase !== 'WAITING_FOR_OPPONENT') {
+      this.phase = 'WAITING_FOR_OPPONENT';
+      this.pointBanner = '成員已離開，等待空位加入…';
+    }
+    this.callbacks.broadcast({ type: 'ROOM_PLAYERS_UPDATED', players: this.getPlayersMeta() });
+    this.emitSnapshot();
+    return { ok: true, kickedSlot: targetSlotId };
+  }
+
+  public handleResync(requester: CompetitorId | PlayerSlotId): void {
+    const slotId = normalizeSlotId(requester);
+    if (this.phase === 'SERVE_READY') {
+      const serverSlot = this.ruleMachine.getState().activeServerSlot;
+      this.shuttle = this.makeServeReadyShuttle(serverSlot);
+    }
+    this.callbacks.sendToSlot(slotId, {
+      type: 'STATE_SNAPSHOT',
+      snapshot: this.buildSnapshot(),
+    });
+  }
+
+  public proposeRematch(requester: CompetitorId | PlayerSlotId): void {
+    const slotId = normalizeSlotId(requester);
+    const otherHumans = this.activeSlots.filter(
+      (s) => s !== slotId && this.occupied[s] && !this.isBotSlot[s] && this.connected[s],
+    );
+    if (otherHumans.length === 0) {
+      this.forceResetMatch();
+      return;
+    }
+    this.rematchProposerSlot = slotId;
+    for (const target of otherHumans) {
+      this.callbacks.sendToSlot(target, {
+        type: 'REMATCH_PROPOSED',
+        fromSlotId: slotId,
+        fromName: this.playerNames[slotId],
+      });
+    }
+  }
+
+  public respondRematch(requester: CompetitorId | PlayerSlotId, accept: boolean): void {
+    const slotId = normalizeSlotId(requester);
+    if (accept) {
+      this.rematchProposerSlot = null;
+      this.forceResetMatch();
+    } else {
+      const proposer = this.rematchProposerSlot;
+      this.rematchProposerSlot = null;
+      if (proposer) {
+        this.callbacks.sendToSlot(proposer, {
+          type: 'REMATCH_DECLINED',
+          byName: this.playerNames[slotId],
+        });
+      }
+    }
+  }
+
+  private forceResetMatch(): void {
+    this.ruleMachine.reset(this.buildRuleConfigFromOptions(this.options));
+    this.intervalBanner = null;
+    this.lineJudgeAnnouncement = null;
+    this.lastHitFeedback = null;
+    this.rematchProposerSlot = null;
+    this.prepareNextPoint();
+    this.emitSnapshot();
+  }
+
+  public leavePlayer(requester: CompetitorId | PlayerSlotId): void {
+    const slotId = normalizeSlotId(requester);
+    if (!this.occupied[slotId]) return;
+    const leavingName = this.playerNames[slotId];
+    const leavingTeam = slotToTeam(slotId);
+
+    this.occupied[slotId] = false;
+    this.connected[slotId] = false;
+    this.isBotSlot[slotId] = false;
+    this.readyState[slotId] = false;
+    this.playerPings[slotId] = 0;
+    this.disconnectGraceRemaining[slotId] = 0;
+    this.sceneReadySlots[slotId] = false;
+    this.tokens[slotId] = `${this.roomCode}-${slotId}-${Math.random().toString(36).slice(2, 10)}`;
+
+    const remainingHuman = this.activeSlots.some(
+      (s) => this.occupied[s] && !this.isBotSlot[s] && this.connected[s],
+    );
+    if (remainingHuman) {
+      this.phase = 'WAITING_FOR_OPPONENT';
+      this.shuttle = this.makeServeReadyShuttle('playerA1');
+      this.pointBanner = '對手已離開房間';
+      this.callbacks.broadcast({
+        type: 'PLAYER_LEFT',
+        slot: leavingTeam,
+        slotId,
+        playerName: leavingName,
+        message: '對手已離開房間',
+      });
+      this.callbacks.broadcast({ type: 'ROOM_PLAYERS_UPDATED', players: this.getPlayersMeta() });
+      this.emitSnapshot();
+    }
   }
 
   /**
@@ -405,7 +728,7 @@ export class GameRoom {
   }
 
   private getEffectiveSimOptions(): ShuttleSimOptions {
-    const mult = this.ruleMachine.getState().windMultiplier;
+    const mult = this.options.windEnabled === false ? 0 : this.ruleMachine.getState().windMultiplier;
     return {
       wind: {
         x: this.baseWind.x * mult,
@@ -419,7 +742,7 @@ export class GameRoom {
   private makeServeReadyShuttle(serverSlot: PlayerSlotId): ShuttleState {
     const p = this.players[serverSlot];
     const forwardZ = -p.side;
-    return createShuttleState({
+    const shuttle = createShuttleState({
       position: {
         x: p.position.x + 0.15 * p.side,
         y: 1.02,
@@ -429,6 +752,8 @@ export class GameRoom {
       noseAxis: { x: 0, y: 0.15, z: forwardZ },
       time: this.simTime,
     });
+    shuttle.isGrounded = false;
+    return shuttle;
   }
 
   private prepareNextPoint(): void {
@@ -578,98 +903,29 @@ export class GameRoom {
       return;
     }
 
-    // Serve validation
+    // Serve validation (bypasses OUT_OF_REACH_HIT distance check; deduplicates by serveSeq)
     if (this.phase === 'SERVE_READY') {
-      const rs = this.ruleMachine.getState();
-      if (rs.activeServerSlot !== slotId) {
-        const msg = `應由 ${this.playerNames[rs.activeServerSlot]} 發球`;
-        this.recordViolation(slotId, 'UNAUTHORIZED_ACTION', msg);
-        this.sendRejectHit(slotId, claim.sequence, msg, 'UNAUTHORIZED_ACTION');
-        return;
-      }
-
-      const p = this.players[slotId];
-      const oppSide = (-p.side) as 1 | -1;
-      const serviceCourt = this.ruleMachine.getServerServiceCourt();
-      const serveCategory =
-        claim.shotCategory ??
-        (claim.intent === 'serve'
-          ? Math.abs(claim.aimTarget.z) < 3.6
-            ? 'TRANSITION_NET'
-            : 'CLEAR_LIFT'
-          : intentToTacticalCategory(claim.intent));
-      const chargeLevel = normalizeChargeFromHold(claim.holdDurationSec, claim.chargeLevel);
-      const { targetX, targetZ, serveStyle } = resolveServeTarget({
-        category: serveCategory,
-        rawAim: claim.aimTarget,
-        charge: chargeLevel,
-        serviceCourt,
-        oppSide,
-        matchMode: this.matchMode,
-      });
-
-      const serveShuttle = createShuttleState({
-        position: {
-          x: p.position.x + 0.15 * p.side,
-          y: 1.04,
-          z: p.position.z + 0.34 * oppSide,
-        },
-        velocity: { x: 0, y: 0, z: 0 },
-        noseAxis: { x: 0, y: 0.1, z: oppSide },
-        time: this.simTime,
-      });
-
-      const check = this.ruleMachine.validateServePreconditions({
-        serverSlot: slotId,
-        serverPos: p.position,
-        shuttleY: serveShuttle.position.y,
-        shuttleNoseY: serveShuttle.noseAxis.y,
-      });
-      if (!check.legal) {
-        this.handleNonChallengeableFault(team, check.reason ?? '發球違例！', 'SERVICE_FAULT');
-        this.sendRejectHit(slotId, claim.sequence, check.reason ?? '發球違例');
-        return;
-      }
-
-      const res = resolveRacketHit({
-        player: p,
-        shuttle: serveShuttle,
-        intent: 'serve',
-        shotCategory: serveCategory,
-        serveStyle,
-        isHoldRelease: claim.isHoldRelease,
-        aimTarget: { x: targetX, y: 0, z: targetZ },
-        sliceVelocity: { x: 0, y: 0, z: 0 },
-        holdDurationSec: claim.holdDurationSec,
-        charge: chargeLevel,
-        sweetSpotOffset: 0.16,
-        reachUsed: 'normal',
-        matchMode: this.matchMode,
-        wind: {
-          x: this.baseWind.x * rs.windMultiplier,
-          y: 0,
-          z: this.baseWind.z * rs.windMultiplier,
-        },
-      });
-
-      this.recorder.clear();
-      this.isServeFlight = true;
-      this.phase = 'IN_RALLY';
-      this.pointBanner = null;
-      this.applyHitResult(res, slotId, this.simTime);
-
-      this.callbacks.broadcast({
-        type: 'HIT_CONFIRMED',
+      this.executeAuthoritativeServe(slotId, {
+        serveSeq: claim.serveSeq ?? claim.sequence,
         claimSequence: claim.sequence,
-        hitter: team,
-        hitterSlotId: slotId,
-        accepted: true,
-        corrected: false,
-        feedback: this.lastHitFeedback ?? undefined,
-        shuttle: this.toShuttleSnapshot(),
-        tick: this.tick,
+        intent: claim.intent,
+        shotCategory: claim.shotCategory,
+        aimTarget: claim.aimTarget,
+        holdDurationSec: claim.holdDurationSec,
+        chargeLevel: claim.chargeLevel,
+        isHoldRelease: claim.isHoldRelease,
       });
-      this.emitSnapshot();
+      return;
+    }
+
+    if (claim.serveSeq !== undefined && claim.serveSeq === this.lastConsumedServeSeq[slotId]) {
+      // Idempotent ignore of delayed duplicate serve retry after rally already started
+      this.callbacks.sendToSlot(slotId, {
+        type: 'SERVE_ACK',
+        serveSeq: claim.serveSeq,
+        accepted: true,
+        snapshot: this.buildSnapshot(),
+      });
       return;
     }
 
@@ -776,13 +1032,17 @@ export class GameRoom {
     }
 
     const rallyCharge = normalizeChargeFromHold(claim.holdDurationSec, claim.chargeLevel);
+    const useRandomTouchSmash = Boolean(claim.autoRandomSmashTarget);
+    const validatedAimTarget = useRandomTouchSmash
+      ? clampTouchRandomSmashTarget(claim.aimTarget, (-playerAtHit.side) as 1 | -1, this.matchMode)
+      : claim.aimTarget;
     const res = resolveRacketHit({
       player: playerAtHit,
       shuttle: shuttleAtHit,
       intent: claim.intent,
       shotCategory: claim.shotCategory,
       isHoldRelease: claim.isHoldRelease,
-      aimTarget: claim.aimTarget,
+      aimTarget: validatedAimTarget,
       sliceVelocity: claim.sliceVelocity,
       holdDurationSec: claim.holdDurationSec,
       charge: rallyCharge,
@@ -792,6 +1052,8 @@ export class GameRoom {
       reachUsed: contact.reachUsed,
       matchMode: this.matchMode,
       wind: resolveWind(this.getEffectiveSimOptions().wind, shuttleAtHit.position, hitTime),
+      autoRandomSmashTarget: useRandomTouchSmash,
+      preSampledRandomTarget: useRandomTouchSmash,
     });
 
     this.isServeFlight = false;
@@ -831,6 +1093,154 @@ export class GameRoom {
       tick: this.tick,
     });
     this.emitSnapshot();
+  }
+
+  public handleServe(
+    slotOrTeam: CompetitorId | PlayerSlotId,
+    payload: {
+      serveSeq: number;
+      intent?: OnlineHitClaimPacket['intent'];
+      shotCategory?: OnlineHitClaimPacket['shotCategory'];
+      aimTarget?: Vec3;
+      holdDurationSec?: number;
+      chargeLevel?: number;
+      isHoldRelease?: boolean;
+    },
+  ): void {
+    const slotId = normalizeSlotId(slotOrTeam);
+    this.executeAuthoritativeServe(slotId, {
+      serveSeq: payload.serveSeq,
+      claimSequence: payload.serveSeq,
+      intent: payload.intent ?? 'serve',
+      shotCategory: payload.shotCategory,
+      aimTarget: payload.aimTarget ?? { x: 0, y: 0, z: -this.players[slotId].side * 4.5 },
+      holdDurationSec: payload.holdDurationSec ?? 0,
+      chargeLevel: payload.chargeLevel,
+      isHoldRelease: payload.isHoldRelease ?? false,
+    });
+  }
+
+  private executeAuthoritativeServe(
+    slotId: PlayerSlotId,
+    params: {
+      serveSeq: number;
+      claimSequence: number;
+      intent: OnlineHitClaimPacket['intent'];
+      shotCategory?: OnlineHitClaimPacket['shotCategory'];
+      aimTarget: Vec3;
+      holdDurationSec: number;
+      chargeLevel?: number;
+      isHoldRelease?: boolean;
+    },
+  ): void {
+    const team = slotToTeam(slotId);
+    if (params.serveSeq === this.lastConsumedServeSeq[slotId] || this.phase !== 'SERVE_READY') {
+      // Deduplicate repeated serveSeq or late serve retries once already in rally
+      this.callbacks.sendToSlot(slotId, {
+        type: 'SERVE_ACK',
+        serveSeq: params.serveSeq,
+        accepted: params.serveSeq === this.lastConsumedServeSeq[slotId],
+        reason: this.phase !== 'SERVE_READY' ? '回合已開始' : undefined,
+        snapshot: this.buildSnapshot(),
+      });
+      return;
+    }
+
+    const rs = this.ruleMachine.getState();
+    if (rs.activeServerSlot !== slotId) {
+      const msg = `應由 ${this.playerNames[rs.activeServerSlot]} 發球`;
+      this.recordViolation(slotId, 'UNAUTHORIZED_ACTION', msg);
+      this.sendRejectHit(slotId, params.claimSequence, msg, 'UNAUTHORIZED_ACTION');
+      this.callbacks.sendToSlot(slotId, {
+        type: 'SERVE_ACK',
+        serveSeq: params.serveSeq,
+        accepted: false,
+        reason: msg,
+        snapshot: this.buildSnapshot(),
+      });
+      return;
+    }
+
+    this.lastConsumedServeSeq[slotId] = params.serveSeq;
+    const p = this.players[slotId];
+    const oppSide = (-p.side) as 1 | -1;
+    const serviceCourt = this.ruleMachine.getServerServiceCourt();
+    const serveCategory =
+      params.shotCategory ??
+      (params.intent === 'serve'
+        ? Math.abs(params.aimTarget.z) < 3.6
+          ? 'TRANSITION_NET'
+          : 'CLEAR_LIFT'
+        : intentToTacticalCategory(params.intent));
+    const chargeLevel = normalizeChargeFromHold(params.holdDurationSec, params.chargeLevel);
+    const { targetX, targetZ, serveStyle } = resolveServeTarget({
+      category: serveCategory,
+      rawAim: params.aimTarget,
+      charge: chargeLevel,
+      serviceCourt,
+      oppSide,
+      matchMode: this.matchMode,
+    });
+
+    // Lock legal authoritative shuttle origin directly to active server's hand (bypasses OUT_OF_REACH_HIT)
+    const serveShuttle = createShuttleState({
+      position: {
+        x: p.position.x + 0.15 * p.side,
+        y: 1.04,
+        z: p.position.z + 0.34 * oppSide,
+      },
+      velocity: { x: 0, y: 0, z: 0 },
+      noseAxis: { x: 0, y: 0.1, z: oppSide },
+      time: this.simTime,
+    });
+
+    const windMult = this.options.windEnabled === false ? 0 : rs.windMultiplier;
+    const res = resolveRacketHit({
+      player: p,
+      shuttle: serveShuttle,
+      intent: 'serve',
+      shotCategory: serveCategory,
+      serveStyle,
+      isHoldRelease: params.isHoldRelease,
+      aimTarget: { x: targetX, y: 0, z: targetZ },
+      sliceVelocity: { x: 0, y: 0, z: 0 },
+      holdDurationSec: params.holdDurationSec,
+      charge: chargeLevel,
+      sweetSpotOffset: 0.16,
+      reachUsed: 'normal',
+      matchMode: this.matchMode,
+      wind: {
+        x: this.baseWind.x * windMult,
+        y: 0,
+        z: this.baseWind.z * windMult,
+      },
+    });
+
+    this.recorder.clear();
+    this.isServeFlight = true;
+    this.phase = 'IN_RALLY';
+    this.pointBanner = null;
+    this.applyHitResult(res, slotId, this.simTime);
+
+    const snapshot = this.buildSnapshot();
+    this.callbacks.sendToSlot(slotId, {
+      type: 'SERVE_ACK',
+      serveSeq: params.serveSeq,
+      accepted: true,
+      snapshot,
+    });
+    this.callbacks.broadcast({
+      type: 'HIT_CONFIRMED',
+      claimSequence: params.claimSequence,
+      hitter: team,
+      hitterSlotId: slotId,
+      accepted: true,
+      corrected: false,
+      feedback: this.lastHitFeedback ?? undefined,
+      shuttle: this.toShuttleSnapshot(),
+      tick: this.tick,
+    });
+    this.callbacks.broadcast({ type: 'STATE_SNAPSHOT', snapshot });
   }
 
   private sendRejectHit(
@@ -1075,6 +1485,15 @@ export class GameRoom {
     for (const s of this.activeSlots) {
       if (this.occupied[s] && !this.connected[s] && !this.isBotSlot[s] && this.disconnectGraceRemaining[s] > 0) {
         this.disconnectGraceRemaining[s] = Math.max(0, this.disconnectGraceRemaining[s] - deltaSec);
+      }
+    }
+
+    if (this.phase === 'SERVE_READY' && !this.sceneReadyComplete && this.sceneReadyWaitRemaining > 0) {
+      this.sceneReadyWaitRemaining = Math.max(0, this.sceneReadyWaitRemaining - deltaSec);
+      if (this.sceneReadyWaitRemaining <= 0) {
+        this.sceneReadyComplete = true;
+        this.shuttle = this.makeServeReadyShuttle(this.ruleMachine.getState().activeServerSlot);
+        this.emitSnapshot();
       }
     }
 
@@ -1342,6 +1761,7 @@ export class GameRoom {
       noseAxis: Vec3Math.clone(this.shuttle.noseAxis),
       angularVelocity: Vec3Math.clone(this.shuttle.angularVelocity),
       isGrounded: this.shuttle.isGrounded,
+      inFlight: this.phase === 'IN_RALLY' && !this.shuttle.isGrounded,
     };
   }
 
@@ -1399,10 +1819,15 @@ export class GameRoom {
       gamesWon: { ...rs.gamesWon },
       scores: { ...rs.scores },
       server: rs.server,
+      serverSide: this.ruleMachine.getCompetitorSide(rs.server),
+      serveBox: this.ruleMachine.getServerServiceCourt(),
+      shuttlePos: Vec3Math.clone(this.shuttle.position),
       activeServerSlot: rs.activeServerSlot,
       activeReceiverSlot: rs.activeReceiverSlot,
+      options: { ...this.options },
+      sceneReadyComplete: this.sceneReadyComplete,
       sidesSwapped: rs.sidesSwapped,
-      windZ: this.baseWind.z * rs.windMultiplier,
+      windZ: this.options.windEnabled === false ? 0 : this.baseWind.z * rs.windMultiplier,
       challengesRemaining: { ...rs.challengesRemaining },
       rallyCount: this.rallyCount,
       challengeWindowSecRemaining: this.challengeWindowRemaining,

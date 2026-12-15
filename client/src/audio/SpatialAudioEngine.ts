@@ -1,4 +1,5 @@
 import type { HitQuality, ShotCategory, Vec3 } from '@aeroshuttle/shared';
+import { BwfBlastAudioEngine } from './BwfBlastAudioEngine.js';
 
 export type SpatialAudioEvent =
   | { type: 'hit'; pos: Vec3; quality: HitQuality; speedMs: number; shotCategory?: ShotCategory }
@@ -235,6 +236,7 @@ export class SpatialAudioEngine {
   private muted = false;
   private lastSqueakTimeMs = 0;
   private listenerPos: Vec3 = { x: 0, y: 1.65, z: -6.5 };
+  public readonly bwfEngine = new BwfBlastAudioEngine();
 
   public unlock(): void {
     if (typeof window === 'undefined') {
@@ -250,15 +252,17 @@ export class SpatialAudioEngine {
       this.ctx = new AudioCtx();
       this.masterGain = this.ctx.createGain();
       this.masterGain.gain.value = this.muted ? 0 : this.volume;
-      this.masterGain.connect(this.ctx.destination);
+      const blastBus = this.bwfEngine.bindContext(this.ctx, this.ctx.destination);
+      this.masterGain.connect(blastBus);
       this.noiseBuffer = this.buildNoiseBuffer(this.ctx);
+      void this.bwfEngine.preloadSamples();
 
       try {
         const hallProfile = buildHallImpulseProfile();
         this.reverbNode = this.ctx.createConvolver();
         this.reverbNode.buffer = this.buildHallImpulseBuffer(this.ctx, hallProfile.durationSec);
         this.reverbWetGain = this.ctx.createGain();
-        this.reverbWetGain.gain.value = 0.24;
+        this.reverbWetGain.gain.value = this.bwfEngine.reverbMix;
         this.reverbNode.connect(this.reverbWetGain);
         this.reverbWetGain.connect(this.masterGain);
       } catch {
@@ -266,9 +270,7 @@ export class SpatialAudioEngine {
         this.reverbWetGain = null;
       }
     }
-    if (this.ctx.state === 'suspended') {
-      void this.ctx.resume().catch(() => {});
-    }
+    this.bwfEngine.unlockSilentBuffer(this.ctx);
   }
 
   public suspend(): void {
@@ -459,82 +461,7 @@ export class SpatialAudioEngine {
     const prof = computeHitAcousticProfile(quality, speedMs, shotCategory);
     const outNode = this.createHrtfPanner(pos, prof.reverbSendGain);
     if (!outNode) return;
-
-    const now = this.ctx.currentTime;
-    const decaySec = prof.resonatorDecayMs / 1000;
-
-    // 1. 3 parallel non-harmonic high-Q bandpass noise resonators (with ±4% per-hit micro-jitter)
-    for (let b = 0; b < 3; b++) {
-      const freqJitter = 1 + (Math.random() * 2 - 1) * 0.04;
-      const gainJitter = 1 + (Math.random() * 2 - 1) * 0.04;
-      const src = this.ctx.createBufferSource();
-      src.buffer = this.noiseBuffer;
-      const bp = this.ctx.createBiquadFilter();
-      bp.type = 'bandpass';
-      bp.frequency.setValueAtTime(prof.resonatorBandsHz[b] * freqJitter, now);
-      bp.Q.value = prof.resonatorQs[b];
-
-      const g = this.ctx.createGain();
-      const peak = Math.max(0.002, prof.resonatorGains[b] * gainJitter);
-      g.gain.setValueAtTime(0.0005, now);
-      g.gain.linearRampToValueAtTime(peak, now + 0.0003); // 0.3 ms crisp transient attack
-      g.gain.exponentialRampToValueAtTime(0.0008, now + 0.0003 + decaySec);
-
-      src.connect(bp).connect(g).connect(outNode);
-      src.start(now, Math.random() * 0.05);
-      src.stop(now + decaySec + 0.012);
-    }
-
-    // 2. Fixed low-frequency cork body thump (155–220 Hz, 16–22 ms decay, NO downward pitch sweep)
-    const corkOsc = this.ctx.createOscillator();
-    corkOsc.type = 'triangle';
-    corkOsc.frequency.setValueAtTime(prof.corkFreqHz * (1 + (Math.random() * 2 - 1) * 0.04), now);
-    const corkLp = this.ctx.createBiquadFilter();
-    corkLp.type = 'lowpass';
-    corkLp.frequency.value = 480;
-    const corkGain = this.ctx.createGain();
-    const corkSec = prof.corkDecayMs / 1000;
-    corkGain.gain.setValueAtTime(0.001, now);
-    corkGain.gain.linearRampToValueAtTime(Math.max(0.01, prof.corkGain), now + 0.0008);
-    corkGain.gain.exponentialRampToValueAtTime(0.0008, now + corkSec);
-    corkOsc.connect(corkLp).connect(corkGain).connect(outNode);
-    corkOsc.start(now);
-    corkOsc.stop(now + corkSec + 0.008);
-
-    // 3A. Swing airflow noise (300–850 Hz)
-    if (prof.whooshGain > 0.025) {
-      const whoosh = this.ctx.createBufferSource();
-      whoosh.buffer = this.noiseBuffer;
-      const wBp = this.ctx.createBiquadFilter();
-      wBp.type = 'bandpass';
-      wBp.frequency.setValueAtTime((prof.whooshStartHz + prof.whooshEndHz) * 0.5, now);
-      wBp.Q.value = 1.1;
-      const wGain = this.ctx.createGain();
-      wGain.gain.setValueAtTime(0.0008, now);
-      wGain.gain.linearRampToValueAtTime(prof.whooshGain, now + 0.012);
-      wGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.068);
-      whoosh.connect(wBp).connect(wGain).connect(outNode);
-      whoosh.start(now, Math.random() * 0.05);
-      whoosh.stop(now + 0.075);
-    }
-
-    // 3B. Feather high-frequency air rush (4.8–9.2 kHz, 4–40 ms scaled by speed)
-    if (prof.featherRushGain > 0.02) {
-      const rush = this.ctx.createBufferSource();
-      rush.buffer = this.noiseBuffer;
-      const rBp = this.ctx.createBiquadFilter();
-      rBp.type = 'bandpass';
-      rBp.frequency.setValueAtTime(6400 + Math.min(2400, speedMs * 24), now);
-      rBp.Q.value = 1.4;
-      const rushSec = Math.max(0.004, Math.min(0.04, prof.featherRushMs / 1000));
-      const rGain = this.ctx.createGain();
-      rGain.gain.setValueAtTime(0.0008, now);
-      rGain.gain.linearRampToValueAtTime(prof.featherRushGain, now + 0.002);
-      rGain.gain.exponentialRampToValueAtTime(0.0008, now + rushSec + 0.006);
-      rush.connect(rBp).connect(rGain).connect(outNode);
-      rush.start(now, Math.random() * 0.06);
-      rush.stop(now + rushSec + 0.012);
-    }
+    this.bwfEngine.playHit(outNode, quality, speedMs, shotCategory);
   }
 
   public playFloorDrop(pos: Vec3): void {
@@ -711,6 +638,7 @@ export class SpatialAudioEngine {
   }
 
   public dispose(): void {
+    this.bwfEngine.dispose();
     if (this.ctx) {
       void this.ctx.close().catch(() => {});
       this.ctx = null;

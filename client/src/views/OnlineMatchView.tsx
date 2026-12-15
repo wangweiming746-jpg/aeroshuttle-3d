@@ -1,8 +1,10 @@
 import {
   AI_DIFFICULTY_META,
+  AI_DIFFICULTY_ORDER,
   normalizeAiDifficulty,
   type FootworkAssistMode,
   type HitQuality,
+  type RulePresetId,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadge.js';
@@ -43,6 +45,7 @@ import {
 } from '../utils/hudState.js';
 import type { PerfMetrics } from '../utils/perfTracker.js';
 import { ToastController, type ToastMessage } from '../utils/toastManager.js';
+import { buildRoomInviteUrl, getPingQuality } from '../utils/roomInvite.js';
 import { formatStageStatus, formatUiText } from '../utils/uiCopy.js';
 import { formatAssistModeLabel } from '../assist/footworkAssist.js';
 import { formatShotCategoryLabel } from '../match/offlineMatchController.js';
@@ -180,6 +183,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   };
 
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
+  const [copiedInviteUrl, setCopiedInviteUrl] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(0.75);
   const [muted, setMuted] = useState<boolean>(false);
   const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
@@ -191,6 +195,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
 
     const transport = new WebSocketTransport(launchIntent.serverUrl);
     const netClient = new OnlineMatchClient(transport);
+    netClient.setServerUrlHint(launchIntent.serverUrl);
     netClientRef.current = netClient;
 
     const unsubStatus = transport.onStatusChange((status) => {
@@ -198,7 +203,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         if (launchIntent.kind === 'create') {
           netClient.createRoom(launchIntent.playerName, launchIntent.options);
         } else if (launchIntent.kind === 'join') {
-          netClient.joinRoom(launchIntent.roomCode, launchIntent.playerName);
+          netClient.joinRoom(
+            launchIntent.roomCode,
+            launchIntent.playerName,
+            launchIntent.reconnectToken,
+          );
         } else {
           netClient.quickMatch(launchIntent.playerName, launchIntent.options);
         }
@@ -386,6 +395,19 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     setTimeout(() => setCopiedCode(false), 1500);
   };
 
+  const copyInviteUrl = () => {
+    if (!hud?.roomCode || typeof window === 'undefined') return;
+    const url = buildRoomInviteUrl(window.location.origin, window.location.pathname, hud.roomCode);
+    navigator.clipboard?.writeText(url).catch(() => {});
+    setCopiedInviteUrl(true);
+    setTimeout(() => setCopiedInviteUrl(false), 1600);
+  };
+
+  const safeLeaveRoom = () => {
+    netClientRef.current?.leaveRoom();
+    onExitToLobby();
+  };
+
   const replay = hud?.hawkEyeReplay ?? null;
   const lastHit = hud?.lastHitFeedback ?? null;
   const qMeta = lastHit ? qualityMeta(lastHit.quality) : null;
@@ -509,6 +531,40 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               {toastMsg.text}
             </div>
           )}
+
+          {hud?.serveSyncing && (
+            <div className="serve-sync-pill" role="status">
+              發球同步中…
+            </div>
+          )}
+
+          {hud?.opponentLeftNotice && (
+            <div className="match-toast-banner toast-warning" role="status">
+              {hud.opponentLeftNotice}
+            </div>
+          )}
+
+          {hud?.incomingRematchProposal && (
+            <div className="hud-card rematch-toast-card" style={{ pointerEvents: 'auto' }}>
+              <span>{hud.incomingRematchProposal.fromName} 提議重開一局，是否同意？</span>
+              <div className="cam-row">
+                <button
+                  type="button"
+                  className="btn btn-compact btn-primary"
+                  onClick={() => netClientRef.current?.respondRematch(true)}
+                >
+                  同意重開
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-compact"
+                  onClick={() => netClientRef.current?.respondRematch(false)}
+                >
+                  婉拒
+                </button>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -568,7 +624,13 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             {hud?.matchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
           </span>
           <span className="rule-pill">
-            {hud?.rulePresetId === 'BWF_15' ? 'BWF 15' : 'BWF 21'}
+            {hud?.rulePresetId === 'BWF_15'
+              ? 'BWF 15'
+              : hud?.rulePresetId === 'BWF_11_BO3'
+                ? '11分(3戰2勝)'
+                : hud?.rulePresetId === 'BWF_11_SINGLE'
+                  ? '11分單局'
+                  : 'BWF 21'}
           </span>
           {hud?.matchMode === 'doubles' && <span className="rule-pill">{onlineAiLabel}</span>}
           <span className="fps-badge">{fps} FPS</span>
@@ -621,8 +683,8 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         </div>
 
         <div className="cam-row">
-          <button type="button" className="btn" onClick={onExitToLobby}>
-            返回大廳
+          <button type="button" className="btn" onClick={safeLeaveRoom}>
+            離開房間
           </button>
           <button type="button" className="btn" onClick={() => setShowSettings(true)}>
             設定
@@ -1022,6 +1084,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                 ? hud.activeServerSlot === hud.mySlotId
                 : hud.server === hud.mySlot)
             }
+            isServePhase={hud.phase === 'SERVE_READY'}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);
@@ -1045,32 +1108,194 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                 {hud?.roomError ? (
                   <>
                     <div className="line-judge-call">{hud.roomError}</div>
-                    <button type="button" className="btn btn-primary" onClick={onExitToLobby}>
+                    <button type="button" className="btn btn-primary" onClick={safeLeaveRoom}>
                       返回大廳重試
                     </button>
                   </>
                 ) : (
                   <>
-                    <div className="line-judge-call">
-                      {hud?.roomCode
-                        ? `房間 ${hud.roomCode}（${hud.players.length}/${requiredPlayers} 人）`
-                        : '正在連線至權威伺服器…'}
+                    <div className="panel-heading">
+                      <span className="line-judge-call" style={{ marginBottom: 0 }}>
+                        {hud?.roomCode
+                          ? `房間 ${hud.roomCode}（${hud.players.length}/${requiredPlayers} 人）`
+                          : '正在連線至權威伺服器…'}
+                      </span>
+                      {hud && (
+                        <span className="ping-pill">
+                          <span
+                            className="ping-dot"
+                            style={{ background: getPingQuality(hud.networkStats.pingMs).dotColorHex }}
+                          />
+                          {hud.networkStats.pingMs} ms
+                        </span>
+                      )}
                     </div>
+
+                    {hud?.opponentLeftNotice && (
+                      <div className="lobby-error">{hud.opponentLeftNotice}</div>
+                    )}
+
                     {hud && (
                       <div className="roster-waiting-list">
-                        {hud.players.map((p) => (
-                          <span key={p.slotId ?? p.slot} className="rally-pill">
-                            {(p.slotId ?? p.slot).replace('player', '')}: {p.playerName}
-                          </span>
-                        ))}
+                        {hud.players.map((p) => {
+                          const pSlot = p.slotId ?? (p.slot === 'playerA' ? 'playerA1' : 'playerB1');
+                          const pq = getPingQuality(p.pingMs ?? 0);
+                          return (
+                            <div key={pSlot} className="rally-pill roster-member-row">
+                              <span>
+                                <strong>{pSlot.replace('player', '')}</strong> · {p.playerName}
+                                {p.isHost ? ' (房主)' : ''}
+                                {p.isBot ? ' (AI)' : p.connected ? '' : ' (斷線)'}
+                              </span>
+                              <span className="roster-member-meta">
+                                {!p.isBot && (
+                                  <>
+                                    <span className="ping-dot" style={{ background: pq.dotColorHex }} />
+                                    <span>{p.pingMs ?? 0}ms</span>
+                                    <span className={p.ready ? 'badge-ready' : 'badge-unready'}>
+                                      {p.ready ? '已準備' : '未準備'}
+                                    </span>
+                                  </>
+                                )}
+                                {hud.mySlotId === 'playerA1' && pSlot !== 'playerA1' && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-compact"
+                                    onClick={() => netClientRef.current?.kickPlayer(pSlot)}
+                                  >
+                                    踢出
+                                  </button>
+                                )}
+                              </span>
+                            </div>
+                          );
+                        })}
                       </div>
                     )}
-                    <div className="cam-row">
-                      {hud?.roomCode && (
+
+                    {hud?.roomCode && (
+                      <div className="cam-row">
                         <button type="button" className="btn btn-primary" onClick={copyRoomCode}>
                           {copiedCode ? '已複製房號 ✓' : `複製房號 ${hud.roomCode}`}
                         </button>
-                      )}
+                        <button type="button" className="btn btn-active" onClick={copyInviteUrl}>
+                          {copiedInviteUrl ? '已複製邀請網址 ✓' : '複製邀請網址'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => netClientRef.current?.swapSeat()}
+                        >
+                          換隊／換邊
+                        </button>
+                        <button
+                          type="button"
+                          className={`btn ${
+                            hud.players.find((p) => (p.slotId ?? p.slot) === hud.mySlotId)?.ready
+                              ? 'btn-active'
+                              : ''
+                          }`}
+                          onClick={() => netClientRef.current?.toggleReady()}
+                        >
+                          {hud.players.find((p) => (p.slotId ?? p.slot) === hud.mySlotId)?.ready
+                            ? '已準備 ✓'
+                            : '準備開打'}
+                        </button>
+                      </div>
+                    )}
+
+                    {hud && hud.mySlotId === 'playerA1' && hud.roomCode && (
+                      <div className="settings-section-box">
+                        <div className="bar-label" style={{ fontWeight: 700 }}>
+                          房主即時開房規則（變更同步全員）：
+                        </div>
+                        <div className="cam-row">
+                          <span className="bar-label">對戰：</span>
+                          {(['singles', 'doubles'] as const).map((m) => (
+                            <button
+                              key={m}
+                              type="button"
+                              className={`btn btn-compact ${hud.matchMode === m ? 'btn-active' : ''}`}
+                              onClick={() => netClientRef.current?.updateRoomOptions({ matchMode: m })}
+                            >
+                              {m === 'singles' ? '1v1 單打' : '2v2 雙打'}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="cam-row">
+                          <span className="bar-label">局制：</span>
+                          {(
+                            [
+                              ['BWF_21', '21分(3戰2勝)'],
+                              ['BWF_11_BO3', '11分(3戰2勝)'],
+                              ['BWF_11_SINGLE', '11分單局'],
+                              ['BWF_15', '15分制'],
+                            ] as Array<[RulePresetId, string]>
+                          ).map(([pid, lbl]) => (
+                            <button
+                              key={pid}
+                              type="button"
+                              className={`btn btn-compact ${hud.rulePresetId === pid ? 'btn-active' : ''}`}
+                              onClick={() => netClientRef.current?.updateRoomOptions({ presetId: pid })}
+                            >
+                              {lbl}
+                            </button>
+                          ))}
+                        </div>
+                        <div className="cam-row">
+                          <button
+                            type="button"
+                            className={`btn btn-compact ${hud.windEnabled ? 'btn-active' : ''}`}
+                            onClick={() =>
+                              netClientRef.current?.updateRoomOptions({ windEnabled: !hud.windEnabled })
+                            }
+                          >
+                            風場：{hud.windEnabled ? '開啟' : '關閉'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-compact ${hud.hawkEyeEnabled ? 'btn-active' : ''}`}
+                            onClick={() =>
+                              netClientRef.current?.updateRoomOptions({
+                                hawkEyeEnabled: !hud.hawkEyeEnabled,
+                              })
+                            }
+                          >
+                            鷹眼：{hud.hawkEyeEnabled ? '開啟' : '關閉'}
+                          </button>
+                          <button
+                            type="button"
+                            className={`btn btn-compact ${hud.assistPolicy === 'manual_only' ? 'btn-active' : ''}`}
+                            onClick={() =>
+                              netClientRef.current?.updateRoomOptions({
+                                assistPolicy: hud.assistPolicy === 'open' ? 'manual_only' : 'open',
+                              })
+                            }
+                          >
+                            輔助：{hud.assistPolicy === 'open' ? '各自自訂' : '全房關閉'}
+                          </button>
+                        </div>
+                        {hud.matchMode === 'doubles' && (
+                          <div className="cam-row">
+                            <span className="bar-label">AI 強度：</span>
+                            {AI_DIFFICULTY_ORDER.map((d) => (
+                              <button
+                                key={d}
+                                type="button"
+                                className={`btn btn-compact ${hud.aiDifficulty === d ? 'btn-active' : ''}`}
+                                onClick={() =>
+                                  netClientRef.current?.updateRoomOptions({ aiDifficulty: d })
+                                }
+                              >
+                                {AI_DIFFICULTY_META[d].label}
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    <div className="cam-row">
                       {hud?.mySlotId === 'playerA1' && hud.roomCode && (
                         <button
                           type="button"
@@ -1080,8 +1305,8 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                           AI 補滿空位立即開賽
                         </button>
                       )}
-                      <button type="button" className="btn" onClick={onExitToLobby}>
-                        返回大廳
+                      <button type="button" className="btn" onClick={safeLeaveRoom}>
+                        安全離開房間
                       </button>
                     </div>
                   </>
@@ -1093,7 +1318,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               <>
                 <div className="panel-heading">
                   <span>
-                    房號 {hud?.roomCode || '---'} · {hud?.matchMode === 'doubles' ? '2v2' : '1v1'} · 設定
+                    房號 {hud?.roomCode || '---'} · {hud?.matchMode === 'doubles' ? '2v2' : '1v1'} · 對戰設定
                   </span>
                   <button
                     type="button"
@@ -1104,6 +1329,93 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     }}
                   >
                     關閉
+                  </button>
+                </div>
+
+                {/* 1. 連線狀態與救援專區 */}
+                <div className="settings-section-box">
+                  <div className="panel-heading">
+                    <span>連線狀態與救援專區</span>
+                    {hud && (
+                      <span className="ping-pill">
+                        <span
+                          className="ping-dot"
+                          style={{ background: getPingQuality(hud.networkStats.pingMs).dotColorHex }}
+                        />
+                        {getPingQuality(hud.networkStats.pingMs).label} · {hud.networkStats.pingMs} ms
+                      </span>
+                    )}
+                  </div>
+                  <div className="cam-row">
+                    {hud?.roomCode && (
+                      <>
+                        <button type="button" className="btn btn-compact btn-active" onClick={copyRoomCode}>
+                          {copiedCode ? '已複製房號 ✓' : `房號 ${hud.roomCode}`}
+                        </button>
+                        <button type="button" className="btn btn-compact" onClick={copyInviteUrl}>
+                          {copiedInviteUrl ? '已複製網址 ✓' : '複製邀請網址'}
+                        </button>
+                      </>
+                    )}
+                  </div>
+                  <div className="cam-row">
+                    <button
+                      type="button"
+                      className="btn btn-compact btn-primary"
+                      onClick={() => {
+                        netClientRef.current?.requestResync();
+                        toastController.show('已向伺服器強制同步最新狀態與發球權', 'info');
+                        setShowSettings(false);
+                        setMobileMenuOpen(false);
+                      }}
+                    >
+                      強制同步狀態 (Resync)
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() => {
+                        netClientRef.current?.proposeRematch();
+                        toastController.show('已送出重開一局邀請給對手', 'info');
+                        setShowSettings(false);
+                        setMobileMenuOpen(false);
+                      }}
+                    >
+                      提議重開一局
+                    </button>
+                    <button type="button" className="btn btn-compact" onClick={safeLeaveRoom}>
+                      安全離開房間
+                    </button>
+                  </div>
+                </div>
+
+                {/* 2. 個人操作與視聽設定（即時生效） */}
+                <div className="cam-row">
+                  <span className="bar-label">主音量：</span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={1}
+                    step={0.05}
+                    value={volume}
+                    onChange={(e) => {
+                      const v = Number(e.target.value);
+                      setVolume(v);
+                      viewportRef.current?.setAudioVolume(v);
+                    }}
+                    aria-label="主音量"
+                    style={{ flex: 1, accentColor: '#38bdf8' }}
+                  />
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      const next = !muted;
+                      setMuted(next);
+                      viewportRef.current?.setAudioMuted(next);
+                    }}
+                  >
+                    {muted ? '🔇 靜音' : `🔊 ${Math.round(volume * 100)}%`}
                   </button>
                 </div>
                 <div className="cam-row">
@@ -1182,16 +1494,16 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   ))}
                 </div>
                 <div className="cam-row">
+                  <span className="bar-label">步伐輔助：</span>
                   <button
                     type="button"
-                    className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
-                    onClick={() => {
-                      const next = !muted;
-                      setMuted(next);
-                      viewportRef.current?.setAudioMuted(next);
-                    }}
+                    className={`btn btn-compact ${hud && !hud.assistLocked && hud.assistMode !== 'off' ? 'btn-active' : ''}`}
+                    disabled={hud?.assistLocked}
+                    onClick={() => netClientRef.current?.cycleAssistMode()}
                   >
-                    {muted ? '🔇 靜音' : '🔊 3D 音效'}
+                    {hud?.assistLocked
+                      ? '🔒 房主鎖定關閉'
+                      : formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)}
                   </button>
                   <button
                     type="button"
@@ -1203,9 +1515,6 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     }}
                   >
                     {touchActive ? '切回鍵鼠' : '開啟觸控'}
-                  </button>
-                  <button type="button" className="btn btn-compact" onClick={onExitToLobby}>
-                    回大廳
                   </button>
                 </div>
                 {!touchActive && (

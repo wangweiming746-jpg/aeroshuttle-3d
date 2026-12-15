@@ -1,7 +1,7 @@
 import { BWF_SHUTTLE } from './bwfConstants.js';
 import type { MatchMode } from './courtGeometry.js';
 
-export type RulePresetId = 'BWF_21' | 'BWF_15';
+export type RulePresetId = 'BWF_21' | 'BWF_15' | 'BWF_11_BO3' | 'BWF_11_SINGLE';
 
 export type LineJudgeMode = 'realistic' | 'exact';
 
@@ -40,6 +40,8 @@ export interface MatchRuleConfig {
   lineJudgeDisputeZoneMeters: number;
   lineJudge: LineJudgeConfig;
   corkProjectionRadiusMeters: number;
+  windEnabled?: boolean;
+  hawkEyeEnabled?: boolean;
 }
 
 export const BWF_21_CONFIG: MatchRuleConfig = {
@@ -63,6 +65,8 @@ export const BWF_21_CONFIG: MatchRuleConfig = {
     egregiousErrorRate: DEFAULT_EGREGIOUS_ERROR_RATE,
   },
   corkProjectionRadiusMeters: BWF_SHUTTLE.CORK_RADIUS,
+  windEnabled: true,
+  hawkEyeEnabled: true,
 };
 
 export const BWF_15_CONFIG: MatchRuleConfig = {
@@ -86,13 +90,72 @@ export const BWF_15_CONFIG: MatchRuleConfig = {
     egregiousErrorRate: DEFAULT_EGREGIOUS_ERROR_RATE,
   },
   corkProjectionRadiusMeters: BWF_SHUTTLE.CORK_RADIUS,
+  windEnabled: true,
+  hawkEyeEnabled: true,
+};
+
+export const BWF_11_BO3_CONFIG: MatchRuleConfig = {
+  presetId: 'BWF_11_BO3',
+  label: '11 分快打制（3戰2勝）',
+  matchMode: 'singles',
+  bestOfGames: 3,
+  gamesToWin: 2,
+  targetPoints: 11,
+  deuceThreshold: 10,
+  winByMargin: 2,
+  capPoints: 15,
+  intervalPoints: 6,
+  decidingGameChangeEndsPoints: 6,
+  challengesPerGame: 2,
+  challengeWindowSec: 4.5,
+  lineJudgeMode: 'realistic',
+  lineJudgeDisputeZoneMeters: 0.035,
+  lineJudge: {
+    egregiousMaxDistanceMm: DEFAULT_EGREGIOUS_MAX_DISTANCE_MM,
+    egregiousErrorRate: DEFAULT_EGREGIOUS_ERROR_RATE,
+  },
+  corkProjectionRadiusMeters: BWF_SHUTTLE.CORK_RADIUS,
+  windEnabled: true,
+  hawkEyeEnabled: true,
+};
+
+export const BWF_11_SINGLE_CONFIG: MatchRuleConfig = {
+  presetId: 'BWF_11_SINGLE',
+  label: '11 分單局決勝',
+  matchMode: 'singles',
+  bestOfGames: 1,
+  gamesToWin: 1,
+  targetPoints: 11,
+  deuceThreshold: 10,
+  winByMargin: 2,
+  capPoints: 15,
+  intervalPoints: 6,
+  decidingGameChangeEndsPoints: 6,
+  challengesPerGame: 2,
+  challengeWindowSec: 4.5,
+  lineJudgeMode: 'realistic',
+  lineJudgeDisputeZoneMeters: 0.035,
+  lineJudge: {
+    egregiousMaxDistanceMm: DEFAULT_EGREGIOUS_MAX_DISTANCE_MM,
+    egregiousErrorRate: DEFAULT_EGREGIOUS_ERROR_RATE,
+  },
+  corkProjectionRadiusMeters: BWF_SHUTTLE.CORK_RADIUS,
+  windEnabled: true,
+  hawkEyeEnabled: true,
 };
 
 export function createMatchRuleConfig(
   presetId: RulePresetId,
   overrides: Partial<MatchRuleConfig> = {},
 ): MatchRuleConfig {
-  const base = presetId === 'BWF_15' ? BWF_15_CONFIG : BWF_21_CONFIG;
+  const base =
+    presetId === 'BWF_15'
+      ? BWF_15_CONFIG
+      : presetId === 'BWF_11_BO3'
+        ? BWF_11_BO3_CONFIG
+        : presetId === 'BWF_11_SINGLE'
+          ? BWF_11_SINGLE_CONFIG
+          : BWF_21_CONFIG;
   const mergedLineJudge: LineJudgeConfig = {
     egregiousMaxDistanceMm:
       overrides.lineJudge?.egregiousMaxDistanceMm ?? base.lineJudge.egregiousMaxDistanceMm,
@@ -100,9 +163,16 @@ export function createMatchRuleConfig(
       overrides.lineJudge?.egregiousErrorRate ?? base.lineJudge.egregiousErrorRate,
     ),
   };
+  const hawkEyeEnabled = overrides.hawkEyeEnabled ?? base.hawkEyeEnabled ?? true;
+  const challengesPerGame = hawkEyeEnabled
+    ? (overrides.challengesPerGame ?? base.challengesPerGame)
+    : 0;
   return {
     ...base,
     ...overrides,
+    hawkEyeEnabled,
+    windEnabled: overrides.windEnabled ?? base.windEnabled ?? true,
+    challengesPerGame,
     lineJudge: mergedLineJudge,
   };
 }

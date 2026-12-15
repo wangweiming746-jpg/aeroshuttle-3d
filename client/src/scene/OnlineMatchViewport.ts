@@ -114,6 +114,7 @@ export class OnlineMatchViewport {
 
     this.inputManager = new InputManager(this.renderer.domElement);
     container.addEventListener('pointerdown', this.unlockAudio);
+    container.addEventListener('touchstart', this.unlockAudio, { passive: true });
     window.addEventListener('keydown', this.unlockAudio);
 
     this.scene = new THREE.Scene();
@@ -215,6 +216,7 @@ export class OnlineMatchViewport {
     this.fpsWindowStartMs = this.lastFrameMs;
     this.lastHudMs = this.lastFrameMs;
     this.emitHudNow();
+    this.netClient.notifySceneReady();
     this.rafId = requestAnimationFrame(this.loop);
   }
 
@@ -287,6 +289,7 @@ export class OnlineMatchViewport {
 
   public setTouchMode(enabled: boolean): void {
     this.isTouchMode = enabled;
+    this.netClient.setInputDeviceMode(enabled ? 'TOUCH' : 'DESKTOP');
     this.cameraRig.setMobileMode(enabled || this.container.clientWidth <= 960);
   }
 
@@ -518,9 +521,13 @@ export class OnlineMatchViewport {
       const shotTint: TrailShotTint =
         lastCat === 'smash' || lastCat === 'jump_smash' || lastCat === 'net_kill'
           ? 'smash'
-          : lastCat === 'clear' || lastCat === 'lift' || lastCat === 'high_serve'
+          : lastCat === 'clear' || lastCat === 'attacking_clear' || lastCat === 'lift' || lastCat === 'high_serve'
             ? 'clear'
-            : lastCat === 'net_drop' || lastCat === 'net_tumble' || lastCat === 'cross_net' || lastCat === 'short_serve'
+            : lastCat === 'net_drop' ||
+                lastCat === 'net_tumble' ||
+                lastCat === 'cross_net' ||
+                lastCat === 'jump_drop' ||
+                lastCat === 'short_serve'
               ? 'net'
               : 'default';
 
@@ -594,6 +601,7 @@ export class OnlineMatchViewport {
       window.visualViewport?.removeEventListener('resize', this.handleViewportResize);
     }
     this.container.removeEventListener('pointerdown', this.unlockAudio);
+    this.container.removeEventListener('touchstart', this.unlockAudio);
     window.removeEventListener('keydown', this.unlockAudio);
     this.inputManager.dispose();
     this.spatialAudio.dispose();

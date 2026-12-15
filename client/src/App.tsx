@@ -3,6 +3,8 @@ import { useEffect, useState } from 'react';
 import { OrientationGuard } from './components/OrientationGuard.js';
 import { enterFullscreenLandscape, onHardwareBackButton } from './platform/NativeBridge.js';
 import { loadAiDifficulty, saveAiDifficulty } from './utils/aiDifficultyStorage.js';
+import { getDefaultServerUrl } from './net/networkTransport.js';
+import { loadReconnectSession, parseRoomCodeFromSearch } from './utils/roomInvite.js';
 import { LobbyView, type OnlineLaunchIntent } from './views/LobbyView.js';
 import { OfflineMatchView } from './views/OfflineMatchView.js';
 import { OnlineMatchView } from './views/OnlineMatchView.js';
@@ -14,6 +16,10 @@ export function App() {
   const [route, setRoute] = useState<ActiveRoute>('lobby');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
   const [offlineAiDifficulty, setOfflineAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
+  const [initialInviteCode] = useState<string | null>(() =>
+    typeof window !== 'undefined' ? parseRoomCodeFromSearch(window.location.search) : null,
+  );
+  const [reconnectHint] = useState(() => loadReconnectSession());
   const [onlineIntent, setOnlineIntent] = useState<OnlineLaunchIntent | null>(null);
   const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
 
@@ -56,6 +62,17 @@ export function App() {
 
   let content = (
     <LobbyView
+      initialRoomCode={initialInviteCode}
+      reconnectCandidate={
+        reconnectHint
+          ? {
+              roomCode: reconnectHint.roomCode,
+              playerName: reconnectHint.playerName,
+              serverUrl: reconnectHint.serverUrl || getDefaultServerUrl(),
+              reconnectToken: reconnectHint.reconnectToken,
+            }
+          : null
+      }
       onEnterOffline={(mMode, aiDiff) => {
         setOfflineMatchMode(mMode);
         setOfflineAiDifficulty(aiDiff);

@@ -1116,3 +1116,348 @@ export function enforceHardLandingCaps(params: {
 
   return { speed: foundValid ? bestSpeed : lowestSafeSpeed, elevDeg };
 }
+
+/**
+ * Inverse ballistic solver for JUMP_DROP (起跳切球):
+ * Solves crisp airborne slices from mid/backcourt jump heights landing tightly in
+ * opponent's frontcourt [0.85, 1.95 m] with safe net clearance [+0.055, +0.11 m]
+ * and 2D wind-compensated closed-loop trajectory convergence.
+ */
+export function solveJumpDropBallistic(params: {
+  startPos: Vec3;
+  dirX: number;
+  dirZ: number;
+  targetR: number;
+  targetX?: number;
+  targetZ?: number;
+  minSpeed?: number;
+  maxSpeed?: number;
+  minElevDeg?: number;
+  maxElevDeg?: number;
+  minNetClearance?: number;
+  preferredClearance?: number;
+  hitterSide: 1 | -1;
+  wind?: Vec3;
+}): BallisticSolution {
+  const {
+    startPos,
+    dirX,
+    dirZ,
+    targetR,
+    targetX,
+    targetZ,
+    minSpeed = 4.5,
+    maxSpeed = 42,
+    minElevDeg = -28,
+    maxElevDeg = 32,
+    minNetClearance = 0.055,
+    preferredClearance = 0.08,
+    hitterSide,
+    wind,
+  } = params;
+
+  const tx = targetX ?? startPos.x + dirX * targetR;
+  const tz = targetZ ?? startPos.z + dirZ * targetR;
+
+  const scoreCandidate = (sol: BallisticSolution): number => {
+    const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
+    const belowFloor = sol.sim.netClearance < minNetClearance ? 300 : 0;
+    const highPop = sol.sim.netClearance > 0.11 ? (sol.sim.netClearance - 0.11) * 95 : 0;
+    const clearErr = Math.abs(sol.sim.netClearance - preferredClearance);
+    const landAbsZ = Math.abs(sol.sim.landedZ);
+    const outFrontPenalty =
+      landAbsZ > 1.95 ? (landAbsZ - 1.95) * 140 : landAbsZ < 0.85 ? (0.85 - landAbsZ) * 140 : 0;
+    const cutSpeedBias = sol.speed < 26 ? (26 - sol.speed) * 0.08 : 0;
+    return rErr * 48 + clearErr * 28 + belowFloor + highPop + outFrontPenalty + cutSpeedBias;
+  };
+
+  const elevList: number[] = [];
+  for (let e = minElevDeg; e <= maxElevDeg + 0.01; e += 2) {
+    elevList.push(Number(e.toFixed(1)));
+  }
+
+  const solveAlongRay = (
+    cDirX: number,
+    cDirZ: number,
+    rayR: number,
+    angles: readonly number[],
+  ): { sol: BallisticSolution; cost: number } | null => {
+    let best: BallisticSolution | null = null;
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < angles.length; i++) {
+      const sol = bisectSpeedAtElevation(
+        startPos,
+        cDirX,
+        cDirZ,
+        rayR,
+        angles[i],
+        minSpeed,
+        maxSpeed,
+        minNetClearance,
+        hitterSide,
+        wind,
+        LOB_SOLVER_DT,
+      );
+      if (!sol || sol.sim.hitNet) {
+        continue;
+      }
+      const cost = scoreCandidate(sol);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = sol;
+      }
+    }
+    return best ? { sol: best, cost: bestCost } : null;
+  };
+
+  let bestRes = solveAlongRay(dirX, dirZ, targetR, elevList);
+
+  const horizWind = Math.hypot(wind?.x ?? 0, wind?.z ?? 0);
+  if (bestRes && horizWind > 0.05) {
+    let aimDx = tx - startPos.x;
+    let aimDz = tz - startPos.z;
+    for (let iter = 0; iter < 2; iter++) {
+      const errX = tx - bestRes.sol.sim.landedX;
+      const errZ = tz - bestRes.sol.sim.landedZ;
+      if (Math.hypot(errX, errZ) <= 0.08) {
+        break;
+      }
+      aimDx += errX * 0.94;
+      aimDz += errZ * 0.94;
+      const effR = Math.max(0.5, Math.hypot(aimDx, aimDz));
+      const cDirX = aimDx / effR;
+      const cDirZ = aimDz / effR;
+      const centerE = bestRes.sol.elevDeg;
+      const localAngles = [-4, -2, 0, 2, 4].map((d) => clamp(centerE + d, minElevDeg, maxElevDeg));
+      const nextRes = solveAlongRay(cDirX, cDirZ, effR, localAngles);
+      if (nextRes && nextRes.cost < bestRes.cost) {
+        bestRes = nextRes;
+      }
+    }
+  }
+
+  if (bestRes) {
+    const finalDirX = bestRes.sol.dirX ?? dirX;
+    const finalDirZ = bestRes.sol.dirZ ?? dirZ;
+    return {
+      ...bestRes.sol,
+      sim: simulateBallistic3D(
+        startPos,
+        finalDirX,
+        finalDirZ,
+        bestRes.sol.speed,
+        bestRes.sol.elevDeg,
+        minNetClearance,
+        hitterSide,
+        wind,
+        false,
+        undefined,
+        FIXED_DT,
+      ),
+    };
+  }
+
+  const fallbackElev = 6;
+  const fallbackSpeed = clamp(targetR * 3.1, minSpeed, maxSpeed);
+  return {
+    speed: fallbackSpeed,
+    elevDeg: fallbackElev,
+    dirX,
+    dirZ,
+    sim: simulateBallistic3D(
+      startPos,
+      dirX,
+      dirZ,
+      fallbackSpeed,
+      fallbackElev,
+      minNetClearance,
+      hitterSide,
+      wind,
+      false,
+      undefined,
+      FIXED_DT,
+    ),
+  };
+}
+
+/**
+ * Inverse ballistic solver for ATTACKING_CLEAR (跳起平高球):
+ * Solves low-arc fast backcourt drives [16°, 28°] with apex in [4.0, 5.4 m] and
+ * guaranteed net passage >= 2.55 m (clearance >= +1.03 m) to pass above net interceptors.
+ */
+export function solveAttackingClearBallistic(params: {
+  startPos: Vec3;
+  dirX: number;
+  dirZ: number;
+  targetR: number;
+  targetX?: number;
+  targetZ?: number;
+  minSpeed?: number;
+  maxSpeed?: number;
+  minElevDeg?: number;
+  maxElevDeg?: number;
+  preferredElevMinDeg?: number;
+  preferredElevMaxDeg?: number;
+  minApexY?: number;
+  maxApexY?: number;
+  preferredApexY?: number;
+  minNetClearance?: number;
+  hitterSide: 1 | -1;
+  wind?: Vec3;
+}): BallisticSolution {
+  const {
+    startPos,
+    dirX,
+    dirZ,
+    targetR,
+    targetX,
+    targetZ,
+    minSpeed = 14,
+    maxSpeed = 100,
+    minElevDeg = 16,
+    maxElevDeg = 30,
+    preferredElevMinDeg = 16,
+    preferredElevMaxDeg = 28,
+    minApexY = 4.0,
+    maxApexY = 5.4,
+    preferredApexY = 4.65,
+    minNetClearance = 1.05,
+    hitterSide,
+    wind,
+  } = params;
+
+  const tx = targetX ?? startPos.x + dirX * targetR;
+  const tz = targetZ ?? startPos.z + dirZ * targetR;
+
+  const scoreCandidate = (sol: BallisticSolution): number => {
+    const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
+    const errPenalty = rErr > 0.12 ? 40 + (rErr - 0.12) * 140 : rErr * 55;
+    const netShort = sol.sim.netClearance < minNetClearance ? (minNetClearance - sol.sim.netClearance) * 350 : 0;
+    const overApex = Math.max(0, sol.sim.peakY - maxApexY);
+    const underApex = Math.max(0, minApexY - sol.sim.peakY);
+    const apexDiff = Math.abs(sol.sim.peakY - preferredApexY);
+    const outsidePrefElev =
+      sol.elevDeg < preferredElevMinDeg
+        ? preferredElevMinDeg - sol.elevDeg
+        : sol.elevDeg > preferredElevMaxDeg
+          ? sol.elevDeg - preferredElevMaxDeg
+          : 0;
+    return (
+      errPenalty +
+      netShort +
+      overApex * 260 +
+      underApex * 120 +
+      apexDiff * 2.2 +
+      outsidePrefElev * 18 +
+      sol.sim.flightTime * 0.6
+    );
+  };
+
+  const elevList: number[] = [];
+  for (let e = minElevDeg; e <= maxElevDeg + 0.01; e += 1.5) {
+    elevList.push(Number(e.toFixed(2)));
+  }
+
+  const solveAlongRay = (
+    cDirX: number,
+    cDirZ: number,
+    rayR: number,
+    angles: readonly number[],
+  ): { sol: BallisticSolution; cost: number } | null => {
+    let best: BallisticSolution | null = null;
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let i = 0; i < angles.length; i++) {
+      const sol = bisectSpeedAtElevation(
+        startPos,
+        cDirX,
+        cDirZ,
+        rayR,
+        angles[i],
+        minSpeed,
+        maxSpeed,
+        minNetClearance,
+        hitterSide,
+        wind,
+        LOB_SOLVER_DT,
+      );
+      if (!sol || sol.sim.hitNet) {
+        continue;
+      }
+      const cost = scoreCandidate(sol);
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = sol;
+      }
+    }
+    return best ? { sol: best, cost: bestCost } : null;
+  };
+
+  let bestRes = solveAlongRay(dirX, dirZ, targetR, elevList);
+
+  const horizWind = Math.hypot(wind?.x ?? 0, wind?.z ?? 0);
+  if (bestRes && horizWind > 0.05) {
+    let aimDx = tx - startPos.x;
+    let aimDz = tz - startPos.z;
+    for (let iter = 0; iter < 2; iter++) {
+      const errX = tx - bestRes.sol.sim.landedX;
+      const errZ = tz - bestRes.sol.sim.landedZ;
+      if (Math.hypot(errX, errZ) <= 0.1) {
+        break;
+      }
+      aimDx += errX * 0.94;
+      aimDz += errZ * 0.94;
+      const effR = Math.max(0.6, Math.hypot(aimDx, aimDz));
+      const cDirX = aimDx / effR;
+      const cDirZ = aimDz / effR;
+      const centerE = bestRes.sol.elevDeg;
+      const localAngles = [-3, -1.5, 0, 1.5, 3].map((d) => clamp(centerE + d, minElevDeg, maxElevDeg));
+      const nextRes = solveAlongRay(cDirX, cDirZ, effR, localAngles);
+      if (nextRes && nextRes.cost < bestRes.cost) {
+        bestRes = nextRes;
+      }
+    }
+  }
+
+  if (bestRes) {
+    const finalDirX = bestRes.sol.dirX ?? dirX;
+    const finalDirZ = bestRes.sol.dirZ ?? dirZ;
+    return {
+      ...bestRes.sol,
+      sim: simulateBallistic3D(
+        startPos,
+        finalDirX,
+        finalDirZ,
+        bestRes.sol.speed,
+        bestRes.sol.elevDeg,
+        minNetClearance,
+        hitterSide,
+        wind,
+        false,
+        undefined,
+        FIXED_DT,
+      ),
+    };
+  }
+
+  const fallbackElev = 24;
+  const fallbackSpeed = clamp(32, minSpeed, maxSpeed);
+  return {
+    speed: fallbackSpeed,
+    elevDeg: fallbackElev,
+    dirX,
+    dirZ,
+    sim: simulateBallistic3D(
+      startPos,
+      dirX,
+      dirZ,
+      fallbackSpeed,
+      fallbackElev,
+      minNetClearance,
+      hitterSide,
+      wind,
+      false,
+      undefined,
+      FIXED_DT,
+    ),
+  };
+}

@@ -49,6 +49,7 @@ const STATIC_MIME_TYPES: Record<string, string> = {
   '.jpeg': 'image/jpeg',
   '.ico': 'image/x-icon',
   '.wasm': 'application/wasm',
+  '.wav': 'audio/wav',
   '.txt': 'text/plain; charset=utf-8',
 };
 
@@ -315,6 +316,13 @@ export function createAeroShuttleServer(
         return;
       }
 
+      // Strict HTTP 404 for missing /audio/* files — NEVER fall back to SPA index.html
+      if (rawUrlPath.startsWith('/audio/') || relPath.startsWith('audio/')) {
+        res.writeHead(404, { 'Content-Type': 'application/json; charset=utf-8' });
+        res.end(JSON.stringify({ error: 'Audio Not Found' }));
+        return;
+      }
+
       if (path.extname(relPath) === '') {
         const fallbackIndex = path.join(staticClientDir, 'index.html');
         if (fs.existsSync(fallbackIndex)) {
@@ -419,11 +427,45 @@ export function createAeroShuttleServer(
 
       const { room, slotId } = membership;
       switch (msg.type) {
+        case 'CLIENT_SCENE_READY':
+          room.handleClientSceneReady(slotId);
+          break;
+        case 'SERVE':
+          room.handleServe(slotId, msg);
+          break;
         case 'INPUT':
           room.handleInput(slotId, msg.packet);
           break;
         case 'HIT_CLAIM':
           room.handleHitClaim(slotId, msg.claim);
+          break;
+        case 'UPDATE_ROOM_SETTINGS':
+          room.updateRoomOptions(slotId, msg.options);
+          break;
+        case 'SWAP_SEAT':
+          roomManager.swapClientSeat(clientId, msg.targetSlotId);
+          break;
+        case 'TOGGLE_READY':
+          room.toggleReady(slotId, msg.ready);
+          break;
+        case 'KICK_PLAYER':
+          roomManager.kickClient(clientId, msg.targetSlotId);
+          break;
+        case 'REQUEST_RESYNC':
+          room.handleResync(slotId);
+          break;
+        case 'PROPOSE_REMATCH':
+          room.proposeRematch(slotId);
+          break;
+        case 'RESPOND_REMATCH':
+          room.respondRematch(slotId, msg.accept);
+          break;
+        case 'LEAVE_ROOM':
+          roomManager.detachClient(clientId, true);
+          syncPhysicsLoop();
+          break;
+        case 'REPORT_PING':
+          room.updatePlayerPing(slotId, msg.pingMs);
           break;
         case 'REQUEST_CHALLENGE':
           room.handleChallengeRequest(slotId);

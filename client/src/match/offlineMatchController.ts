@@ -20,6 +20,7 @@ import {
   createShuttleState,
   getActiveBalanceConfig,
   intentToTacticalCategory,
+  isPlayerJumpAirborne,
   normalizeChargeFromHold,
   predictShuttleLookahead,
   resolveContextualShot,
@@ -203,6 +204,7 @@ export class OfflineMatchController {
   private humanSwingCategory: TacticalShotCategory | undefined = undefined;
   private humanSwingChargeLevel = 0;
   private humanSwingIsHoldRelease = false;
+  private humanSwingInputMode: 'DESKTOP' | 'TOUCH' = 'DESKTOP';
   private humanSwingHoldSec = 0;
   private humanSwingSlice: Vec3 = { x: 0, y: 0, z: 0 };
   private humanAimTarget: Vec3 = { x: 0, y: 0, z: 4.5 };
@@ -795,6 +797,7 @@ export class OfflineMatchController {
         this.humanSwingCategory = frameInput.releaseCategory ?? undefined;
         this.humanSwingChargeLevel = relCharge;
         this.humanSwingIsHoldRelease = relIsHold;
+        this.humanSwingInputMode = frameInput.inputDeviceMode ?? (frameInput.touchAimActive ? 'TOUCH' : 'DESKTOP');
         this.humanSwingHoldSec = frameInput.holdDurationSec;
         this.humanSwingSlice = frameInput.sliceVelocity;
         human.swingTimer = 0.22;
@@ -1209,6 +1212,7 @@ export class OfflineMatchController {
             reachUsed: contact.reachUsed,
             matchMode: this.matchMode,
             wind: resolveWind(simOpts.wind, this.shuttle.position, this.simTime),
+            inputMode: this.humanSwingInputMode,
           });
           this.isServeFlight = false;
           this.wasShuttleNearHuman = false;
@@ -1417,6 +1421,7 @@ export class OfflineMatchController {
           this.humanAimTarget,
           chargeRatio,
           this.humanLiveSlice,
+          isPlayerJumpAirborne(human),
         );
         holdPreviewLabel = previewContextualShot.labelZh;
         holdGoldenRange = previewContextualShot.goldenRange;
@@ -1483,6 +1488,10 @@ export function formatShotCategoryLabel(cat: ShotCategory): string {
   switch (cat) {
     case 'jump_smash':
       return '跳殺重扣';
+    case 'jump_drop':
+      return '跳起切球';
+    case 'attacking_clear':
+      return '跳起平高球';
     case 'smash':
       return '下壓殺球';
     case 'drive':

@@ -11,6 +11,7 @@ export interface ITransport {
   setSimulatedLatency: (rttMs: SimulatedLatencyMs, jitterMs?: number) => void;
   getSimulatedLatency: () => SimulatedLatencyMs;
   getStats: () => NetworkStats;
+  reconnect?: () => void;
   close: () => void;
 }
 
@@ -61,7 +62,11 @@ export function getDefaultServerUrl(): string {
 }
 
 export class WebSocketTransport implements ITransport {
+  private readonly url: string;
   private ws: WebSocket | null = null;
+  private manuallyClosed = false;
+  private reconnectTimerId: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempts = 0;
   private status: ConnectionStatus = 'connecting';
   private readonly msgHandlers = new Set<(msg: ServerMessage) => void>();
   private readonly statusHandlers = new Set<(status: ConnectionStatus) => void>();
@@ -78,7 +83,19 @@ export class WebSocketTransport implements ITransport {
   private pongsReceived = 0;
 
   constructor(url: string = getDefaultServerUrl()) {
+    this.url = url;
     this.connect(url);
+  }
+
+  public reconnect(): void {
+    if (this.manuallyClosed) return;
+    if (this.reconnectTimerId !== null) {
+      clearTimeout(this.reconnectTimerId);
+      this.reconnectTimerId = null;
+    }
+    this.reconnectAttempts = 0;
+    this.setStatus('connecting');
+    this.connect(this.url);
   }
 
   private setStatus(next: ConnectionStatus): void {
@@ -94,6 +111,7 @@ export class WebSocketTransport implements ITransport {
       this.ws = ws;
 
       ws.onopen = () => {
+        this.reconnectAttempts = 0;
         this.setStatus('connected');
         this.sendPing();
         this.pingTimerId = setInterval(() => this.sendPing(), 1000);
@@ -129,6 +147,17 @@ export class WebSocketTransport implements ITransport {
         }
         if (this.status !== 'error') {
           this.setStatus('disconnected');
+        }
+        if (!this.manuallyClosed && this.reconnectAttempts < 6 && this.reconnectTimerId === null) {
+          const delayMs = Math.min(2500, 600 + this.reconnectAttempts * 450);
+          this.reconnectAttempts += 1;
+          this.reconnectTimerId = setTimeout(() => {
+            this.reconnectTimerId = null;
+            if (!this.manuallyClosed) {
+              this.setStatus('connecting');
+              this.connect(this.url);
+            }
+          }, delayMs);
         }
       };
     } catch {
@@ -216,6 +245,11 @@ export class WebSocketTransport implements ITransport {
   }
 
   public close(): void {
+    this.manuallyClosed = true;
+    if (this.reconnectTimerId !== null) {
+      clearTimeout(this.reconnectTimerId);
+      this.reconnectTimerId = null;
+    }
     if (this.pingTimerId !== null) {
       clearInterval(this.pingTimerId);
       this.pingTimerId = null;

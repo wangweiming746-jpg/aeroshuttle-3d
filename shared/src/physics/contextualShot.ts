@@ -16,7 +16,13 @@ export type ContextualShotType =
   | 'LIFT'
   | 'NET_SHOT'
   | 'DROP'
-  | 'SOFT_TRANSITION';
+  | 'SOFT_TRANSITION'
+  | 'JUMP_DROP'
+  | 'ATTACKING_CLEAR';
+
+export const TOUCH_RANDOM_SMASH_Z_MIN = 3.1;
+export const TOUCH_RANDOM_SMASH_Z_MAX = 6.15;
+export const TOUCH_RANDOM_SMASH_SIDE_INSET = 0.35;
 
 export type ChargeZone = 'controllable' | 'sweet_power' | 'overcharge';
 
@@ -69,6 +75,61 @@ export function tacticalCategoryToIntent(
   return 'defense';
 }
 
+export function isPlayerJumpAirborne(player: {
+  isAirborne?: boolean;
+  action?: string;
+  position: Vec3;
+}): boolean {
+  if (player.action === 'split_step' || player.action === 'dive') {
+    return false;
+  }
+  return Boolean(player.isAirborne) || player.position.y >= 0.12;
+}
+
+/**
+ * Sample an unpredictable valid mid/backcourt target for touch-mode smashes
+ * (|Z| in [3.10 m, 6.15 m], X inside effective sidelines - 0.35 m).
+ */
+export function sampleTouchRandomSmashTarget(
+  oppSide: 1 | -1,
+  matchMode: MatchMode = 'singles',
+  rng: () => number = Math.random,
+): Vec3 {
+  const courtHalfW =
+    matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+  const maxAbsX = Math.max(0.5, courtHalfW - TOUCH_RANDOM_SMASH_SIDE_INSET);
+  const rx = clamp(rng(), 0, 1);
+  const rz = clamp(rng(), 0, 1);
+  const targetX = (rx * 2 - 1) * maxAbsX;
+  const targetAbsZ =
+    TOUCH_RANDOM_SMASH_Z_MIN + rz * (TOUCH_RANDOM_SMASH_Z_MAX - TOUCH_RANDOM_SMASH_Z_MIN);
+  return {
+    x: targetX,
+    y: 0,
+    z: oppSide * targetAbsZ,
+  };
+}
+
+/**
+ * Clamp/validate a touch-mode random smash target on the authoritative server so
+ * both client and server simulate the exact same legal mid/backcourt target.
+ */
+export function clampTouchRandomSmashTarget(
+  target: Vec3,
+  oppSide: 1 | -1,
+  matchMode: MatchMode = 'singles',
+): Vec3 {
+  const courtHalfW =
+    matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+  const maxAbsX = Math.max(0.5, courtHalfW - TOUCH_RANDOM_SMASH_SIDE_INSET);
+  const absZ = clamp(Math.abs(target.z), TOUCH_RANDOM_SMASH_Z_MIN, TOUCH_RANDOM_SMASH_Z_MAX);
+  return {
+    x: clamp(target.x, -maxAbsX, maxAbsX),
+    y: 0,
+    z: oppSide * absZ,
+  };
+}
+
 /**
  * Shared deterministic contextual shot decision engine used identically by
  * client prediction, HUD preview, and authoritative game server.
@@ -80,6 +141,7 @@ export function resolveContextualShot(
   targetPos: Vec3,
   charge: number,
   sliceInput: Vec3 = { x: 0, y: 0, z: 0 },
+  isJumpAirborne = false,
 ): ContextualShotDecision {
   const cfg = getActiveBalanceConfig();
   const absPlayerZ = Math.abs(playerPos.z);
@@ -112,14 +174,17 @@ export function resolveContextualShot(
       labelZh = '網前撲球';
     } else if (contactPos.y >= cfg.shotBalance.smashMinContactHeightM) {
       shotType = 'SMASH';
-      labelZh = '重殺';
+      labelZh = isJumpAirborne ? '跳殺' : '重殺';
     } else {
       shotType = 'DRIVE';
       labelZh = '平抽';
     }
   } else if (category === 'CLEAR_LIFT') {
     goldenRange = [...attackGolden];
-    if (!isFrontcourt && contactPos.y >= 1.45) {
+    if (isJumpAirborne) {
+      shotType = 'ATTACKING_CLEAR';
+      labelZh = '跳起平高球';
+    } else if (!isFrontcourt && contactPos.y >= 1.45) {
       shotType = 'CLEAR';
       labelZh = '高遠';
     } else {
@@ -127,7 +192,11 @@ export function resolveContextualShot(
       labelZh = '挑球';
     }
   } else {
-    if (isFrontcourt) {
+    if (isJumpAirborne) {
+      shotType = 'JUMP_DROP';
+      goldenRange = [...attackGolden];
+      labelZh = '跳起切球';
+    } else if (isFrontcourt) {
       shotType = 'NET_SHOT';
       goldenRange = [...netGolden];
       overchargeStart = 0.9;

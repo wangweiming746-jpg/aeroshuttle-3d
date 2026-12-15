@@ -1,6 +1,7 @@
 import {
   DEFAULT_GAME_BALANCE_CONFIG,
   cloneGameBalanceConfig,
+  slotToTeam,
   validateGameBalanceConfig,
   type CompetitorId,
   type GameBalanceConfig,
@@ -27,6 +28,9 @@ const DEFAULT_OPTIONS: RoomRuleOptions = {
   debugEdgeEnabled: false,
   matchMode: 'singles',
   aiDifficulty: 'INTERMEDIATE',
+  windEnabled: true,
+  hawkEyeEnabled: true,
+  emptySlotPolicy: 'wait_human',
 };
 
 function generateRoomCode(existing: Set<string>): string {
@@ -191,7 +195,7 @@ export class RoomManager {
     this.createRoom(client, playerName, options);
   }
 
-  public detachClient(clientId: string): void {
+  public detachClient(clientId: string, intentionalLeave = false): void {
     const membership = this.clientMembership.get(clientId);
     if (!membership) {
       return;
@@ -203,12 +207,71 @@ export class RoomManager {
     if (sockets && sockets[slotId]?.id === clientId) {
       delete sockets[slotId];
     }
-    room.disconnectPlayer(slotId);
+    if (intentionalLeave) {
+      room.leavePlayer(slotId);
+    } else {
+      room.disconnectPlayer(slotId);
+    }
 
     // Free room memory immediately when zero connected human clients remain
     if (!sockets || Object.keys(sockets).length === 0) {
       this.rooms.delete(room.roomCode);
       this.roomSockets.delete(room.roomCode);
+    }
+  }
+
+  public swapClientSeat(clientId: string, targetSlotId?: PlayerSlotId): void {
+    const membership = this.clientMembership.get(clientId);
+    if (!membership) return;
+    const { room, slotId } = membership;
+    const sockets = this.roomSockets.get(room.roomCode);
+    if (!sockets) return;
+
+    const handle = sockets[slotId];
+    const res = room.swapSeat(slotId, targetSlotId);
+    if (!res.ok) {
+      handle?.send({ type: 'ROOM_ERROR', message: res.reason });
+      return;
+    }
+
+    delete sockets[res.oldSlotId];
+    if (handle) {
+      sockets[res.newSlotId] = handle;
+      this.clientMembership.set(clientId, {
+        room,
+        slot: slotToTeam(res.newSlotId),
+        slotId: res.newSlotId,
+      });
+      handle.send({
+        type: 'ROOM_JOINED',
+        roomCode: room.roomCode,
+        slot: slotToTeam(res.newSlotId),
+        slotId: res.newSlotId,
+        reconnectToken: room.getPlayersMeta().find((p) => p.slotId === res.newSlotId)
+          ? room.getSlotToken(res.newSlotId)
+          : '',
+        options: room.options,
+        players: room.getPlayersMeta(),
+        balanceConfig: cloneGameBalanceConfig(room.getBalanceConfig()),
+      });
+    }
+  }
+
+  public kickClient(requesterId: string, targetSlotId: PlayerSlotId): void {
+    const membership = this.clientMembership.get(requesterId);
+    if (!membership) return;
+    const { room, slotId } = membership;
+    const sockets = this.roomSockets.get(room.roomCode);
+    const res = room.kickPlayer(slotId, targetSlotId);
+    if (!res.ok) {
+      sockets?.[slotId]?.send({ type: 'ROOM_ERROR', message: res.reason });
+      return;
+    }
+    const kickedSocket = sockets?.[targetSlotId];
+    if (kickedSocket) {
+      kickedSocket.send({ type: 'KICKED', reason: '房主已將你移出房間' });
+      this.clientMembership.delete(kickedSocket.id);
+      if (sockets) delete sockets[targetSlotId];
     }
   }
 

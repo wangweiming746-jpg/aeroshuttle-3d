@@ -25,6 +25,7 @@ export interface PlayerFrameInput {
   sliceVelocity: Vec3;
   aimTarget: Vec3;
   touchAimActive?: boolean;
+  inputDeviceMode?: 'DESKTOP' | 'TOUCH';
   gamepadConnected: boolean;
 }
 
@@ -113,6 +114,7 @@ export class InputManager {
   private readonly dragSamples: MouseMoveSample[] = [];
   private prevGamepadButtons: boolean[] = [];
   private touchController: TouchInputController | null = null;
+  private inputDeviceMode: 'DESKTOP' | 'TOUCH' = 'DESKTOP';
   private disposed = false;
 
   constructor(targetEl: InputEventTargetLike, options: InputManagerOptions = {}) {
@@ -148,9 +150,14 @@ export class InputManager {
 
   public attachTouchController(controller: TouchInputController | null): void {
     this.touchController = controller;
+    this.inputDeviceMode = controller ? 'TOUCH' : 'DESKTOP';
     if (controller) {
       controller.setCameraFacingSign(this.cameraFacingSign);
     }
+  }
+
+  public setInputDeviceMode(mode: 'DESKTOP' | 'TOUCH'): void {
+    this.inputDeviceMode = mode;
   }
 
   public getTouchController(): TouchInputController | null {
@@ -497,6 +504,7 @@ export class InputManager {
       sliceVelocity,
       aimTarget,
       touchAimActive,
+      inputDeviceMode: this.touchController ? 'TOUCH' : this.inputDeviceMode,
       gamepadConnected,
     };
   }

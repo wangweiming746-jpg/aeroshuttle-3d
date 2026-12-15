@@ -20,8 +20,8 @@ function aeroShuttlePwaPlugin(): Plugin {
         precacheAssets.add(`/${fileName}`);
       }
 
-      const swSource = `/* AeroShuttle 3D Offline Service Worker (M7.4.1 PWA) */
-const CACHE_NAME = 'aeroshuttle-pwa-v2';
+      const swSource = `/* AeroShuttle 3D Offline Service Worker (M7.5 PWA) */
+const CACHE_NAME = 'aeroshuttle-pwa-v3';
 const PRECACHE_URLS = ${JSON.stringify(Array.from(precacheAssets), null, 2)};
 
 self.addEventListener('install', (event) => {
@@ -65,7 +65,9 @@ self.addEventListener('fetch', (event) => {
     caches.match(req).then((cached) => {
       if (cached) return cached;
       return fetch(req).then((res) => {
-        if (res && res.status === 200 && res.type === 'basic') {
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        const isWavReq = url.pathname.endsWith('.wav') || url.pathname.startsWith('/audio/');
+        if (res && res.status === 200 && res.type === 'basic' && (!isWavReq || !ct.includes('text/html'))) {
           const clone = res.clone();
           caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
         }

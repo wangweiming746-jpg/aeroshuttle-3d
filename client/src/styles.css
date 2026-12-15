@@ -1346,56 +1346,74 @@ body,
   touch-action: none;
 }
 
-.touch-joystick-zone {
+.unified-move-joystick {
   position: absolute;
-  left: max(8px, env(safe-area-inset-left));
-  bottom: max(8px, env(safe-area-inset-bottom));
-  width: 40vw;
-  max-width: 340px;
-  height: 52vh;
-  max-height: 280px;
+  left: max(0px, env(safe-area-inset-left));
+  top: max(56px, env(safe-area-inset-top));
+  bottom: max(0px, env(safe-area-inset-bottom));
+  width: 45vw;
   pointer-events: auto;
   touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .touch-joystick-hint {
   position: absolute;
-  left: 20px;
-  bottom: 20px;
-  width: 96px;
-  height: 96px;
+  left: max(18px, env(safe-area-inset-left));
+  bottom: max(18px, env(safe-area-inset-bottom));
+  width: 108px;
+  height: 108px;
   border-radius: 999px;
-  border: 1.5px dashed rgba(148, 163, 184, 0.28);
-  background: rgba(15, 23, 42, 0.14);
-  opacity: 0.22;
+  border: 1.5px dashed rgba(148, 163, 184, 0.72);
+  background: rgba(15, 23, 42, 0.28);
+  opacity: 0.28;
   display: flex;
+  flex-direction: column;
   align-items: center;
   justify-content: center;
+  gap: 2px;
   font-size: 11px;
   font-weight: 700;
-  color: rgba(226, 232, 240, 0.85);
+  color: rgba(226, 232, 240, 0.92);
   pointer-events: none;
+}
+
+.unified-idle-cross {
+  opacity: 0.85;
 }
 
 .touch-joystick-base {
   position: fixed;
-  width: 112px;
-  height: 112px;
-  margin-left: -56px;
-  margin-top: -56px;
+  width: 108px;
+  height: 108px;
+  margin-left: -54px;
+  margin-top: -54px;
   border-radius: 999px;
-  border: 2px solid rgba(56, 189, 248, 0.75);
-  background: rgba(15, 23, 42, 0.48);
+  border: 2px solid rgba(56, 189, 248, 0.78);
+  background: rgba(15, 23, 42, 0.44);
   box-shadow: 0 0 18px rgba(56, 189, 248, 0.28);
+  pointer-events: none;
+}
+
+.unified-outer-ring {
+  position: fixed;
+  width: 149px;
+  height: 149px;
+  margin-left: -74.5px;
+  margin-top: -74.5px;
+  border-radius: 999px;
+  border: 2px dashed rgba(251, 191, 36, 0.72);
+  background: radial-gradient(circle, transparent 62%, rgba(251, 191, 36, 0.14) 100%);
   pointer-events: none;
 }
 
 .touch-joystick-knob {
   position: fixed;
-  width: 48px;
-  height: 48px;
-  margin-left: -24px;
-  margin-top: -24px;
+  width: 44px;
+  height: 44px;
+  margin-left: -22px;
+  margin-top: -22px;
   border-radius: 999px;
   background: radial-gradient(circle at 35% 35%, #7dd3fc, #0284c7);
   border: 2px solid #e0f2fe;
@@ -1403,15 +1421,81 @@ body,
   pointer-events: none;
 }
 
-.touch-left-aux {
+.unified-feedback-anchor {
+  position: fixed;
+  width: 1px;
+  height: 1px;
+  pointer-events: none;
+  z-index: 32;
+}
+
+.unified-split-ripple {
   position: absolute;
-  left: max(156px, calc(env(safe-area-inset-left) + 148px));
-  bottom: max(18px, env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  pointer-events: auto;
-  touch-action: none;
+  left: -58px;
+  top: -58px;
+  width: 116px;
+  height: 116px;
+  border-radius: 999px;
+  border: 2.5px solid #22d3ee;
+  box-shadow: 0 0 18px rgba(34, 211, 238, 0.65);
+  animation: unifiedSplitExpand 0.32s ease-out forwards;
+}
+
+.unified-lunge-flash {
+  position: absolute;
+  left: -78px;
+  top: -78px;
+  width: 156px;
+  height: 156px;
+  border-radius: 999px;
+  border: 3px solid #fbbf24;
+  box-shadow: 0 0 24px rgba(251, 191, 36, 0.72);
+  animation: unifiedLungeBurst 0.36s ease-out forwards;
+}
+
+.unified-micro-badge {
+  position: absolute;
+  left: -26px;
+  top: -74px;
+  width: 52px;
+  text-align: center;
+  padding: 2px 6px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 800;
+  pointer-events: none;
+}
+
+.unified-micro-badge-split {
+  background: rgba(8, 145, 178, 0.9);
+  color: #ecfeff;
+}
+
+.unified-micro-badge-lunge {
+  background: rgba(217, 119, 6, 0.92);
+  color: #fffbeb;
+}
+
+@keyframes unifiedSplitExpand {
+  from {
+    transform: scale(0.55);
+    opacity: 0.95;
+  }
+  to {
+    transform: scale(1.25);
+    opacity: 0;
+  }
+}
+
+@keyframes unifiedLungeBurst {
+  from {
+    transform: scale(0.85);
+    opacity: 1;
+  }
+  to {
+    transform: scale(1.12);
+    opacity: 0;
+  }
 }
 
 .touch-right-cluster {
@@ -1752,4 +1836,104 @@ body,
   .charge-bar-hud {
     bottom: max(18px, calc(env(safe-area-inset-bottom) + 12px));
   }
+}
+
+/* M7.5 Online Room Management, Ping Dots, Serve Syncing & Developer Details */
+.lobby-dev-details {
+  border-top: 1px solid rgba(148, 163, 184, 0.2);
+  padding-top: 8px;
+  font-size: 12px;
+  color: #94a3b8;
+}
+
+.lobby-dev-details summary {
+  cursor: pointer;
+  user-select: none;
+  font-weight: 600;
+}
+
+.lobby-dev-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ping-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 700;
+  color: #e2e8f0;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(15, 23, 42, 0.72);
+  border: 1px solid rgba(148, 163, 184, 0.25);
+}
+
+.ping-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+.roster-member-row {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.roster-member-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+}
+
+.badge-ready {
+  color: #4ade80;
+  font-weight: 700;
+}
+
+.badge-unready {
+  color: #fbbf24;
+  font-weight: 700;
+}
+
+.settings-section-box {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: rgba(15, 23, 42, 0.62);
+  border: 1px solid rgba(148, 163, 184, 0.22);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.serve-sync-pill {
+  padding: 4px 12px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 700;
+  color: #e0f2fe;
+  background: rgba(14, 165, 233, 0.35);
+  border: 1px solid rgba(56, 189, 248, 0.6);
+  animation: pulseGlow 1.1s ease-in-out infinite;
+}
+
+.rematch-toast-card {
+  padding: 8px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+@keyframes pulseGlow {
+  0%, 100% { opacity: 0.72; }
+  50% { opacity: 1; }
 }

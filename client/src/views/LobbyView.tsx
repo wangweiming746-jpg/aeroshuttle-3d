@@ -2,6 +2,7 @@ import {
   AI_DIFFICULTY_META,
   AI_DIFFICULTY_ORDER,
   type AiDifficulty,
+  type EmptySlotPolicy,
   type LineJudgeMode,
   type MatchMode,
   type RoomAssistPolicy,
@@ -9,6 +10,7 @@ import {
   type RulePresetId,
 } from '@aeroshuttle/shared';
 import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
+import { parseRoomCodeFromSearch } from '../utils/roomInvite.js';
 import { useEffect, useState } from 'react';
 import {
   type InputModePreference,
@@ -25,18 +27,43 @@ import {
 
 export type OnlineLaunchIntent =
   | { kind: 'create'; playerName: string; serverUrl: string; options: RoomRuleOptions }
-  | { kind: 'join'; playerName: string; serverUrl: string; roomCode: string }
+  | { kind: 'join'; playerName: string; serverUrl: string; roomCode: string; reconnectToken?: string }
   | { kind: 'quick'; playerName: string; serverUrl: string; options: RoomRuleOptions };
 
 export interface LobbyViewProps {
+  initialRoomCode?: string | null;
+  reconnectCandidate?: {
+    roomCode: string;
+    playerName: string;
+    serverUrl: string;
+    reconnectToken: string;
+  } | null;
   onEnterOffline: (matchMode: MatchMode, aiDifficulty: AiDifficulty) => void;
   onEnterSandbox: () => void;
   onEnterOnline: (intent: OnlineLaunchIntent) => void;
 }
 
-export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: LobbyViewProps) {
+export function LobbyView({
+  initialRoomCode,
+  reconnectCandidate,
+  onEnterOffline,
+  onEnterSandbox,
+  onEnterOnline,
+}: LobbyViewProps) {
   const [playerName, setPlayerName] = useState<string>('Player');
-  const [roomCode, setRoomCode] = useState<string>('');
+  const [roomCode, setRoomCode] = useState<string>(() => {
+    if (initialRoomCode) return initialRoomCode.toUpperCase();
+    if (typeof window !== 'undefined') {
+      return parseRoomCodeFromSearch(window.location.search) ?? '';
+    }
+    return '';
+  });
+  const [inviteDetected] = useState<boolean>(() =>
+    Boolean(
+      initialRoomCode ||
+        (typeof window !== 'undefined' && parseRoomCodeFromSearch(window.location.search)),
+    ),
+  );
   const [matchMode, setMatchMode] = useState<MatchMode>('singles');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
@@ -44,9 +71,11 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
   const [lineJudgeMode, setLineJudgeMode] = useState<LineJudgeMode>('realistic');
   const [egregiousErrorRate, setEgregiousErrorRate] = useState<number>(0.0005);
   const [assistPolicy, setAssistPolicy] = useState<RoomAssistPolicy>('open');
+  const [windEnabled, setWindEnabled] = useState<boolean>(true);
+  const [hawkEyeEnabled, setHawkEyeEnabled] = useState<boolean>(true);
+  const [emptySlotPolicy, setEmptySlotPolicy] = useState<EmptySlotPolicy>('wait_human');
   const [debugEdgeEnabled, setDebugEdgeEnabled] = useState<boolean>(false);
   const [serverUrl, setServerUrl] = useState<string>(() => getDefaultServerUrl());
-  const [showAdvancedServer, setShowAdvancedServer] = useState<boolean>(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [isOnline, setIsOnline] = useState<boolean>(() =>
     typeof navigator !== 'undefined' ? navigator.onLine : true,
@@ -74,6 +103,9 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
     assistPolicy,
     egregiousErrorRate,
     aiDifficulty,
+    windEnabled,
+    hawkEyeEnabled,
+    emptySlotPolicy,
   };
 
   const handleJoin = () => {
@@ -186,7 +218,21 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
                     className={`btn ${presetId === 'BWF_21' ? 'btn-active' : ''}`}
                     onClick={() => setPresetId('BWF_21')}
                   >
-                    BWF 21 分制
+                    21 分制（3戰2勝）
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${presetId === 'BWF_11_BO3' ? 'btn-active' : ''}`}
+                    onClick={() => setPresetId('BWF_11_BO3')}
+                  >
+                    11 分快打（3戰2勝）
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${presetId === 'BWF_11_SINGLE' ? 'btn-active' : ''}`}
+                    onClick={() => setPresetId('BWF_11_SINGLE')}
+                  >
+                    11 分單局決勝
                   </button>
                   <button
                     type="button"
@@ -194,6 +240,40 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
                     onClick={() => setPresetId('BWF_15')}
                   >
                     BWF 15 分制
+                  </button>
+                </div>
+              </div>
+
+              <div className="lobby-field">
+                <span>場館風場與鷹眼系統</span>
+                <div className="cam-row">
+                  <button
+                    type="button"
+                    className={`btn ${windEnabled ? 'btn-active' : ''}`}
+                    onClick={() => setWindEnabled(true)}
+                  >
+                    風場開啟（換邊反轉）
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${!windEnabled ? 'btn-active' : ''}`}
+                    onClick={() => setWindEnabled(false)}
+                  >
+                    無風公平
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${hawkEyeEnabled ? 'btn-active' : ''}`}
+                    onClick={() => setHawkEyeEnabled(true)}
+                  >
+                    鷹眼開啟（每局2次）
+                  </button>
+                  <button
+                    type="button"
+                    className={`btn ${!hawkEyeEnabled ? 'btn-active' : ''}`}
+                    onClick={() => setHawkEyeEnabled(false)}
+                  >
+                    關閉鷹眼快打
                   </button>
                 </div>
               </div>
@@ -244,48 +324,88 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
                     className={`btn ${assistPolicy === 'open' ? 'btn-active' : ''}`}
                     onClick={() => setAssistPolicy('open')}
                   >
-                    開放步伐輔助（推薦）
+                    各自自訂（預設）
                   </button>
                   <button
                     type="button"
                     className={`btn ${assistPolicy === 'manual_only' ? 'btn-active' : ''}`}
                     onClick={() => setAssistPolicy('manual_only')}
                   >
-                    純手動競技房（鎖定關閉）
+                    全房關閉（純手動競技）
                   </button>
                 </div>
               </div>
 
-              <label className="checkbox-row">
-                <input
-                  type="checkbox"
-                  checked={debugEdgeEnabled}
-                  onChange={(e) => setDebugEdgeEnabled(e.target.checked)}
-                />
-                <span>啟用房主除錯邊緣球 [G]（僅供測試同步鷹眼）</span>
-              </label>
-
               {matchMode === 'doubles' && (
-                <div className="lobby-field">
-                  <span>AI 補位強度</span>
-                  <div className="cam-row">
-                    {AI_DIFFICULTY_ORDER.map((d) => (
+                <>
+                  <div className="lobby-field">
+                    <span>2v2 空位處理</span>
+                    <div className="cam-row">
                       <button
-                        key={d}
                         type="button"
-                        className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
-                        onClick={() => {
-                          setAiDifficulty(d);
-                          saveAiDifficulty(d);
-                        }}
+                        className={`btn ${emptySlotPolicy === 'wait_human' ? 'btn-active' : ''}`}
+                        onClick={() => setEmptySlotPolicy('wait_human')}
                       >
-                        {AI_DIFFICULTY_META[d].label}
+                        真人等待
                       </button>
-                    ))}
+                      <button
+                        type="button"
+                        className={`btn ${emptySlotPolicy === 'fill_ai' ? 'btn-active' : ''}`}
+                        onClick={() => setEmptySlotPolicy('fill_ai')}
+                      >
+                        AI 補位
+                      </button>
+                    </div>
                   </div>
-                  <small className="lobby-hint-text">
-                    {AI_DIFFICULTY_META[aiDifficulty].description}
-                  </small>
+                  <div className="lobby-field">
+                    <span>AI 補位強度</span>
+                    <div className="cam-row">
+                      {AI_DIFFICULTY_ORDER.map((d) => (
+                        <button
+                          key={d}
+                          type="button"
+                          className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
+                          onClick={() => {
+                            setAiDifficulty(d);
+                            saveAiDifficulty(d);
+                          }}
+                        >
+                          {AI_DIFFICULTY_META[d].label}
+                        </button>
+                      ))}
+                    </div>
+                    <small className="lobby-hint-text">
+                      {AI_DIFFICULTY_META[aiDifficulty].description}
+                    </small>
+                  </div>
+                </>
+              )}
+
+              {reconnectCandidate && (
+                <div className="lobby-offline-banner">
+                  偵測到先前對戰房間 <strong>{reconnectCandidate.roomCode}</strong>（15 秒斷線重連保護）：
+                  <button
+                    type="button"
+                    className="btn btn-compact btn-primary"
+                    style={{ marginLeft: 8 }}
+                    onClick={() =>
+                      onEnterOnline({
+                        kind: 'join',
+                        playerName: reconnectCandidate.playerName,
+                        serverUrl: reconnectCandidate.serverUrl,
+                        roomCode: reconnectCandidate.roomCode,
+                        reconnectToken: reconnectCandidate.reconnectToken,
+                      })
+                    }
+                  >
+                    一鍵重回對戰
+                  </button>
+                </div>
+              )}
+
+              {inviteDetected && roomCode && (
+                <div className="lobby-offline-banner">
+                  已從邀請網址自動帶入房號 <strong>{roomCode}</strong>，點擊下方「加入房間」即可進房。
                 </div>
               )}
 
@@ -339,24 +459,27 @@ export function LobbyView({ onEnterOffline, onEnterSandbox, onEnterOnline }: Lob
 
               {formError && <div className="lobby-error">{formError}</div>}
 
-              <button
-                type="button"
-                className="btn btn-compact"
-                onClick={() => setShowAdvancedServer((v) => !v)}
-              >
-                {showAdvancedServer ? '隱藏伺服器位址' : `伺服器位址 (${serverUrl})`}
-              </button>
-
-              {showAdvancedServer && (
-                <label className="lobby-field">
-                  <span>WebSocket Server URL</span>
-                  <input
-                    type="text"
-                    value={serverUrl}
-                    onChange={(e) => setServerUrl(e.target.value)}
-                  />
-                </label>
-              )}
+              <details className="lobby-dev-details">
+                <summary>開發者資訊</summary>
+                <div className="lobby-dev-body">
+                  <label className="lobby-field">
+                    <span>WebSocket Server URL</span>
+                    <input
+                      type="text"
+                      value={serverUrl}
+                      onChange={(e) => setServerUrl(e.target.value)}
+                    />
+                  </label>
+                  <label className="checkbox-row">
+                    <input
+                      type="checkbox"
+                      checked={debugEdgeEnabled}
+                      onChange={(e) => setDebugEdgeEnabled(e.target.checked)}
+                    />
+                    <span>啟用房主除錯邊緣球（僅供測試同步鷹眼）</span>
+                  </label>
+                </div>
+              </details>
             </div>
           </section>
 

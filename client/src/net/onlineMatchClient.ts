@@ -12,6 +12,7 @@ import {
   createPlayerState,
   createShuttleState,
   intentToTacticalCategory,
+  isPlayerJumpAirborne,
   normalizeChargeFromHold,
   normalizeAiDifficulty,
   predictShuttleLookahead,
@@ -19,6 +20,7 @@ import {
   resolveRacketHit,
   resolveServePreview,
   resolveServeTarget,
+  sampleTouchRandomSmashTarget,
   setActiveBalanceConfig,
   slotToTeam,
   stepPlayerFootwork,
@@ -28,6 +30,7 @@ import {
   type ChargeZone,
   type CompetitorId,
   type ContextualShotDecision,
+  type EmptySlotPolicy,
   type FootworkAction,
   type FootworkAssistMode,
   type GameBalanceConfig,
@@ -39,6 +42,7 @@ import {
   type OnlineHitFeedback,
   type OnlineMatchPhase,
   type OnlinePlayerStateDTO,
+  type OnlineServePacket,
   type OnlineStateSnapshot,
   type PlayerMoveInput,
   type PlayerSlotId,
@@ -63,6 +67,11 @@ import {
 import type { PlayerFrameInput } from '../input/inputManager.js';
 import type { HawkEyeReplayState } from '../match/offlineMatchController.js';
 import type { TrailSample } from '../sandbox/sandboxController.js';
+import {
+  clearReconnectSession,
+  saveReconnectSession,
+} from '../utils/roomInvite.js';
+import type { InputDeviceMode } from '../input/TouchInputController.js';
 import type {
   ConnectionStatus,
   ITransport,
@@ -138,6 +147,14 @@ export interface OnlineHUDState {
   assistPolicy: RoomAssistPolicy;
   autoSplitEnabled: boolean;
   doublesOwnership: 'mine' | 'partner' | null;
+  windEnabled: boolean;
+  hawkEyeEnabled: boolean;
+  emptySlotPolicy: EmptySlotPolicy;
+  serveSyncing: boolean;
+  serveBox: 'left' | 'right';
+  incomingRematchProposal: { fromSlotId: PlayerSlotId; fromName: string } | null;
+  opponentLeftNotice: string | null;
+  kickedReason: string | null;
 }
 
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
@@ -147,6 +164,14 @@ const INTERPOLATION_DELAY_MS = 80;
 const MAX_TRAIL_POINTS = 28;
 const MAX_TRAIL_AGE_SEC = 0.3;
 const HAWKEYE_TOTAL_SEC = 5.4;
+const SERVE_RETRY_INTERVAL_MS = 450;
+const MAX_SERVE_RETRIES = 3;
+
+interface PendingServeRetry {
+  packet: OnlineServePacket;
+  lastSentAtMs: number;
+  retriesDone: number;
+}
 
 export class OnlineMatchClient {
   private readonly transport: ITransport;
@@ -156,6 +181,8 @@ export class OnlineMatchClient {
 
   private connectionStatus: ConnectionStatus = 'connecting';
   private roomCode = '';
+  private localPlayerName = 'Player';
+  private serverUrlHint = '';
   private mySlot: CompetitorId = 'playerA';
   private mySlotId: PlayerSlotId = 'playerA1';
   private reconnectToken = '';
@@ -165,6 +192,9 @@ export class OnlineMatchClient {
     debugEdgeEnabled: false,
     matchMode: 'singles',
     assistPolicy: 'open',
+    windEnabled: true,
+    hawkEyeEnabled: true,
+    emptySlotPolicy: 'wait_human',
   };
   private readonly assistEngine = new FootworkAssistEngine('standard', true);
   private activeBalanceConfig: GameBalanceConfig = cloneGameBalanceConfig(DEFAULT_GAME_BALANCE_CONFIG);
@@ -189,6 +219,14 @@ export class OnlineMatchClient {
   private accumulator = 0;
   private inputSeq = 0;
   private claimSeq = 0;
+  private serveSeq = 0;
+  private pendingServe: PendingServeRetry | null = null;
+  private inputDeviceMode: InputDeviceMode = 'DESKTOP';
+  private lastPingReportedAtMs = 0;
+  private sceneReadyNotified = false;
+  private incomingRematchProposal: { fromSlotId: PlayerSlotId; fromName: string } | null = null;
+  private opponentLeftNotice: string | null = null;
+  private kickedReason: string | null = null;
   private lastServerTick = 0;
   private lastSnapshotTimeMs = 0;
 
@@ -234,24 +272,91 @@ export class OnlineMatchClient {
     });
 
     this.unsubStatus = transport.onStatusChange((st) => {
+      const prev = this.connectionStatus;
       this.connectionStatus = st;
+      if (st === 'connected' && prev !== 'connected' && this.roomCode && this.reconnectToken) {
+        this.transport.send({
+          type: 'JOIN_ROOM',
+          roomCode: this.roomCode,
+          playerName: this.localPlayerName,
+          reconnectToken: this.reconnectToken,
+        });
+      }
     });
     this.unsubMsg = transport.onMessage((msg) => this.handleServerMessage(msg));
   }
 
+  public setServerUrlHint(url: string): void {
+    this.serverUrlHint = url;
+  }
+
+  public setInputDeviceMode(mode: InputDeviceMode): void {
+    this.inputDeviceMode = mode;
+  }
+
+  public notifySceneReady(): void {
+    if (this.sceneReadyNotified) return;
+    this.sceneReadyNotified = true;
+    if (this.roomCode) {
+      this.transport.send({ type: 'CLIENT_SCENE_READY' });
+    }
+  }
+
   public createRoom(playerName: string, options: RoomRuleOptions): void {
     this.roomError = null;
+    this.localPlayerName = playerName;
     this.transport.send({ type: 'CREATE_ROOM', playerName, options });
   }
 
-  public joinRoom(roomCode: string, playerName: string): void {
+  public joinRoom(roomCode: string, playerName: string, reconnectToken?: string): void {
     this.roomError = null;
-    this.transport.send({ type: 'JOIN_ROOM', roomCode, playerName });
+    this.localPlayerName = playerName;
+    this.transport.send({ type: 'JOIN_ROOM', roomCode, playerName, reconnectToken });
   }
 
   public quickMatch(playerName: string, options?: RoomRuleOptions): void {
     this.roomError = null;
+    this.localPlayerName = playerName;
     this.transport.send({ type: 'QUICK_MATCH', playerName, options });
+  }
+
+  public updateRoomOptions(options: Partial<RoomRuleOptions>): void {
+    this.transport.send({ type: 'UPDATE_ROOM_SETTINGS', options });
+  }
+
+  public swapSeat(targetSlotId?: PlayerSlotId): void {
+    this.transport.send({ type: 'SWAP_SEAT', targetSlotId });
+  }
+
+  public toggleReady(ready?: boolean): void {
+    this.transport.send({ type: 'TOGGLE_READY', ready });
+  }
+
+  public kickPlayer(targetSlotId: PlayerSlotId): void {
+    this.transport.send({ type: 'KICK_PLAYER', targetSlotId });
+  }
+
+  public requestResync(): void {
+    this.pendingServe = null;
+    this.localSwingWindow = 0;
+    this.transport.send({ type: 'REQUEST_RESYNC' });
+  }
+
+  public proposeRematch(): void {
+    this.transport.send({ type: 'PROPOSE_REMATCH' });
+  }
+
+  public respondRematch(accept: boolean): void {
+    this.incomingRematchProposal = null;
+    this.transport.send({ type: 'RESPOND_REMATCH', accept });
+  }
+
+  public leaveRoom(): void {
+    this.pendingServe = null;
+    clearReconnectSession();
+    this.reconnectToken = '';
+    this.roomCode = '';
+    this.transport.send({ type: 'LEAVE_ROOM' });
   }
 
   public fillBotsAndStart(): void {
@@ -429,7 +534,14 @@ export class OnlineMatchClient {
         this.mySlot = msg.slot;
         this.mySlotId = msg.slotId ?? (msg.slot === 'playerA' ? 'playerA1' : 'playerB1');
         this.reconnectToken = msg.reconnectToken;
-        this.options = { matchMode: 'singles', assistPolicy: 'open', ...msg.options };
+        this.options = {
+          matchMode: 'singles',
+          assistPolicy: 'open',
+          windEnabled: true,
+          hawkEyeEnabled: true,
+          emptySlotPolicy: 'wait_human',
+          ...msg.options,
+        };
         if (this.options.assistPolicy === 'manual_only') {
           this.assistEngine.setMode('off');
         }
@@ -438,7 +550,18 @@ export class OnlineMatchClient {
           this.activeBalanceConfig = validateGameBalanceConfig(msg.balanceConfig).config;
           setActiveBalanceConfig(this.activeBalanceConfig);
         }
+        saveReconnectSession({
+          roomCode: this.roomCode,
+          playerName: this.localPlayerName,
+          serverUrl: this.serverUrlHint,
+          reconnectToken: this.reconnectToken,
+        });
+        if (this.sceneReadyNotified) {
+          this.transport.send({ type: 'CLIENT_SCENE_READY' });
+        }
         this.roomError = null;
+        this.opponentLeftNotice = null;
+        this.kickedReason = null;
         break;
       }
       case 'ROOM_ERROR': {
@@ -447,6 +570,48 @@ export class OnlineMatchClient {
       }
       case 'ROOM_PLAYERS_UPDATED': {
         this.playersMeta = msg.players;
+        break;
+      }
+      case 'ROOM_OPTIONS_UPDATED': {
+        this.options = {
+          matchMode: 'singles',
+          assistPolicy: 'open',
+          windEnabled: true,
+          hawkEyeEnabled: true,
+          emptySlotPolicy: 'wait_human',
+          ...msg.options,
+        };
+        this.playersMeta = msg.players;
+        if (this.options.assistPolicy === 'manual_only') {
+          this.assistEngine.setMode('off');
+        }
+        break;
+      }
+      case 'SERVE_ACK': {
+        if (this.pendingServe && msg.serveSeq >= this.pendingServe.packet.serveSeq) {
+          this.pendingServe = null;
+        }
+        this.onStateSnapshot(msg.snapshot);
+        break;
+      }
+      case 'REMATCH_PROPOSED': {
+        this.incomingRematchProposal = { fromSlotId: msg.fromSlotId, fromName: msg.fromName };
+        break;
+      }
+      case 'REMATCH_DECLINED': {
+        this.opponentLeftNotice = `${msg.byName} 拒絕了重開一局邀請`;
+        break;
+      }
+      case 'PLAYER_LEFT': {
+        this.opponentLeftNotice = msg.message || '對手已離開房間';
+        this.pendingServe = null;
+        break;
+      }
+      case 'KICKED': {
+        this.kickedReason = msg.reason;
+        this.roomError = msg.reason;
+        clearReconnectSession();
+        this.reconnectToken = '';
         break;
       }
       case 'PLAYER_DISCONNECTED': {
@@ -522,6 +687,15 @@ export class OnlineMatchClient {
     const prevMyScore = this.latestSnapshot?.scores[this.mySlot] ?? 0;
     const prevMyGames = this.latestSnapshot?.gamesWon[this.mySlot] ?? 0;
     this.latestSnapshot = snap;
+    if (snap.options) {
+      this.options = { ...this.options, ...snap.options };
+      if (this.options.assistPolicy === 'manual_only') {
+        this.assistEngine.setMode('off');
+      }
+    }
+    if (snap.phase !== 'SERVE_READY') {
+      this.pendingServe = null;
+    }
     this.lastServerTick = snap.tick;
     this.lastSnapshotTimeMs = this.nowProvider();
 
@@ -598,7 +772,18 @@ export class OnlineMatchClient {
     // 3. Gently sync shuttle state unless optimistic hit just occurred locally
     const shuttleErr = Vec3Math.length(Vec3Math.sub(snap.shuttle.position, this.localShuttle.position));
     const serverVelocity = Vec3Math.length(snap.shuttle.velocity);
-    if (snap.phase !== 'IN_RALLY' || shuttleErr > 0.65 || serverVelocity < 0.1) {
+    if (snap.phase === 'SERVE_READY' && !this.pendingServe) {
+      // Unconditionally lock shuttle pos & velocity to active server hand in SERVE_READY
+      this.localShuttle = createShuttleState({
+        position: snap.shuttlePos ?? snap.shuttle.position,
+        velocity: { x: 0, y: 0, z: 0 },
+        noseAxis: snap.shuttle.noseAxis,
+        angularVelocity: { x: 0, y: 0, z: 0 },
+        isGrounded: false,
+        time: this.simTime,
+      });
+      this.axialSpinAngle = snap.axialSpinAngle;
+    } else if (snap.phase !== 'IN_RALLY' || shuttleErr > 0.65 || serverVelocity < 0.1) {
       this.localShuttle = createShuttleState({
         position: snap.shuttle.position,
         velocity: snap.shuttle.velocity,
@@ -668,6 +853,26 @@ export class OnlineMatchClient {
       this.opponentDisconnectedSec = Math.max(0, this.opponentDisconnectedSec - deltaSec);
     }
 
+    if (this.roomCode && this.connectionStatus === 'connected' && nowMs - this.lastPingReportedAtMs >= 1500) {
+      this.lastPingReportedAtMs = nowMs;
+      this.transport.send({ type: 'REPORT_PING', pingMs: this.transport.getStats().pingMs });
+    }
+
+    if (this.pendingServe) {
+      const curPhase = this.latestSnapshot?.phase ?? 'WAITING_FOR_OPPONENT';
+      if (curPhase !== 'SERVE_READY') {
+        this.pendingServe = null;
+      } else if (nowMs - this.pendingServe.lastSentAtMs >= SERVE_RETRY_INTERVAL_MS) {
+        if (this.pendingServe.retriesDone < MAX_SERVE_RETRIES) {
+          this.pendingServe.retriesDone += 1;
+          this.pendingServe.lastSentAtMs = nowMs;
+          this.transport.send({ type: 'SERVE', ...this.pendingServe.packet });
+        } else {
+          this.pendingServe = null;
+        }
+      }
+    }
+
     if (this.hawkEyeReplay) {
       this.hawkEyeReplay.elapsedSec += Math.min(deltaSec, 0.08);
       const t = this.hawkEyeReplay.elapsedSec;
@@ -703,9 +908,8 @@ export class OnlineMatchClient {
 
     const activeServerSlot = this.latestSnapshot?.activeServerSlot ?? 'playerA1';
     const isMyServe = phase === 'SERVE_READY' && activeServerSlot === this.mySlotId;
-    const serveSpaceTrigger = isMyServe && frameInput.jumpPressed;
-    if (frameInput.releaseIntent || serveSpaceTrigger) {
-      const intent: ShotIntent = frameInput.releaseIntent ?? 'defense';
+    if (frameInput.releaseIntent) {
+      const intent: ShotIntent = frameInput.releaseIntent;
       const relCategory: TacticalShotCategory =
         frameInput.releaseCategory ?? intentToTacticalCategory(intent);
       const relCharge = normalizeChargeFromHold(frameInput.holdDurationSec, frameInput.chargeLevel);
@@ -932,11 +1136,12 @@ export class OnlineMatchClient {
     nowMs: number,
   ): void {
     this.claimSeq += 1;
+    this.serveSeq += 1;
     const matchMode = this.options.matchMode ?? 'singles';
     const oppSide = (-this.localPlayer.side) as 1 | -1;
     const snap = this.latestSnapshot;
     const teamScore = snap ? snap.scores[this.mySlot] : 0;
-    const serviceCourt: 'left' | 'right' = teamScore % 2 === 0 ? 'right' : 'left';
+    const serviceCourt: 'left' | 'right' = snap?.serveBox ?? (teamScore % 2 === 0 ? 'right' : 'left');
 
     const { targetX, targetZ, serveStyle } = resolveServeTarget({
       category,
@@ -995,23 +1200,21 @@ export class OnlineMatchClient {
       hitterSlotId: this.mySlotId,
     };
 
-    this.transport.send({
-      type: 'HIT_CLAIM',
-      claim: {
-        tick: this.getEstimatedServerTick(nowMs),
-        sequence: this.claimSeq,
-        intent,
-        shotCategory: category,
-        chargeLevel,
-        isHoldRelease,
-        aimTarget,
-        sliceVelocity: { x: 0, y: 0, z: 0 },
-        holdDurationSec,
-        clientShuttlePos: Vec3Math.clone(serveShuttle.position),
-        clientPlayerPos: Vec3Math.clone(this.localPlayer.position),
-        clientSweetSpotOffset: 0.16,
-      },
-    });
+    const servePacket: OnlineServePacket = {
+      serveSeq: this.serveSeq,
+      intent,
+      shotCategory: category,
+      aimTarget: Vec3Math.clone(aimTarget),
+      holdDurationSec,
+      chargeLevel,
+      isHoldRelease,
+    };
+    this.pendingServe = {
+      packet: servePacket,
+      lastSentAtMs: nowMs,
+      retriesDone: 0,
+    };
+    this.transport.send({ type: 'SERVE', ...servePacket });
   }
 
   private tryOptimisticHit(nowMs: number): void {
@@ -1052,13 +1255,25 @@ export class OnlineMatchClient {
     }
 
     const matchMode = this.options.matchMode ?? 'singles';
+    const tacticalCat = this.localSwingCategory ?? intentToTacticalCategory(this.localSwingIntent);
+    const isJumpAirborne = isPlayerJumpAirborne(this.localPlayer);
+    const useTouchRandomSmash =
+      this.inputDeviceMode === 'TOUCH' &&
+      tacticalCat === 'ATTACK' &&
+      this.localShuttle.position.y >= this.activeBalanceConfig.shotBalance.smashMinContactHeightM &&
+      (isJumpAirborne || Math.abs(this.localPlayer.position.z) > 2.4);
+    const forwardZ: 1 | -1 = this.localPlayer.side === 1 ? -1 : 1;
+    const chosenAimTarget = useTouchRandomSmash
+      ? sampleTouchRandomSmashTarget(forwardZ, matchMode)
+      : this.localAimTarget;
+
     const hitRes = resolveRacketHit({
       player: this.localPlayer,
       shuttle: this.localShuttle,
       intent: this.localSwingIntent,
       shotCategory: this.localSwingCategory,
       isHoldRelease: this.localSwingIsHoldRelease,
-      aimTarget: this.localAimTarget,
+      aimTarget: chosenAimTarget,
       sliceVelocity: this.localSwingSlice,
       holdDurationSec: this.localSwingHoldSec,
       charge: this.localSwingChargeLevel,
@@ -1067,12 +1282,15 @@ export class OnlineMatchClient {
       localOffsetY: contact.localY,
       reachUsed: contact.reachUsed,
       matchMode,
+      inputMode: this.inputDeviceMode,
+      autoRandomSmashTarget: useTouchRandomSmash,
+      preSampledRandomTarget: useTouchRandomSmash,
     });
 
     this.trailPoints.length = 0;
     this.localShuttle = hitRes.shuttle;
     this.localSwingWindow = 0;
-    this.lastOurShotTarget = Vec3Math.clone(this.localAimTarget);
+    this.lastOurShotTarget = Vec3Math.clone(chosenAimTarget);
     this.audioEvents.push({
       type: 'hit',
       pos: Vec3Math.clone(hitRes.shuttle.position),
@@ -1101,7 +1319,8 @@ export class OnlineMatchClient {
         shotCategory: this.localSwingCategory,
         chargeLevel: this.localSwingChargeLevel,
         isHoldRelease: this.localSwingIsHoldRelease,
-        aimTarget: this.localAimTarget,
+        autoRandomSmashTarget: useTouchRandomSmash,
+        aimTarget: chosenAimTarget,
         sliceVelocity: this.localSwingSlice,
         holdDurationSec: this.localSwingHoldSec,
         clientShuttlePos: Vec3Math.clone(this.localShuttle.position),
@@ -1149,6 +1368,7 @@ export class OnlineMatchClient {
           this.localAimTarget,
           chargeRatio,
           this.localLiveSlice,
+          isPlayerJumpAirborne(this.localPlayer),
         );
         holdPreviewLabel = previewContextualShot.labelZh;
         holdGoldenRange = previewContextualShot.goldenRange;
@@ -1224,6 +1444,14 @@ export class OnlineMatchClient {
       assistPolicy: this.options.assistPolicy ?? 'open',
       autoSplitEnabled: this.assistEngine.isAutoSplitEnabled(),
       doublesOwnership: this.lastAssistOutput?.doublesOwnership ?? null,
+      windEnabled: this.options.windEnabled ?? true,
+      hawkEyeEnabled: this.options.hawkEyeEnabled ?? true,
+      emptySlotPolicy: this.options.emptySlotPolicy ?? 'wait_human',
+      serveSyncing: this.pendingServe !== null,
+      serveBox: snap?.serveBox ?? ((snap ? snap.scores[snap.server] : 0) % 2 === 0 ? 'right' : 'left'),
+      incomingRematchProposal: this.incomingRematchProposal,
+      opponentLeftNotice: this.opponentLeftNotice,
+      kickedReason: this.kickedReason,
       aiDifficulty: normalizeAiDifficulty(
         snap?.aiDifficulty ?? this.options.aiDifficulty ?? 'INTERMEDIATE',
       ),

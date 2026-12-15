@@ -1,18 +1,29 @@
 import type { TacticalShotCategory } from '@aeroshuttle/shared';
 import { useEffect, useRef, useState } from 'react';
 import type { TouchInputController, TouchVisualState } from '../input/TouchInputController.js';
+import type { HapticStyle } from '../platform/NativeBridge.js';
+import { UnifiedMoveJoystick } from './UnifiedMoveJoystick.js';
 
 export interface TouchControlsOverlayProps {
   controller: TouchInputController;
   isServeTurn: boolean;
+  isServePhase?: boolean;
   onUnlockAudio: () => void;
-  onTriggerHaptic?: (style: 'light' | 'medium' | 'heavy') => void;
+  onTriggerHaptic?: (style: HapticStyle) => void;
 }
 
 const INITIAL_VISUAL: TouchVisualState = {
   joystickActive: false,
   joystickOrigin: null,
   joystickKnob: null,
+  joystickDistRatio: 0,
+  showOuterLungeRing: false,
+  splitFeedbackActive: false,
+  splitFeedbackId: 0,
+  splitFeedbackOrigin: null,
+  lungeFeedbackActive: false,
+  lungeFeedbackId: 0,
+  lungeFeedbackOrigin: null,
   activeShotCategory: null,
   chargeLevel: 0,
   inCancelZone: false,
@@ -22,11 +33,11 @@ const INITIAL_VISUAL: TouchVisualState = {
 export function TouchControlsOverlay({
   controller,
   isServeTurn,
+  isServePhase = false,
   onUnlockAudio,
   onTriggerHaptic,
 }: TouchControlsOverlayProps) {
   const [vis, setVis] = useState<TouchVisualState>(INITIAL_VISUAL);
-  const joyZoneRef = useRef<HTMLDivElement | null>(null);
   const cancelZoneRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -48,25 +59,6 @@ export function TouchControlsOverlay({
       return true;
     }
     return undefined;
-  };
-
-  const handleJoystickDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    e.preventDefault();
-    onUnlockAudio();
-    try {
-      e.currentTarget.setPointerCapture(e.pointerId);
-    } catch {
-      // ignore synthetic test events
-    }
-    controller.beginJoystick(e.pointerId, e.clientX, e.clientY);
-  };
-
-  const handleJoystickMove = (e: React.PointerEvent<HTMLDivElement>) => {
-    controller.moveJoystick(e.pointerId, e.clientX, e.clientY);
-  };
-
-  const handleJoystickUp = (e: React.PointerEvent<HTMLDivElement>) => {
-    controller.endJoystick(e.pointerId);
   };
 
   const handleShotDown =
@@ -99,63 +91,15 @@ export function TouchControlsOverlay({
 
   return (
     <div className="touch-overlay-root">
-      {/* Left Floating Dynamic Joystick Zone */}
-      <div
-        ref={joyZoneRef}
-        className="touch-joystick-zone"
-        onPointerDown={handleJoystickDown}
-        onPointerMove={handleJoystickMove}
-        onPointerUp={handleJoystickUp}
-        onPointerCancel={handleCancelPointer}
-      >
-        {vis.joystickActive && vis.joystickOrigin && vis.joystickKnob ? (
-          <>
-            <div
-              className="touch-joystick-base"
-              style={{ left: vis.joystickOrigin.x, top: vis.joystickOrigin.y }}
-            />
-            <div
-              className="touch-joystick-knob"
-              style={{ left: vis.joystickKnob.x, top: vis.joystickKnob.y }}
-            />
-          </>
-        ) : (
-          <div className="touch-joystick-hint">
-            <div className="touch-joystick-hint-ring" />
-            <span>滑動移動</span>
-          </div>
-        )}
-      </div>
+      {/* Left 3-in-1 Floating Smart Move / Split-Step / Lunge Joystick */}
+      <UnifiedMoveJoystick
+        controller={controller}
+        visualState={vis}
+        onUnlockAudio={onUnlockAudio}
+        onTriggerHaptic={onTriggerHaptic}
+      />
 
-      {/* Left-Thumb Footwork Aux Buttons */}
-      <div className="touch-left-aux">
-        <button
-          type="button"
-          className="touch-btn touch-btn-aux"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            onUnlockAudio();
-            controller.triggerSplitStep();
-            onTriggerHaptic?.('medium');
-          }}
-        >
-          啟動步
-        </button>
-        <button
-          type="button"
-          className="touch-btn touch-btn-aux"
-          onPointerDown={(e) => {
-            e.preventDefault();
-            onUnlockAudio();
-            controller.triggerLungeOrDive();
-            onTriggerHaptic?.('light');
-          }}
-        >
-          跨步/撲
-        </button>
-      </div>
-
-      {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Jump Smash */}
+      {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Airborne Jump */}
       <div className="touch-right-cluster">
         {vis.activeShotCategory !== null && (
           <div
@@ -169,19 +113,23 @@ export function TouchControlsOverlay({
         )}
 
         <div className="touch-right-grid">
-          <button
-            type="button"
-            className="touch-btn touch-btn-jump"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onUnlockAudio();
-              controller.triggerJump();
-              onTriggerHaptic?.('medium');
-            }}
-          >
-            跳殺
-          </button>
+          {!isServePhase && !isServeTurn && (
+            <button
+              type="button"
+              className="touch-btn touch-btn-jump"
+              data-testid="touch-jump-btn"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onUnlockAudio();
+                controller.triggerJump();
+                onTriggerHaptic?.('medium');
+              }}
+            >
+              <span className="touch-btn-main">起跳</span>
+              <span className="touch-btn-sub">殺／切／平高</span>
+            </button>
+          )}
 
           <button
             type="button"

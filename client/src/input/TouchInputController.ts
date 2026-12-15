@@ -108,18 +108,36 @@ export interface TouchShotChannelState {
   dragSamples: TouchDragSample[];
 }
 
+export interface TouchJoystickMoveSample {
+  t: number;
+  x: number;
+  y: number;
+}
+
 export interface TouchJoystickState {
   pointerId: number;
   originX: number;
   originY: number;
   currentX: number;
   currentY: number;
+  startMs: number;
+  maxDistPx: number;
+  outerBreakArmed: boolean;
+  samples: TouchJoystickMoveSample[];
 }
 
 export interface TouchVisualState {
   joystickActive: boolean;
   joystickOrigin: { x: number; y: number } | null;
   joystickKnob: { x: number; y: number } | null;
+  joystickDistRatio: number;
+  showOuterLungeRing: boolean;
+  splitFeedbackActive: boolean;
+  splitFeedbackId: number;
+  splitFeedbackOrigin: { x: number; y: number } | null;
+  lungeFeedbackActive: boolean;
+  lungeFeedbackId: number;
+  lungeFeedbackOrigin: { x: number; y: number } | null;
   activeShotCategory: TacticalShotCategory | null;
   chargeLevel: number;
   inCancelZone: boolean;
@@ -146,8 +164,18 @@ export interface TouchFrameOutput {
   hasAimOverride: boolean;
 }
 
-const JOYSTICK_MAX_RADIUS_PX = 56;
-const JOYSTICK_DEADZONE_PX = 6;
+export const JOYSTICK_RADIUS_PX = 54;
+export const JOYSTICK_DEADZONE_RATIO = 0.12;
+export const JOYSTICK_DEADZONE_PX = JOYSTICK_RADIUS_PX * JOYSTICK_DEADZONE_RATIO;
+export const JOYSTICK_OUTER_HINT_RATIO = 1.05;
+export const JOYSTICK_LUNGE_BREAK_RATIO = 1.38;
+export const JOYSTICK_LUNGE_REARM_RATIO = 1.15;
+export const SPLIT_TAP_MAX_MS = 180;
+export const SPLIT_TAP_MAX_DISP_PX = 12;
+export const FLICK_MIN_SPEED_PX_S = 950;
+export const FLICK_MIN_DISP_PX = 42;
+export const LUNGE_COOLDOWN_MS = 600;
+
 const SHOT_CANCEL_DRAG_UP_PX = -95;
 const SHOT_AIM_SENSITIVITY_X = 0.024;
 const SHOT_AIM_SENSITIVITY_Z = 0.028;
@@ -183,6 +211,14 @@ export class TouchInputController {
   private lungeEdge = false;
   private diveEdge = false;
   private jumpEdge = false;
+  private lastLungeTriggerMs = -9999;
+  private lastLungeMoveDir: { x: number; z: number } | null = null;
+  private splitFeedbackId = 0;
+  private splitFeedbackUntilMs = -1;
+  private splitFeedbackOrigin: { x: number; y: number } | null = null;
+  private lungeFeedbackId = 0;
+  private lungeFeedbackUntilMs = -1;
+  private lungeFeedbackOrigin: { x: number; y: number } | null = null;
 
   private queuedReleaseIntent: ShotIntent | null = null;
   private queuedReleaseCategory: TacticalShotCategory | null = null;
@@ -234,7 +270,7 @@ export class TouchInputController {
       return;
     }
     const normMag = clamp(
-      (dist - JOYSTICK_DEADZONE_PX) / (JOYSTICK_MAX_RADIUS_PX - JOYSTICK_DEADZONE_PX),
+      (dist - JOYSTICK_DEADZONE_PX) / (JOYSTICK_RADIUS_PX - JOYSTICK_DEADZONE_PX),
       0,
       1,
     );
@@ -253,33 +289,115 @@ export class TouchInputController {
     this.moveZ = vz;
   }
 
-  public beginJoystick(pointerId: number, clientX: number, clientY: number): void {
+  public beginJoystick(
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    nowMs: number = this.nowProvider(),
+  ): void {
     this.joystick = {
       pointerId,
       originX: clientX,
       originY: clientY,
       currentX: clientX,
       currentY: clientY,
+      startMs: nowMs,
+      maxDistPx: 0,
+      outerBreakArmed: true,
+      samples: [{ t: nowMs, x: clientX, y: clientY }],
     };
     this.recomputeJoystickVector();
   }
 
-  public moveJoystick(pointerId: number, clientX: number, clientY: number): void {
+  public moveJoystick(
+    pointerId: number,
+    clientX: number,
+    clientY: number,
+    nowMs: number = this.nowProvider(),
+  ): { triggered: 'lunge' | null } {
     if (!this.joystick || this.joystick.pointerId !== pointerId) {
-      return;
+      return { triggered: null };
     }
-    this.joystick.currentX = clientX;
-    this.joystick.currentY = clientY;
+    const j = this.joystick;
+    j.currentX = clientX;
+    j.currentY = clientY;
+    const dx = clientX - j.originX;
+    const dy = clientY - j.originY;
+    const dist = Math.hypot(dx, dy);
+    if (dist > j.maxDistPx) {
+      j.maxDistPx = dist;
+    }
+    j.samples.push({ t: nowMs, x: clientX, y: clientY });
+    while (j.samples.length > 2 && nowMs - j.samples[0].t > 55) {
+      j.samples.shift();
+    }
+
     this.recomputeJoystickVector();
+
+    if (dist < JOYSTICK_RADIUS_PX * JOYSTICK_LUNGE_REARM_RATIO) {
+      j.outerBreakArmed = true;
+    }
+
+    let instSpeedPxPerSec = 0;
+    if (j.samples.length >= 2) {
+      const oldest = j.samples[0];
+      const latest = j.samples[j.samples.length - 1];
+      const dtSec = (latest.t - oldest.t) / 1000;
+      if (dtSec > 0.004) {
+        instSpeedPxPerSec = Math.hypot(latest.x - oldest.x, latest.y - oldest.y) / dtSec;
+      }
+    }
+
+    const cooldownReady = nowMs - this.lastLungeTriggerMs >= LUNGE_COOLDOWN_MS;
+    const flickTriggered =
+      instSpeedPxPerSec >= FLICK_MIN_SPEED_PX_S &&
+      j.maxDistPx >= FLICK_MIN_DISP_PX &&
+      dist >= SPLIT_TAP_MAX_DISP_PX;
+    const outerBreakTriggered =
+      j.outerBreakArmed && dist >= JOYSTICK_RADIUS_PX * JOYSTICK_LUNGE_BREAK_RATIO;
+
+    if (cooldownReady && (flickTriggered || outerBreakTriggered)) {
+      if (outerBreakTriggered) {
+        j.outerBreakArmed = false;
+      }
+      this.lungeEdge = true;
+      this.lastLungeTriggerMs = nowMs;
+      this.lastLungeMoveDir =
+        Math.hypot(this.moveX, this.moveZ) > 0.1
+          ? { x: this.moveX, z: this.moveZ }
+          : dist > 1
+            ? { x: -(dx / dist) * this.cameraFacingSign, z: -(dy / dist) * this.cameraFacingSign }
+            : null;
+      this.lungeFeedbackId += 1;
+      this.lungeFeedbackUntilMs = nowMs + 360;
+      this.lungeFeedbackOrigin = { x: j.originX, y: j.originY };
+      return { triggered: 'lunge' };
+    }
+
+    return { triggered: null };
   }
 
-  public endJoystick(pointerId: number): void {
+  public endJoystick(
+    pointerId: number,
+    nowMs: number = this.nowProvider(),
+  ): { triggered: 'split' | null } {
     if (!this.joystick || this.joystick.pointerId !== pointerId) {
-      return;
+      return { triggered: null };
+    }
+    const j = this.joystick;
+    const durationMs = Math.max(0, nowMs - j.startMs);
+    let triggered: 'split' | null = null;
+    if (durationMs < SPLIT_TAP_MAX_MS && j.maxDistPx < SPLIT_TAP_MAX_DISP_PX) {
+      this.splitEdge = true;
+      this.splitFeedbackId += 1;
+      this.splitFeedbackUntilMs = nowMs + 320;
+      this.splitFeedbackOrigin = { x: j.originX, y: j.originY };
+      triggered = 'split';
     }
     this.joystick = null;
     this.moveX = 0;
     this.moveZ = 0;
+    return { triggered };
   }
 
   public beginShot(
@@ -426,6 +544,9 @@ export class TouchInputController {
     this.lungeEdge = false;
     this.diveEdge = false;
     this.jumpEdge = false;
+    this.lastLungeMoveDir = null;
+    this.splitFeedbackUntilMs = -1;
+    this.lungeFeedbackUntilMs = -1;
     this.cancelActiveCharge();
   }
 
@@ -435,11 +556,14 @@ export class TouchInputController {
 
   public getVisualState(nowMs: number = this.nowProvider()): TouchVisualState {
     let knob: { x: number; y: number } | null = null;
+    let distRatio = 0;
     if (this.joystick) {
       const dx = this.joystick.currentX - this.joystick.originX;
       const dy = this.joystick.currentY - this.joystick.originY;
       const dist = Math.hypot(dx, dy);
-      const scale = dist > JOYSTICK_MAX_RADIUS_PX ? JOYSTICK_MAX_RADIUS_PX / dist : 1;
+      distRatio = dist / JOYSTICK_RADIUS_PX;
+      const visualCap = JOYSTICK_RADIUS_PX * JOYSTICK_LUNGE_BREAK_RATIO;
+      const scale = dist > visualCap ? visualCap / dist : 1;
       knob = {
         x: this.joystick.originX + dx * scale,
         y: this.joystick.originY + dy * scale,
@@ -454,6 +578,14 @@ export class TouchInputController {
       joystickActive: this.joystick !== null,
       joystickOrigin: this.joystick ? { x: this.joystick.originX, y: this.joystick.originY } : null,
       joystickKnob: knob,
+      joystickDistRatio: distRatio,
+      showOuterLungeRing: this.joystick !== null && distRatio >= JOYSTICK_OUTER_HINT_RATIO,
+      splitFeedbackActive: nowMs <= this.splitFeedbackUntilMs,
+      splitFeedbackId: this.splitFeedbackId,
+      splitFeedbackOrigin: this.splitFeedbackOrigin,
+      lungeFeedbackActive: nowMs <= this.lungeFeedbackUntilMs,
+      lungeFeedbackId: this.lungeFeedbackId,
+      lungeFeedbackOrigin: this.lungeFeedbackOrigin,
       activeShotCategory: this.shot?.category ?? null,
       chargeLevel,
       inCancelZone: this.shot?.inCancelZone ?? false,
@@ -466,10 +598,12 @@ export class TouchInputController {
     const lungePressed = this.lungeEdge;
     const divePressed = this.diveEdge;
     const jumpPressed = this.jumpEdge;
+    const lungeDirFallback = this.lastLungeMoveDir;
     this.splitEdge = false;
     this.lungeEdge = false;
     this.diveEdge = false;
     this.jumpEdge = false;
+    this.lastLungeMoveDir = null;
 
     let releaseIntent = this.queuedReleaseIntent;
     let releaseCategory = this.queuedReleaseCategory;
@@ -495,10 +629,19 @@ export class TouchInputController {
       sliceVelocity = this.computeSliceFromSamples(this.shot.dragSamples);
     }
 
+    const outMoveX =
+      lungePressed && Math.hypot(this.moveX, this.moveZ) < 0.1 && lungeDirFallback
+        ? lungeDirFallback.x
+        : this.moveX;
+    const outMoveZ =
+      lungePressed && Math.hypot(this.moveX, this.moveZ) < 0.1 && lungeDirFallback
+        ? lungeDirFallback.z
+        : this.moveZ;
+
     return {
-      moveX: this.moveX,
-      moveZ: this.moveZ,
-      hasJoystickMove: this.joystick !== null,
+      moveX: outMoveX,
+      moveZ: outMoveZ,
+      hasJoystickMove: this.joystick !== null || (lungePressed && lungeDirFallback !== null),
       splitStepPressed,
       lungePressed,
       divePressed,

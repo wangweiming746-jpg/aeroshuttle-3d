@@ -41,6 +41,7 @@ export interface ShuttleSnapshot {
   noseAxis: Vec3DTO;
   angularVelocity: Vec3DTO;
   isGrounded: boolean;
+  inFlight?: boolean;
 }
 
 export interface ClientInputPacket {
@@ -98,6 +99,7 @@ export interface NetworkStats {
 
 export type FootworkAssistMode = 'off' | 'standard' | 'assisted';
 export type RoomAssistPolicy = 'open' | 'manual_only';
+export type EmptySlotPolicy = 'wait_human' | 'fill_ai';
 
 export interface RoomRuleOptions {
   presetId: RulePresetId;
@@ -107,6 +109,9 @@ export interface RoomRuleOptions {
   assistPolicy?: RoomAssistPolicy;
   egregiousErrorRate?: number;
   aiDifficulty?: AiDifficulty;
+  windEnabled?: boolean;
+  hawkEyeEnabled?: boolean;
+  emptySlotPolicy?: EmptySlotPolicy;
 }
 
 export interface RoomPlayerMeta {
@@ -115,6 +120,9 @@ export interface RoomPlayerMeta {
   playerName: string;
   connected: boolean;
   isBot?: boolean;
+  ready?: boolean;
+  pingMs?: number;
+  isHost?: boolean;
 }
 
 export interface OnlineInputPacket {
@@ -138,10 +146,12 @@ export interface OnlineInputPacket {
 export interface OnlineHitClaimPacket {
   tick: number;
   sequence: number;
+  serveSeq?: number;
   intent: ShotIntent;
   shotCategory?: TacticalShotCategory;
   chargeLevel?: number;
   isHoldRelease?: boolean;
+  autoRandomSmashTarget?: boolean;
   aimTarget: Vec3DTO;
   sliceVelocity: Vec3DTO;
   holdDurationSec: number;
@@ -204,8 +214,13 @@ export interface OnlineStateSnapshot {
   gamesWon: Record<CompetitorId, number>;
   scores: Record<CompetitorId, number>;
   server: CompetitorId;
+  serverSide?: CourtSide;
+  serveBox?: 'left' | 'right';
+  shuttlePos?: Vec3DTO;
   activeServerSlot?: PlayerSlotId;
   activeReceiverSlot?: PlayerSlotId;
+  options?: RoomRuleOptions;
+  sceneReadyComplete?: boolean;
   sidesSwapped: boolean;
   windZ: number;
   challengesRemaining: Record<CompetitorId, number>;
@@ -222,12 +237,33 @@ export interface OnlineStateSnapshot {
   aiDifficulty?: AiDifficulty;
 }
 
+export interface OnlineServePacket {
+  serveSeq: number;
+  intent?: ShotIntent;
+  shotCategory?: TacticalShotCategory;
+  aimTarget?: Vec3DTO;
+  holdDurationSec?: number;
+  chargeLevel?: number;
+  isHoldRelease?: boolean;
+}
+
 export type ClientMessage =
   | { type: 'CREATE_ROOM'; playerName: string; options: RoomRuleOptions }
   | { type: 'JOIN_ROOM'; roomCode: string; playerName: string; reconnectToken?: string }
   | { type: 'QUICK_MATCH'; playerName: string; options?: RoomRuleOptions }
+  | { type: 'CLIENT_SCENE_READY' }
+  | { type: 'SERVE'; serveSeq: number; intent?: ShotIntent; shotCategory?: TacticalShotCategory; aimTarget?: Vec3DTO; holdDurationSec?: number; chargeLevel?: number; isHoldRelease?: boolean }
   | { type: 'INPUT'; packet: OnlineInputPacket }
   | { type: 'HIT_CLAIM'; claim: OnlineHitClaimPacket }
+  | { type: 'UPDATE_ROOM_SETTINGS'; options: Partial<RoomRuleOptions> }
+  | { type: 'SWAP_SEAT'; targetSlotId?: PlayerSlotId }
+  | { type: 'TOGGLE_READY'; ready?: boolean }
+  | { type: 'KICK_PLAYER'; targetSlotId: PlayerSlotId }
+  | { type: 'REQUEST_RESYNC' }
+  | { type: 'PROPOSE_REMATCH' }
+  | { type: 'RESPOND_REMATCH'; accept: boolean }
+  | { type: 'LEAVE_ROOM' }
+  | { type: 'REPORT_PING'; pingMs: number }
   | { type: 'REQUEST_CHALLENGE' }
   | { type: 'SKIP_WAIT' }
   | { type: 'DEBUG_EDGE_SHOT' }
@@ -248,7 +284,15 @@ export type ServerMessage =
     }
   | { type: 'ROOM_ERROR'; message: string; code?: AntiCheatViolationCode }
   | { type: 'ROOM_PLAYERS_UPDATED'; players: RoomPlayerMeta[] }
+  | { type: 'ROOM_OPTIONS_UPDATED'; options: RoomRuleOptions; players: RoomPlayerMeta[] }
   | { type: 'STATE_SNAPSHOT'; snapshot: OnlineStateSnapshot }
+  | {
+      type: 'SERVE_ACK';
+      serveSeq: number;
+      accepted: boolean;
+      reason?: string;
+      snapshot: OnlineStateSnapshot;
+    }
   | {
       type: 'HIT_CONFIRMED';
       claimSequence: number;
@@ -269,4 +313,8 @@ export type ServerMessage =
     }
   | { type: 'PLAYER_DISCONNECTED'; slot: CompetitorId; slotId?: PlayerSlotId; graceSeconds: number }
   | { type: 'PLAYER_RECONNECTED'; slot: CompetitorId; slotId?: PlayerSlotId }
+  | { type: 'PLAYER_LEFT'; slot: CompetitorId; slotId: PlayerSlotId; playerName: string; message: string }
+  | { type: 'REMATCH_PROPOSED'; fromSlotId: PlayerSlotId; fromName: string }
+  | { type: 'REMATCH_DECLINED'; byName: string }
+  | { type: 'KICKED'; reason: string }
   | { type: 'PONG'; clientTimeMs: number; serverTimeMs: number; serverTick: number };

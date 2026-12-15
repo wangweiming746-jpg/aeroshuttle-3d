@@ -38,10 +38,13 @@ export function isValidVec3DTO(v: unknown, maxAbs = COORD_ABS_LIMIT): v is Vec3D
 
 const VALID_INTENTS = new Set(['attack', 'control', 'defense', 'serve', 'net_shot']);
 const VALID_CATEGORIES = new Set(['ATTACK', 'CLEAR_LIFT', 'TRANSITION_NET']);
-const VALID_PRESETS = new Set(['BWF_21', 'BWF_15']);
+const VALID_PRESETS = new Set(['BWF_21', 'BWF_15', 'BWF_11_BO3', 'BWF_11_SINGLE']);
 const VALID_JUDGES = new Set(['realistic', 'exact']);
 const VALID_MATCH_MODES = new Set(['singles', 'doubles']);
 const VALID_ASSIST_POLICIES = new Set(['open', 'manual_only']);
+const VALID_EMPTY_SLOT_POLICIES = new Set(['wait_human', 'fill_ai']);
+const VALID_AI_DIFFICULTIES = new Set(['NOVICE', 'INTERMEDIATE', 'PRO', 'MASTER']);
+const VALID_SLOTS = new Set(['playerA1', 'playerA2', 'playerB1', 'playerB2']);
 
 function isValidRoomOptions(raw: unknown): boolean {
   if (!raw || typeof raw !== 'object') return false;
@@ -53,6 +56,41 @@ function isValidRoomOptions(raw: unknown): boolean {
   if (o.matchMode !== undefined && !VALID_MATCH_MODES.has(String(o.matchMode))) return false;
   if (o.assistPolicy !== undefined && !VALID_ASSIST_POLICIES.has(String(o.assistPolicy))) return false;
   if (o.egregiousErrorRate !== undefined && !isFiniteNum(o.egregiousErrorRate)) return false;
+  if (o.windEnabled !== undefined && typeof o.windEnabled !== 'boolean') return false;
+  if (o.hawkEyeEnabled !== undefined && typeof o.hawkEyeEnabled !== 'boolean') return false;
+  if (o.emptySlotPolicy !== undefined && !VALID_EMPTY_SLOT_POLICIES.has(String(o.emptySlotPolicy))) return false;
+  if (o.aiDifficulty !== undefined && !VALID_AI_DIFFICULTIES.has(String(o.aiDifficulty))) return false;
+  return true;
+}
+
+function isValidPartialRoomOptions(raw: unknown): boolean {
+  if (!raw || typeof raw !== 'object') return false;
+  const o = raw as Record<string, unknown>;
+  if (o.presetId !== undefined && !VALID_PRESETS.has(String(o.presetId))) return false;
+  if (o.lineJudgeMode !== undefined && !VALID_JUDGES.has(String(o.lineJudgeMode))) return false;
+  if (o.debugEdgeEnabled !== undefined && typeof o.debugEdgeEnabled !== 'boolean') return false;
+  if (o.matchMode !== undefined && !VALID_MATCH_MODES.has(String(o.matchMode))) return false;
+  if (o.assistPolicy !== undefined && !VALID_ASSIST_POLICIES.has(String(o.assistPolicy))) return false;
+  if (o.egregiousErrorRate !== undefined && !isFiniteNum(o.egregiousErrorRate)) return false;
+  if (o.windEnabled !== undefined && typeof o.windEnabled !== 'boolean') return false;
+  if (o.hawkEyeEnabled !== undefined && typeof o.hawkEyeEnabled !== 'boolean') return false;
+  if (o.emptySlotPolicy !== undefined && !VALID_EMPTY_SLOT_POLICIES.has(String(o.emptySlotPolicy))) return false;
+  if (o.aiDifficulty !== undefined && !VALID_AI_DIFFICULTIES.has(String(o.aiDifficulty))) return false;
+  return true;
+}
+
+function isValidServePayload(m: Record<string, unknown>): boolean {
+  if (!isFiniteNum(m.serveSeq) || m.serveSeq < 0) return false;
+  if (m.intent !== undefined && !VALID_INTENTS.has(String(m.intent))) return false;
+  if (m.shotCategory !== undefined && !VALID_CATEGORIES.has(String(m.shotCategory))) return false;
+  if (m.aimTarget !== undefined && !isValidVec3DTO(m.aimTarget)) return false;
+  if (m.holdDurationSec !== undefined && (!isFiniteNum(m.holdDurationSec) || m.holdDurationSec < 0 || m.holdDurationSec > 15)) {
+    return false;
+  }
+  if (m.chargeLevel !== undefined && (!isFiniteNum(m.chargeLevel) || m.chargeLevel < 0 || m.chargeLevel > 1)) {
+    return false;
+  }
+  if (m.isHoldRelease !== undefined && typeof m.isHoldRelease !== 'boolean') return false;
   return true;
 }
 
@@ -89,10 +127,12 @@ export function validateHitClaimShape(raw: unknown): raw is OnlineHitClaimPacket
   if (!raw || typeof raw !== 'object') return false;
   const c = raw as Record<string, unknown>;
   if (!isFiniteNum(c.tick) || c.tick < -120 || !isFiniteNum(c.sequence) || c.sequence < 0) return false;
+  if (c.serveSeq !== undefined && (!isFiniteNum(c.serveSeq) || c.serveSeq < 0)) return false;
   if (!VALID_INTENTS.has(String(c.intent))) return false;
   if (c.shotCategory !== undefined && !VALID_CATEGORIES.has(String(c.shotCategory))) return false;
   if (c.chargeLevel !== undefined && !isFiniteNum(c.chargeLevel)) return false;
   if (c.isHoldRelease !== undefined && typeof c.isHoldRelease !== 'boolean') return false;
+  if (c.autoRandomSmashTarget !== undefined && typeof c.autoRandomSmashTarget !== 'boolean') return false;
   if (!isValidVec3DTO(c.aimTarget)) return false;
   if (!isValidVec3DTO(c.sliceVelocity, VEL_ABS_LIMIT)) return false;
   if (!isValidVec3DTO(c.clientShuttlePos)) return false;
@@ -170,6 +210,45 @@ export function validateRawPayload(
         return { ok: false, code: 'INVALID_PAYLOAD', reason: 'HIT_CLAIM 封包結構或座標非法' };
       }
       return { ok: true, msg: parsed as ClientMessage };
+    case 'SERVE':
+      if (!isValidServePayload(m)) {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'SERVE 封包參數或序號非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'UPDATE_ROOM_SETTINGS':
+      if (!isValidPartialRoomOptions(m.options)) {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'UPDATE_ROOM_SETTINGS 房規參數非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'SWAP_SEAT':
+      if (m.targetSlotId !== undefined && !VALID_SLOTS.has(String(m.targetSlotId))) {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'SWAP_SEAT 目標座位非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'TOGGLE_READY':
+      if (m.ready !== undefined && typeof m.ready !== 'boolean') {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'TOGGLE_READY 參數非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'KICK_PLAYER':
+      if (!VALID_SLOTS.has(String(m.targetSlotId))) {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'KICK_PLAYER 目標座位非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'RESPOND_REMATCH':
+      if (typeof m.accept !== 'boolean') {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'RESPOND_REMATCH 參數非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'REPORT_PING':
+      if (!isFiniteNum(m.pingMs) || m.pingMs < 0 || m.pingMs > 30000) {
+        return { ok: false, code: 'INVALID_PAYLOAD', reason: 'REPORT_PING 數值非法' };
+      }
+      return { ok: true, msg: parsed as ClientMessage };
+    case 'CLIENT_SCENE_READY':
+    case 'REQUEST_RESYNC':
+    case 'PROPOSE_REMATCH':
+    case 'LEAVE_ROOM':
     case 'REQUEST_CHALLENGE':
     case 'SKIP_WAIT':
     case 'DEBUG_EDGE_SHOT':
@@ -256,7 +335,12 @@ export class ConnectionRateLimiter {
       this.lastRefillMs = nowMs;
     }
 
-    const isHighFreq = msgType === 'INPUT' || msgType === 'PING';
+    const isHighFreq =
+      msgType === 'INPUT' ||
+      msgType === 'PING' ||
+      msgType === 'REPORT_PING' ||
+      msgType === 'SERVE' ||
+      msgType === 'CLIENT_SCENE_READY';
     if (isHighFreq) {
       if (this.inputTokens >= 1) {
         this.inputTokens -= 1;

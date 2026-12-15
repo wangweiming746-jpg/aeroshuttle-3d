@@ -1,6 +1,6 @@
 import { Capacitor } from '@capacitor/core';
 
-export type HapticStyle = 'light' | 'medium' | 'heavy';
+export type HapticStyle = 'light' | 'medium' | 'heavy' | 'double_short';
 
 /**
  * Safe cross-platform bridge wrapping Capacitor Native Plugins (Haptics, StatusBar,
@@ -18,6 +18,13 @@ export async function triggerHaptic(style: HapticStyle = 'medium'): Promise<void
   try {
     if (isNativePlatform()) {
       const { Haptics, ImpactStyle } = await import('@capacitor/haptics');
+      if (style === 'double_short') {
+        await Haptics.impact({ style: ImpactStyle.Light });
+        setTimeout(() => {
+          void Haptics.impact({ style: ImpactStyle.Light }).catch(() => {});
+        }, 48);
+        return;
+      }
       const mapped =
         style === 'heavy'
           ? ImpactStyle.Heavy
@@ -33,8 +40,12 @@ export async function triggerHaptic(style: HapticStyle = 'medium'): Promise<void
 
   try {
     if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
-      const ms = style === 'heavy' ? 28 : style === 'light' ? 10 : 18;
-      navigator.vibrate(ms);
+      if (style === 'double_short') {
+        navigator.vibrate([12, 42, 16]);
+      } else {
+        const ms = style === 'heavy' ? 28 : style === 'light' ? 10 : 18;
+        navigator.vibrate(ms);
+      }
     }
   } catch {
     // Desktop / restricted browsers silently ignore vibration
