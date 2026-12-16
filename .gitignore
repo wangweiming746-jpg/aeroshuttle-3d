@@ -4,6 +4,7 @@ shared/dist/
 client/dist/
 server/dist/
 coverage/
+reports/
 *.tsbuildinfo
 .vite/
 .env

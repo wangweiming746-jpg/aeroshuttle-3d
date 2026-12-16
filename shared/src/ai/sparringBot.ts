@@ -929,7 +929,8 @@ export class SparringAI {
 
     // Rare independent unforced error into net tape strictly bounded within tier unforcedNetFaultMaxRate
     const blunderRoll = rng ? rng() : ((this.rallyCounter * 7919 + 104729) % 10000) / 10000;
-    const blunderProb = profile.unforcedNetFaultMaxRate * 0.55;
+    const blunderMult = matchMode === 'doubles' ? 0.32 : 0.5;
+    const blunderProb = profile.unforcedNetFaultMaxRate * blunderMult;
     if (blunderRoll < blunderProb) {
       const targetNetZ = 0;
       const dx = aimTarget.x * 0.5 - hit.shuttle.position.x;
@@ -980,10 +981,10 @@ export class SparringAI {
       matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
     const safeMaxX = Math.max(0.5, courtHalfW - profile.sidelineInsetM);
 
-    // NOVICE plays mostly safe center-ish targets; PRO/MASTER push corners away from player
+    // NOVICE widens gentle placement to avoid endless identical center-lob loops while keeping safe sidelines; PRO/MASTER push corners
     const rawSideSign =
       this.difficulty === 'NOVICE'
-        ? 0.25 * (this.rallyCounter % 2 === 0 ? 1 : -1)
+        ? 0.5 * (this.rallyCounter % 2 === 0 ? 1 : -1)
         : humanPlayer.position.x >= 0
           ? -1
           : 1;
@@ -1059,15 +1060,21 @@ export class SparringAI {
       charge = 0.62;
       clearanceFloor = profile.minNetClearanceM;
     } else if (humanInFront || this.difficulty === 'NOVICE') {
-      intent = 'defense';
-      tacticalCategory = 'CLEAR_LIFT';
-      targetDepth = pickStaminaAdjustedAiClearDepth(
-        this.difficulty,
-        secondRoll,
-        aiPlayer.burstStamina,
-      );
-      charge = 0.84;
-      clearanceFloor = Math.max(0.6, profile.minNetClearanceM);
+      const canNoviceDrop =
+        !humanInFront &&
+        aiDepth < 4.3 &&
+        this.difficulty === 'NOVICE' &&
+        shuttle.position.y >= 1.7 &&
+        secondRoll < 0.24;
+      intent = canNoviceDrop ? 'control' : 'defense';
+      tacticalCategory = canNoviceDrop ? 'TRANSITION_NET' : 'CLEAR_LIFT';
+      targetDepth = canNoviceDrop
+        ? 2.35
+        : pickStaminaAdjustedAiClearDepth(this.difficulty, secondRoll, aiPlayer.burstStamina);
+      charge = canNoviceDrop ? 0.66 : 0.84;
+      clearanceFloor = canNoviceDrop
+        ? profile.minNetClearanceM
+        : Math.max(0.6, profile.minNetClearanceM);
     } else {
       const canDrop = shuttle.position.y >= 1.6 && secondRoll < 0.25;
       intent = canDrop ? 'control' : 'defense';

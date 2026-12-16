@@ -12,7 +12,7 @@ import {
   solveNetShotBallistic,
   solveSmashBallistic,
 } from './ballisticSolver.js';
-import { CHARACTERISTIC_DRAG_LENGTH } from './constants.js';
+import { CHARACTERISTIC_DRAG_LENGTH, FIXED_DT } from './constants.js';
 import {
   type ChargeZone,
   type ContextualShotType,
@@ -1066,6 +1066,9 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       minNetClearance,
       player.side,
       wind,
+      false,
+      undefined,
+      FIXED_DT * 5,
     );
     if (Math.abs(offSim.landedX) > capX || Math.abs(offSim.landedZ) > capZ) {
       const safe = enforceHardLandingCaps({
