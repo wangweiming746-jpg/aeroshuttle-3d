@@ -13,6 +13,8 @@ export interface GraphicsQualityPreset {
   maxGhosts: number;
   trailDensity: number;
   vfxEnabled: boolean;
+  textureAnisotropy: number;
+  shadowRadius: number;
 }
 
 export const QUALITY_TIER_LABELS: Record<GraphicsQualityTier, string> = {
@@ -32,6 +34,8 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     maxGhosts: 40,
     trailDensity: 1.0,
     vfxEnabled: true,
+    textureAnisotropy: 8,
+    shadowRadius: 2.8,
   },
   BALANCED: {
     tier: 'BALANCED',
@@ -43,6 +47,8 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     maxGhosts: 20,
     trailDensity: 0.7,
     vfxEnabled: true,
+    textureAnisotropy: 4,
+    shadowRadius: 1.8,
   },
   POWER_SAVER: {
     tier: 'POWER_SAVER',
@@ -54,6 +60,8 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     maxGhosts: 8,
     trailDensity: 0.4,
     vfxEnabled: false,
+    textureAnisotropy: 1,
+    shadowRadius: 0,
   },
 };
 
@@ -105,10 +113,15 @@ export function applyGraphicsQualityToRenderer(
 ): GraphicsQualityPreset {
   const preset = GRAPHICS_QUALITY_PRESETS[tier];
   renderer.setPixelRatio(computeEffectivePixelRatio(tier, rawDpr));
+  renderer.toneMapping = THREE.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 1.1;
+  renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.shadowMap.enabled = preset.shadowsEnabled;
+  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
   if (keyLight) {
     keyLight.castShadow = preset.shadowsEnabled;
+    keyLight.shadow.radius = preset.shadowRadius;
     if (preset.shadowsEnabled && preset.shadowMapSize > 0) {
       if (
         keyLight.shadow.mapSize.x !== preset.shadowMapSize ||

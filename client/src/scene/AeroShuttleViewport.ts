@@ -87,9 +87,10 @@ export class AeroShuttleViewport {
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
     container.appendChild(this.renderer.domElement);
 
     this.scene = new THREE.Scene();
@@ -100,6 +101,11 @@ export class AeroShuttleViewport {
     }
     this.arena = buildBwfArena(this.scene, this.renderer);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
+    this.arena.applyQualityPreset(
+      initialPreset.textureAnisotropy,
+      initialPreset.shadowRadius,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
     this.arena.updateLauncherRig(this.controller.getParams());
 
     this.shuttleMesh = createShuttlecockGroup({ ghost: false });
@@ -149,7 +155,12 @@ export class AeroShuttleViewport {
   public setGraphicsQuality(tier: GraphicsQualityTier): void {
     this.qualityTier = tier;
     saveGraphicsQuality(tier);
-    applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, tier);
+    const applied = applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, tier);
+    this.arena.applyQualityPreset(
+      applied.textureAnisotropy,
+      applied.shadowRadius,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
   }
 
   public getGraphicsQuality(): GraphicsQualityTier {

@@ -32,6 +32,7 @@ export interface ArenaObjects {
   setLauncherVisible: (visible: boolean) => void;
   setNetMeshOpacity: (opacity: number) => void;
   getNetMeshOpacity: () => number;
+  applyQualityPreset: (anisotropy: number, shadowRadius: number, maxAnisotropy?: number) => void;
   dispose: () => void;
 }
 
@@ -57,7 +58,7 @@ function createNetGridTexture(): THREE.CanvasTexture | null {
   }
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.strokeStyle = 'rgba(20, 24, 28, 0.92)';
-  ctx.lineWidth = 2.5;
+  ctx.lineWidth = 2.4;
 
   const cols = 32;
   const rows = 8;
@@ -87,6 +88,47 @@ function createNetGridTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createCourtMatTexture(baseHex: string, repeatX: number, repeatY: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') {
+    return null;
+  }
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    return null;
+  }
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle deterministic PVC anti-slip pebble micro-grain
+  let seed = 419283;
+  const nextRand = () => {
+    seed = (seed * 1664525 + 1013904223) >>> 0;
+    return seed / 4294967296;
+  };
+  for (let i = 0; i < 6000; i++) {
+    const x = nextRand() * 512;
+    const y = nextRand() * 512;
+    const bright = nextRand() > 0.5;
+    ctx.fillStyle = bright ? 'rgba(255, 255, 255, 0.032)' : 'rgba(6, 20, 14, 0.045)';
+    ctx.fillRect(x, y, 2, 2);
+  }
+
+  // Subtle longitudinal roll-mat seam line typical of BWF synthetic mats
+  ctx.fillStyle = 'rgba(8, 28, 19, 0.08)';
+  ctx.fillRect(255, 0, 2, 512);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.repeat.set(repeatX, repeatY);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  return tex;
+}
+
 function createMapleWoodTexture(): THREE.CanvasTexture | null {
   if (typeof document === 'undefined') {
     return null;
@@ -99,27 +141,31 @@ function createMapleWoodTexture(): THREE.CanvasTexture | null {
     return null;
   }
 
-  ctx.fillStyle = '#b9834d';
+  ctx.fillStyle = '#b47d46';
   ctx.fillRect(0, 0, 512, 512);
 
   const plankRows = 16;
   const plankH = 512 / plankRows;
-  const tones = ['#c58e57', '#b67d47', '#ce9862', '#ad743f', '#bf8750'];
+  const tones = ['#c18952', '#b07741', '#c9935c', '#a9703a', '#ba824b'];
 
   for (let r = 0; r < plankRows; r++) {
     const y = r * plankH;
-    const offset = (r % 3) * 84;
+    const offset = ((r * 37) % 3) * 78;
     for (let c = -1; c < 4; c++) {
       const x = c * 170 + offset;
       ctx.fillStyle = tones[(r * 3 + Math.abs(c)) % tones.length];
-      ctx.fillRect(x, y, 168, plankH - 1.5);
-      // subtle wood grain streak
-      ctx.fillStyle = 'rgba(92, 56, 22, 0.14)';
-      ctx.fillRect(x + 8, y + plankH * 0.35, 148, 2);
-      ctx.fillRect(x + 22, y + plankH * 0.72, 120, 1.5);
+      ctx.fillRect(x, y, 168.5, plankH - 1.2);
+      // Natural wood fiber grain lines
+      ctx.fillStyle = 'rgba(84, 50, 18, 0.12)';
+      ctx.fillRect(x + 6, y + plankH * 0.28, 152, 1.5);
+      ctx.fillRect(x + 18, y + plankH * 0.56, 134, 1.2);
+      ctx.fillRect(x + 10, y + plankH * 0.80, 140, 1.0);
+      // Vertical plank end-butt joint
+      ctx.fillStyle = 'rgba(62, 36, 14, 0.26)';
+      ctx.fillRect(x + 168, y, 1.5, plankH);
     }
-    ctx.fillStyle = 'rgba(65, 38, 14, 0.35)';
-    ctx.fillRect(0, y + plankH - 1.5, 512, 1.5);
+    ctx.fillStyle = 'rgba(62, 36, 14, 0.30)';
+    ctx.fillRect(0, y + plankH - 1.2, 512, 1.2);
   }
 
   const tex = new THREE.CanvasTexture(canvas);
@@ -142,17 +188,20 @@ function createAcousticWallTexture(): THREE.CanvasTexture | null {
     return null;
   }
 
-  ctx.fillStyle = '#1b2942';
+  ctx.fillStyle = '#182438';
   ctx.fillRect(0, 0, 256, 256);
+  // Subtle recessed architectural acoustic wall slats
   for (let x = 0; x < 256; x += 16) {
-    ctx.fillStyle = x % 32 === 0 ? 'rgba(255,255,255,0.045)' : 'rgba(6, 12, 24, 0.25)';
+    ctx.fillStyle = x % 32 === 0 ? 'rgba(255, 255, 255, 0.032)' : 'rgba(6, 12, 24, 0.24)';
     ctx.fillRect(x, 0, 6, 256);
   }
-  // Upper tournament accent stripe
-  ctx.fillStyle = '#0ea5a4';
-  ctx.fillRect(0, 198, 256, 6);
-  ctx.fillStyle = 'rgba(56, 189, 248, 0.38)';
-  ctx.fillRect(0, 208, 256, 3);
+  ctx.fillStyle = 'rgba(10, 16, 28, 0.3)';
+  ctx.fillRect(0, 128, 256, 3);
+  // Subdued architectural slate band
+  ctx.fillStyle = '#0f766e';
+  ctx.fillRect(0, 198, 256, 5);
+  ctx.fillStyle = 'rgba(148, 163, 184, 0.28)';
+  ctx.fillRect(0, 207, 256, 2);
 
   const tex = new THREE.CanvasTexture(canvas);
   tex.wrapS = THREE.RepeatWrapping;
@@ -162,6 +211,29 @@ function createAcousticWallTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function buildContouredStadiumSeatGeometry(): THREE.BufferGeometry {
+  // Single contoured seat pan + tilted backrest extruded laterally (remains 1 InstancedMesh draw call)
+  const sideShape = new THREE.Shape();
+  sideShape.moveTo(-0.2, 0.0);
+  sideShape.lineTo(0.2, 0.0);
+  sideShape.lineTo(0.21, 0.065);
+  sideShape.lineTo(-0.12, 0.075);
+  sideShape.lineTo(-0.17, 0.39);
+  sideShape.lineTo(-0.23, 0.38);
+  sideShape.closePath();
+
+  const geo = new THREE.ExtrudeGeometry(sideShape, {
+    depth: 0.44,
+    bevelEnabled: false,
+    curveSegments: 4,
+  });
+  // Center laterally along X and align front to +Z
+  geo.rotateY(Math.PI / 2);
+  geo.translate(-0.22, -0.04, 0);
+  geo.computeVertexNormals();
+  return geo;
+}
+
 export function buildBwfArena(
   scene: THREE.Scene,
   renderer?: THREE.WebGLRenderer,
@@ -169,11 +241,12 @@ export function buildBwfArena(
   const root = new THREE.Group();
   root.name = 'bwf_indoor_arena_root';
   const disposables: Array<{ dispose: () => void }> = [];
+  const anisotropicTextures: THREE.Texture[] = [];
 
-  // 0. Non-black tournament atmosphere background + exponential depth fog + RoomEnvironment IBL
+  // 0. Non-black tournament atmosphere background + light natural indoor haze + RoomEnvironment IBL
   const arenaBgColor = 0x162033;
   scene.background = new THREE.Color(arenaBgColor);
-  scene.fog = new THREE.FogExp2(arenaBgColor, 0.011);
+  scene.fog = new THREE.FogExp2(arenaBgColor, 0.0085);
 
   if (renderer) {
     try {
@@ -181,6 +254,7 @@ export function buildBwfArena(
       const envScene = new RoomEnvironment();
       const envRt = pmrem.fromScene(envScene, 0.04);
       scene.environment = envRt.texture;
+      (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.72;
       envScene.dispose();
       pmrem.dispose();
       disposables.push(envRt);
@@ -189,35 +263,40 @@ export function buildBwfArena(
     }
   }
 
-  // 1. Indoor Stadium PBR Lighting
-  const hemi = new THREE.HemisphereLight(0xdbeafe, 0x334155, 0.95);
+  // 1. Realistic Broadcast Three-Point Indoor Lighting
+  const hemi = new THREE.HemisphereLight(0xeef5ff, 0x2a3b34, 0.9);
   root.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 1.35);
-  keyLight.position.set(5.5, 11.2, 4.2);
+  const keyLight = new THREE.DirectionalLight(0xfffcf5, 1.55);
+  keyLight.position.set(5.2, 11.4, 4.4);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
-  keyLight.shadow.camera.near = 1;
-  keyLight.shadow.camera.far = 32;
-  keyLight.shadow.camera.left = -9;
-  keyLight.shadow.camera.right = 9;
-  keyLight.shadow.camera.top = 10;
-  keyLight.shadow.camera.bottom = -10;
-  keyLight.shadow.bias = -0.0005;
+  keyLight.shadow.camera.near = 1.5;
+  keyLight.shadow.camera.far = 30;
+  keyLight.shadow.camera.left = -8.5;
+  keyLight.shadow.camera.right = 8.5;
+  keyLight.shadow.camera.top = 9.5;
+  keyLight.shadow.camera.bottom = -9.5;
+  keyLight.shadow.bias = -0.00035;
+  keyLight.shadow.normalBias = 0.025;
+  keyLight.shadow.radius = 2.8;
   root.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0xc7dfff, 0.72);
+  const rimLight = new THREE.DirectionalLight(0xd4e6ff, 0.62);
   rimLight.position.set(-6.5, 9.8, -5.5);
   root.add(rimLight);
 
-  // 2. Hardwood Maple Subfloor (36 m x 26 m) + BWF Pro Green Mat (15.4 m x 8.1 m)
+  // 2. Hardwood Maple Subfloor (36 m x 26 m) + BWF Pro PVC Green Mat (15.4 m x 8.1 m)
   const mapleTex = createMapleWoodTexture();
-  if (mapleTex) disposables.push(mapleTex);
+  if (mapleTex) {
+    disposables.push(mapleTex);
+    anisotropicTextures.push(mapleTex);
+  }
 
   const mapleFloorGeo = new THREE.PlaneGeometry(36, 26);
   const mapleFloorMat = new THREE.MeshStandardMaterial({
-    color: mapleTex ? 0xffffff : 0xb8804a,
-    roughness: 0.42,
+    color: mapleTex ? 0xffffff : 0xb47d46,
+    roughness: 0.36,
     metalness: 0.04,
     ...(mapleTex ? { map: mapleTex } : {}),
   });
@@ -229,14 +308,20 @@ export function buildBwfArena(
   root.add(mapleFloor);
   disposables.push(mapleFloorGeo, mapleFloorMat);
 
-  // Standard tournament mat surround (15.4 m x 8.1 m = 13.4+2.0 by 6.1+2.0)
+  // Standard tournament mat surround (15.4 m x 8.1 m)
   const matW = BWF_COURT.DOUBLES_WIDTH + 2.0;
   const matL = BWF_COURT.COURT_LENGTH + 2.0;
+  const apronTex = createCourtMatTexture('#145c42', 4, 7);
+  if (apronTex) {
+    disposables.push(apronTex);
+    anisotropicTextures.push(apronTex);
+  }
   const apronGeo = new THREE.PlaneGeometry(matW, matL);
   const apronMat = new THREE.MeshStandardMaterial({
-    color: 0x165b41,
-    roughness: 0.74,
+    color: apronTex ? 0xffffff : 0x145c42,
+    roughness: 0.68,
     metalness: 0.02,
+    ...(apronTex ? { map: apronTex } : {}),
   });
   const apron = new THREE.Mesh(apronGeo, apronMat);
   apron.name = 'arena_court_mat_surround';
@@ -246,11 +331,17 @@ export function buildBwfArena(
   root.add(apron);
   disposables.push(apronGeo, apronMat);
 
+  const courtTex = createCourtMatTexture('#197352', 3, 6);
+  if (courtTex) {
+    disposables.push(courtTex);
+    anisotropicTextures.push(courtTex);
+  }
   const courtGeo = new THREE.PlaneGeometry(BWF_COURT.DOUBLES_WIDTH, BWF_COURT.COURT_LENGTH);
   const courtMat = new THREE.MeshStandardMaterial({
-    color: 0x1d7553,
-    roughness: 0.72,
-    metalness: 0.02,
+    color: courtTex ? 0xffffff : 0x197352,
+    roughness: 0.64,
+    metalness: 0.03,
+    ...(courtTex ? { map: courtTex } : {}),
   });
   const courtMesh = new THREE.Mesh(courtGeo, courtMat);
   courtMesh.name = 'arena_bwf_playing_court';
@@ -262,8 +353,8 @@ export function buildBwfArena(
 
   // 3. Exact 40 mm BWF white lines generated directly from shared getCourtLines()
   const lineMat = new THREE.MeshStandardMaterial({
-    color: 0xf8fafc,
-    roughness: 0.65,
+    color: 0xf4f6f9,
+    roughness: 0.62,
     metalness: 0.02,
     polygonOffset: true,
     polygonOffsetFactor: -1,
@@ -286,7 +377,7 @@ export function buildBwfArena(
     disposables.push(lineGeo);
   }
 
-  // 4. Courtside Perimeter A-Boards (0.85 m high) creating clear mid-ground horizon
+  // 4. Courtside Perimeter A-Boards (0.85 m high) casting realistic soft floor shadows
   const aBoardsGroup = new THREE.Group();
   aBoardsGroup.name = 'arena_a_boards';
   const boardH = 0.85;
@@ -295,18 +386,18 @@ export function buildBwfArena(
   const boardZSpan = matL + 3.4; // 18.8 m
   const boardBodyMat = new THREE.MeshStandardMaterial({
     color: 0x13223b,
-    roughness: 0.52,
-    metalness: 0.15,
+    roughness: 0.56,
+    metalness: 0.12,
   });
   const boardTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x0ea5a4,
-    roughness: 0.42,
-    metalness: 0.25,
+    color: 0x0f766e,
+    roughness: 0.48,
+    metalness: 0.18,
   });
   const endBoardGeo = new THREE.BoxGeometry(boardXSpan, boardH, boardDepth);
   const sideBoardGeo = new THREE.BoxGeometry(boardDepth, boardH, boardZSpan);
-  const endTrimGeo = new THREE.BoxGeometry(boardXSpan, 0.11, boardDepth + 0.02);
-  const sideTrimGeo = new THREE.BoxGeometry(boardDepth + 0.02, 0.11, boardZSpan);
+  const endTrimGeo = new THREE.BoxGeometry(boardXSpan, 0.1, boardDepth + 0.02);
+  const sideTrimGeo = new THREE.BoxGeometry(boardDepth + 0.02, 0.1, boardZSpan);
   disposables.push(
     boardBodyMat,
     boardTrimMat,
@@ -320,6 +411,7 @@ export function buildBwfArena(
     const zPos = sign * (boardZSpan * 0.5);
     const b = new THREE.Mesh(endBoardGeo, boardBodyMat);
     b.position.set(0, boardH * 0.5, zPos);
+    b.castShadow = true;
     b.receiveShadow = true;
     aBoardsGroup.add(b);
 
@@ -331,6 +423,7 @@ export function buildBwfArena(
     const xPos = sign * (boardXSpan * 0.5);
     const b = new THREE.Mesh(sideBoardGeo, boardBodyMat);
     b.position.set(xPos, boardH * 0.5, 0);
+    b.castShadow = true;
     b.receiveShadow = true;
     aBoardsGroup.add(b);
 
@@ -347,11 +440,14 @@ export function buildBwfArena(
   const hallL = 36;
   const hallH = 11.5;
   const wallTex = createAcousticWallTexture();
-  if (wallTex) disposables.push(wallTex);
+  if (wallTex) {
+    disposables.push(wallTex);
+    anisotropicTextures.push(wallTex);
+  }
   const wallMat = new THREE.MeshStandardMaterial({
-    color: wallTex ? 0xffffff : 0x1b2942,
-    roughness: 0.78,
-    metalness: 0.08,
+    color: wallTex ? 0xffffff : 0x182438,
+    roughness: 0.82,
+    metalness: 0.06,
     ...(wallTex ? { map: wallTex } : {}),
   });
   const northSouthWallGeo = new THREE.PlaneGeometry(hallW, hallH);
@@ -378,18 +474,17 @@ export function buildBwfArena(
   wallsGroup.add(wallWest);
   root.add(wallsGroup);
 
-  // 6. Stepped Bleachers + Instanced Spectator Seats (Single InstancedMesh Draw Call)
+  // 6. Stepped Bleachers + Contoured Instanced Spectator Seats (Single InstancedMesh Draw Call)
   const bleachersGroup = new THREE.Group();
   bleachersGroup.name = 'arena_bleachers';
   const riserMat = new THREE.MeshStandardMaterial({
-    color: 0x22304a,
-    roughness: 0.72,
-    metalness: 0.1,
+    color: 0x1e2b42,
+    roughness: 0.78,
+    metalness: 0.08,
   });
   const tierCount = 4;
   const seatPositions: Array<{ x: number; y: number; z: number; rotY: number; color: number }> = [];
 
-  // Side bleachers (left & right)
   const sideStepGeo = new THREE.BoxGeometry(1.1, 0.55, 22);
   disposables.push(riserMat, sideStepGeo);
   for (const side of [-1, 1] as const) {
@@ -403,16 +498,15 @@ export function buildBwfArena(
       for (let z = -9.5; z <= 9.5; z += 1.0) {
         seatPositions.push({
           x: sx - side * 0.1,
-          y: sy + 0.34,
+          y: sy + 0.31,
           z,
           rotY: side > 0 ? -Math.PI / 2 : Math.PI / 2,
-          color: (Math.round(z) + t) % 3 === 0 ? 0x3b82f6 : 0x475569,
+          color: (Math.round(z) + t) % 3 === 0 ? 0x29487a : 0x3f4c61,
         });
       }
     }
   }
 
-  // Far end bleachers (+Z and -Z behind baseline)
   const endStepGeo = new THREE.BoxGeometry(13.6, 0.55, 1.1);
   disposables.push(endStepGeo);
   for (const endSign of [-1, 1] as const) {
@@ -426,20 +520,20 @@ export function buildBwfArena(
       for (let x = -6.0; x <= 6.0; x += 1.0) {
         seatPositions.push({
           x,
-          y: sy + 0.34,
+          y: sy + 0.31,
           z: sz - endSign * 0.1,
           rotY: endSign > 0 ? Math.PI : 0,
-          color: (Math.round(x) + t) % 3 === 0 ? 0x2563eb : 0x64748b,
+          color: (Math.round(x) + t) % 3 === 0 ? 0x243f6b : 0x4b586e,
         });
       }
     }
   }
 
-  const seatGeo = new THREE.BoxGeometry(0.46, 0.36, 0.42);
+  const seatGeo = buildContouredStadiumSeatGeometry();
   const seatMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.6,
-    metalness: 0.1,
+    roughness: 0.64,
+    metalness: 0.06,
   });
   const seatsInstanced = new THREE.InstancedMesh(seatGeo, seatMat, seatPositions.length);
   seatsInstanced.name = 'arena_seats_instanced';
@@ -461,14 +555,14 @@ export function buildBwfArena(
   disposables.push(seatGeo, seatMat);
   root.add(bleachersGroup);
 
-  // 7. Ceiling Steel Roof Trusses & 8 Stadium LED Light Banks (y = 11.15 - 11.5 m)
+  // 7. Ceiling Steel Roof Trusses & 8 Stadium LED Light Banks (y = 11.05 - 11.5 m)
   const ceilingGroup = new THREE.Group();
   ceilingGroup.name = 'arena_ceiling_trusses';
   const roofDeckGeo = new THREE.PlaneGeometry(hallW, hallL);
   const roofDeckMat = new THREE.MeshStandardMaterial({
     color: 0x101828,
     roughness: 0.9,
-    metalness: 0.15,
+    metalness: 0.12,
     side: THREE.DoubleSide,
   });
   const roofDeck = new THREE.Mesh(roofDeckGeo, roofDeckMat);
@@ -478,8 +572,8 @@ export function buildBwfArena(
 
   const trussMat = new THREE.MeshStandardMaterial({
     color: 0x2b3b54,
-    roughness: 0.48,
-    metalness: 0.55,
+    roughness: 0.5,
+    metalness: 0.5,
   });
   const xTrussGeo = new THREE.BoxGeometry(hallW, 0.24, 0.24);
   const zTrussGeo = new THREE.BoxGeometry(0.24, 0.22, hallL);
@@ -502,12 +596,12 @@ export function buildBwfArena(
   const ledHousingGeo = new THREE.BoxGeometry(2.8, 0.1, 0.56);
   const ledHousingMat = new THREE.MeshStandardMaterial({
     color: 0x1e293b,
-    roughness: 0.4,
-    metalness: 0.6,
+    roughness: 0.42,
+    metalness: 0.55,
   });
   const ledPanelGeo = new THREE.PlaneGeometry(2.6, 0.44);
   const ledPanelMat = new THREE.MeshBasicMaterial({
-    color: 0xfefce8,
+    color: 0xfefcf2,
     side: THREE.DoubleSide,
   });
   disposables.push(ledHousingGeo, ledHousingMat, ledPanelGeo, ledPanelMat);
@@ -530,7 +624,10 @@ export function buildBwfArena(
   // 8. Parabolic BWF Net + Folded White Top Tape
   const netData = computeParabolicNetMeshData(64);
   const netGridTex = createNetGridTexture();
-  if (netGridTex) disposables.push(netGridTex);
+  if (netGridTex) {
+    disposables.push(netGridTex);
+    anisotropicTextures.push(netGridTex);
+  }
 
   const netMeshGeo = buildBufferGeometry(netData.mesh);
   const netMeshMat = new THREE.MeshStandardMaterial({
@@ -552,7 +649,7 @@ export function buildBwfArena(
   const netTapeGeo = buildBufferGeometry(netData.tape);
   const netTapeMat = new THREE.MeshStandardMaterial({
     color: 0xf8fafc,
-    roughness: 0.55,
+    roughness: 0.58,
     side: THREE.DoubleSide,
   });
   const netTape = new THREE.Mesh(netTapeGeo, netTapeMat);
@@ -570,14 +667,14 @@ export function buildBwfArena(
   );
   const postMat = new THREE.MeshStandardMaterial({
     color: 0x334155,
-    roughness: 0.38,
-    metalness: 0.72,
+    roughness: 0.36,
+    metalness: 0.68,
   });
   const baseGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.08, 20);
   const baseMat = new THREE.MeshStandardMaterial({
     color: 0x0f172a,
     roughness: 0.65,
-    metalness: 0.4,
+    metalness: 0.38,
   });
   const serveRingGeo = new THREE.CylinderGeometry(
     BWF_COURT.NET_POST_RADIUS * 1.18,
@@ -586,10 +683,9 @@ export function buildBwfArena(
     20,
   );
   const serveRingMat = new THREE.MeshStandardMaterial({
-    color: 0xfacc15,
-    emissive: 0xca8a04,
-    emissiveIntensity: 0.45,
-    roughness: 0.4,
+    color: 0xeab308,
+    roughness: 0.45,
+    metalness: 0.12,
   });
   disposables.push(postGeo, postMat, baseGeo, baseMat, serveRingGeo, serveRingMat);
 
@@ -618,7 +714,7 @@ export function buildBwfArena(
     color: 0x22c55e,
     side: THREE.DoubleSide,
     transparent: true,
-    opacity: 0.9,
+    opacity: 0.85,
   });
   const landingMarker = new THREE.Mesh(landingGeo, landingMat);
   landingMarker.rotation.x = -Math.PI / 2;
@@ -697,6 +793,16 @@ export function buildBwfArena(
     },
     getNetMeshOpacity() {
       return netMeshMat.opacity;
+    },
+    applyQualityPreset(anisotropy: number, shadowRadius: number, maxAnisotropy = 8) {
+      const effectiveAniso = Math.max(1, Math.min(anisotropy, maxAnisotropy));
+      for (const tex of anisotropicTextures) {
+        if (tex.anisotropy !== effectiveAniso) {
+          tex.anisotropy = effectiveAniso;
+          tex.needsUpdate = true;
+        }
+      }
+      keyLight.shadow.radius = shadowRadius;
     },
     dispose() {
       scene.remove(root);

@@ -57,9 +57,9 @@ export class FirstPersonRacketViewmodel {
     this.group.visible = false;
 
     const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x0f172a,
-      roughness: 0.28,
-      metalness: 0.65,
+      color: 0x111827,
+      roughness: 0.32,
+      metalness: 0.25,
     });
     const accentMat = new THREE.MeshStandardMaterial({
       color: 0x38bdf8,
@@ -179,13 +179,13 @@ export class FirstPersonRacketViewmodel {
     this.lastScale = scale;
 
     if (state.isSweetFlash) {
-      this.stringFlashRemaining = 0.14;
+      this.stringFlashRemaining = 0;
     } else if (this.stringFlashRemaining > 0) {
-      this.stringFlashRemaining = Math.max(0, this.stringFlashRemaining - deltaSec);
+      this.stringFlashRemaining = 0;
     }
 
-    this.stringMat.color.setHex(this.stringFlashRemaining > 0 ? 0xfef08a : 0xf8fafc);
-    this.stringMat.opacity = this.stringFlashRemaining > 0 ? 0.85 : 0.42;
+    this.stringMat.color.setHex(0xf1f5f9);
+    this.stringMat.opacity = 0.4;
 
     if (state.swingTimer > 0) {
       const progress = 1 - Math.min(1, state.swingTimer / 0.22);

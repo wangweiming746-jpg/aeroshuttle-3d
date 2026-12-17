@@ -72,7 +72,6 @@ export class OfflineMatchViewport {
   private readonly shuttleDropRing: THREE.Mesh;
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
-  private hitstopRemainingSec = 0;
   private paused = false;
   private needsDeltaReset = false;
   private isTouchMode = detectTouchDevice();
@@ -116,9 +115,10 @@ export class OfflineMatchViewport {
       powerPreference: 'high-performance',
     });
     this.renderer.setSize(width, height);
+    this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.1;
     container.appendChild(this.renderer.domElement);
 
     this.inputManager = new InputManager(this.renderer.domElement);
@@ -135,6 +135,11 @@ export class OfflineMatchViewport {
     this.arena = buildBwfArena(this.scene, this.renderer);
     this.arena.setLauncherVisible(false);
     applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, this.qualityTier);
+    this.arena.applyQualityPreset(
+      initialPreset.textureAnisotropy,
+      initialPreset.shadowRadius,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
 
     this.shuttleMesh = createShuttlecockGroup({ ghost: false });
     this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
@@ -146,30 +151,46 @@ export class OfflineMatchViewport {
 
     this.avatars = {
       playerA1: createPlayerAvatar({
-        jerseyColor: 0x2563eb,
+        jerseyColor: 0x1d4ed8,
         shortsColor: 0x0f172a,
         accentColor: 0x60a5fa,
         roleTag: '你 A1',
+        teamStyle: 'blue',
+        hairStyle: 'short_headband',
+        hairColor: 0x1b2230,
+        skinTone: 0xe6b48c,
       }),
       playerA2: createPlayerAvatar({
-        jerseyColor: 0x0284c7,
+        jerseyColor: 0x0369a1,
         shortsColor: 0x0f172a,
         accentColor: 0x38bdf8,
         roleTag: 'AI隊友 A2',
+        teamStyle: 'blue',
+        hairStyle: 'short_crop',
+        hairColor: 0x26211e,
+        skinTone: 0xdeb088,
       }),
       playerB1: createPlayerAvatar({
-        jerseyColor: 0xe11d48,
+        jerseyColor: 0xbe123c,
         shortsColor: 0x1e293b,
         accentColor: 0xfb7185,
         roleTag: '對手 B1',
         jerseyNumber: '07',
+        teamStyle: 'red',
+        hairStyle: 'ponytail',
+        hairColor: 0x38241c,
+        skinTone: 0xdfa77d,
       }),
       playerB2: createPlayerAvatar({
-        jerseyColor: 0xf43f5e,
+        jerseyColor: 0xe11d48,
         shortsColor: 0x1e293b,
         accentColor: 0xfda4af,
         roleTag: '對手 B2',
         jerseyNumber: '09',
+        teamStyle: 'red',
+        hairStyle: 'swept_back',
+        hairColor: 0x2a1d17,
+        skinTone: 0xe4b087,
       }),
     };
     for (const av of Object.values(this.avatars)) {
@@ -254,7 +275,12 @@ export class OfflineMatchViewport {
   public setGraphicsQuality(tier: GraphicsQualityTier): void {
     this.qualityTier = tier;
     saveGraphicsQuality(tier);
-    applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, tier);
+    const applied = applyGraphicsQualityToRenderer(this.renderer, this.arena.keyLight, tier);
+    this.arena.applyQualityPreset(
+      applied.textureAnisotropy,
+      applied.shadowRadius,
+      this.renderer.capabilities.getMaxAnisotropy(),
+    );
   }
 
   public getGraphicsQuality(): GraphicsQualityTier {
@@ -492,26 +518,10 @@ export class OfflineMatchViewport {
       { x: _camUp.x, y: _camUp.y, z: _camUp.z },
     );
     const preset = GRAPHICS_QUALITY_PRESETS[this.qualityTier];
-    let sweetFlashThisFrame = false;
     for (const evt of this.match.consumeAudioEvents()) {
       this.spatialAudio.dispatchEvent(evt);
       if (evt.type === 'hit') {
         this.trailRenderer.notifyStrike();
-        if (evt.quality === 'sweet_spot') {
-          sweetFlashThisFrame = true;
-        }
-        const hitterSlot: PlayerSlotId =
-          this.match.getHUDState().lastHitFeedback?.hitterSlotId ??
-          (evt.pos.z < 0 ? 'playerA1' : 'playerB1');
-        this.avatars[hitterSlot]?.triggerStringFlash?.(evt.quality === 'sweet_spot');
-        if (preset.vfxEnabled) {
-          this.vfxPool.spawnHitPulse(
-            evt.pos,
-            evt.quality === 'sweet_spot',
-            evt.quality === 'frame_hit',
-            { x: 0, y: 0.14, z: evt.pos.z < 0 ? 1 : -1 },
-          );
-        }
         const isHeavyAttack =
           evt.quality === 'sweet_spot' &&
           (evt.shotCategory === 'smash' ||
@@ -519,15 +529,10 @@ export class OfflineMatchViewport {
             evt.shotCategory === 'net_kill' ||
             evt.speedMs > 55);
         if (isHeavyAttack) {
-          this.hitstopRemainingSec = 0.034; // Render-only 34 ms micro hitstop
-          this.cameraRig.triggerImpactPunch(1.0);
           void triggerHaptic('heavy');
         } else if (evt.shotCategory === 'net_drop' || evt.shotCategory === 'net_tumble') {
           void triggerHaptic('light');
         } else {
-          if (evt.quality === 'sweet_spot') {
-            this.cameraRig.triggerImpactPunch(0.5);
-          }
           void triggerHaptic('medium');
         }
       } else if (evt.type === 'squeak' && preset.vfxEnabled) {
@@ -552,7 +557,6 @@ export class OfflineMatchViewport {
     }
 
     if (hud.phase === 'HAWKEYE_REPLAY' && hud.hawkEyeReplay) {
-      this.hitstopRemainingSec = 0;
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
       this.assistVisuals.hideAll();
@@ -584,32 +588,25 @@ export class OfflineMatchViewport {
       const roster = this.match.getRosterPlayers();
       const activeSet = new Set(roster.map((r) => r.slot));
 
-      if (this.hitstopRemainingSec > 0) {
-        this.hitstopRemainingSec = Math.max(0, this.hitstopRemainingSec - deltaSec);
-      }
-      const inHitstop = this.hitstopRemainingSec > 0;
-
       const isFpv = this.cameraRig.getMode() === 'first_person';
       for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         this.avatars[slot].setFirstPersonVisibility?.(isFpv && slot === 'playerA1');
         this.avatars[slot].root.visible = activeSet.has(slot) && !(isFpv && slot === 'playerA1');
       }
-      if (!inHitstop) {
-        for (const entry of roster) {
-          this.avatars[entry.slot].update(entry.state, deltaSec, {
-            shuttlePos: shuttle.position,
-            roleBadge: entry.roleBadge,
-            holdShotCategory: entry.slot === 'playerA1' ? hud.holdShotCategory : null,
-            lastShotCategory:
-              hud.lastHitFeedback?.hitterSlotId === entry.slot
-                ? hud.lastHitFeedback.shotCategory
-                : undefined,
-          });
-        }
-
-        this.shuttleMesh.position.set(shuttle.position.x, shuttle.position.y, shuttle.position.z);
-        applyShuttleOrientation(this.shuttleMesh, shuttle.noseAxis, this.match.getAxialSpinAngle());
+      for (const entry of roster) {
+        this.avatars[entry.slot].update(entry.state, deltaSec, {
+          shuttlePos: shuttle.position,
+          roleBadge: entry.roleBadge,
+          holdShotCategory: entry.slot === 'playerA1' ? hud.holdShotCategory : null,
+          lastShotCategory:
+            hud.lastHitFeedback?.hitterSlotId === entry.slot
+              ? hud.lastHitFeedback.shotCategory
+              : undefined,
+        });
       }
+
+      this.shuttleMesh.position.set(shuttle.position.x, shuttle.position.y, shuttle.position.z);
+      applyShuttleOrientation(this.shuttleMesh, shuttle.noseAxis, this.match.getAxialSpinAngle());
 
       this.shuttleDropRing.position.set(shuttle.position.x, 0.005, shuttle.position.z);
       const dropScale = Math.max(0.65, 1.4 - shuttle.position.y * 0.16);
@@ -666,7 +663,7 @@ export class OfflineMatchViewport {
         isCharging: hud.isHoldingSwing,
         chargeLevel: hud.holdChargeRatio,
         swingTimer: updatedHuman.swingTimer,
-        isSweetFlash: sweetFlashThisFrame,
+        isSweetFlash: false,
       });
 
       this.cameraRig.updateSmart(deltaSec, {

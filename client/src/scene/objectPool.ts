@@ -84,11 +84,6 @@ export class ObjectPool<T> {
   }
 }
 
-const _swingNorm = new THREE.Vector3();
-const _zUnit = new THREE.Vector3(0, 0, 1);
-const _tangentA = new THREE.Vector3();
-const _tangentB = new THREE.Vector3();
-
 interface RingVfxSlot {
   mesh: THREE.Mesh;
   mat: THREE.MeshBasicMaterial;
@@ -188,71 +183,22 @@ export class ImpactVfxPool {
   }
 
   public spawnHitPulse(
-    pos: Vec3,
-    isSweetSpot: boolean,
-    isFrame: boolean,
-    swingNormal?: Vec3,
+    _pos: Vec3,
+    _isSweetSpot: boolean,
+    _isFrame: boolean,
+    _swingNormal?: Vec3,
   ): void {
-    if (swingNormal && Math.hypot(swingNormal.x, swingNormal.y, swingNormal.z) > 1e-4) {
-      _swingNorm.set(swingNormal.x, swingNormal.y, swingNormal.z).normalize();
-    } else {
-      _swingNorm.set(0, 0, pos.z < 0 ? 1 : -1);
-    }
-
-    const { item } = this.impactPool.acquire();
-    item.ageSec = 0;
-    item.durationSec = 0.16; // crisp 160 ms expansion & fade
-    item.startScale = 0.48;
-    item.endScale = isSweetSpot ? 2.85 : 1.7;
-    item.alignedToSwing = true;
-    item.mat.color.setHex(isFrame ? 0xef4444 : isSweetSpot ? 0xf59e0b : 0xf8fafc);
-    item.mat.opacity = isSweetSpot ? 0.95 : 0.8;
-    item.mesh.position.set(pos.x, Math.max(0.05, pos.y), pos.z);
-    item.mesh.quaternion.setFromUnitVectors(_zUnit, _swingNorm);
-    item.mesh.scale.setScalar(item.startScale);
-    item.mesh.visible = true;
-
-    // 8-14 directional sparks bursting along swing direction
-    if (!isFrame) {
-      _tangentA.set(1, 0, 0);
-      if (Math.abs(_swingNorm.dot(_tangentA)) > 0.9) {
-        _tangentA.set(0, 1, 0);
-      }
-      _tangentA.crossVectors(_swingNorm, _tangentA).normalize();
-      _tangentB.crossVectors(_swingNorm, _tangentA).normalize();
-
-      const sparkCount = isSweetSpot ? 14 : 8;
-      for (let i = 0; i < sparkCount; i++) {
-        const { item: sp } = this.sparkPool.acquire();
-        const angle = (i / sparkCount) * Math.PI * 2 + 0.18;
-        const speed = (isSweetSpot ? 3.2 : 2.1) + (i % 3) * 0.85;
-        const fwdBias = isSweetSpot ? 1.8 : 1.0;
-        const c = Math.cos(angle);
-        const s = Math.sin(angle);
-        sp.ageSec = 0;
-        sp.durationSec = 0.18;
-        sp.mat.color.setHex(isSweetSpot ? (i % 2 === 0 ? 0xfef08a : 0xf97316) : 0xe2e8f0);
-        sp.mat.opacity = isSweetSpot ? 0.96 : 0.78;
-        sp.vel.set(
-          _tangentA.x * c * speed + _tangentB.x * s * speed + _swingNorm.x * fwdBias,
-          _tangentA.y * c * speed + _tangentB.y * s * speed + _swingNorm.y * fwdBias + 0.55,
-          _tangentA.z * c * speed + _tangentB.z * s * speed + _swingNorm.z * fwdBias,
-        );
-        sp.mesh.position.set(pos.x, Math.max(0.08, pos.y), pos.z);
-        sp.mesh.scale.setScalar(isSweetSpot ? 1.15 : 0.85);
-        sp.mesh.visible = true;
-      }
-    }
+    // M7.6 Realism: No anime shockwave rings or golden starburst sparks on racket impact
   }
 
   public spawnGroundRipple(pos: Vec3, inBounds: boolean): void {
     const { item } = this.ripplePool.acquire();
     item.ageSec = 0;
-    item.durationSec = 0.45;
-    item.startScale = 0.35;
-    item.endScale = 2.5;
+    item.durationSec = 0.38;
+    item.startScale = 0.32;
+    item.endScale = 1.45;
     item.mat.color.setHex(inBounds ? 0x4ade80 : 0xf87171);
-    item.mat.opacity = 0.88;
+    item.mat.opacity = 0.48;
     item.mesh.position.set(pos.x, 0.014, pos.z);
     item.mesh.scale.setScalar(item.startScale);
     item.mesh.visible = true;

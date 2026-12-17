@@ -22,26 +22,9 @@ export interface TrailRenderOptions {
   shotTint?: TrailShotTint;
 }
 
-function resolveTrailRgb(speed: number, tint: TrailShotTint): [number, number, number] {
-  if (tint === 'smash') {
-    return speed >= 45 ? [1.0, 0.78, 0.14] : [1.0, 0.48, 0.12];
-  }
-  if (tint === 'clear') {
-    return [0.26, 0.82, 1.0];
-  }
-  if (tint === 'net') {
-    return [0.95, 0.98, 1.0];
-  }
-  if (speed >= 60) {
-    return [0.98, 0.32, 0.25];
-  }
-  if (speed >= 25) {
-    return [0.98, 0.72, 0.18];
-  }
-  if (speed >= 12) {
-    return [0.2, 0.88, 0.56];
-  }
-  return [0.22, 0.82, 0.98];
+function resolveTrailRgb(_speed: number, _tint: TrailShotTint): [number, number, number] {
+  // M7.6 Realism: clean translucent white aerodynamic wake across all shots (zero anime energy ribbons)
+  return [0.96, 0.98, 1.0];
 }
 
 const _segTangent = new THREE.Vector3();
@@ -232,8 +215,8 @@ export class TrailRenderer {
         }
 
         const tHead = count / Math.max(1, Math.min(spanCount, MAX_RIBBON_SAMPLES) - 1);
-        const halfWidth = (0.002 + (0.022 - 0.002) * tHead) * 0.5;
-        const alpha = 0.55 * tHead;
+        const halfWidth = (0.0018 + (0.014 - 0.0018) * tHead) * 0.5;
+        const alpha = 0.36 * tHead;
         const [r, g, b] = resolveTrailRgb(pt.speed, tint);
 
         const vBasePos = count * 6;

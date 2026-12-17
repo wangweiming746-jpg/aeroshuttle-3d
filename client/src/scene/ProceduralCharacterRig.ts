@@ -8,12 +8,18 @@ import {
 import * as THREE from 'three';
 import { solveTwoBoneIK, type TwoBoneIKResult } from './ikSolver.js';
 
+export type AthleteHairStyle = 'short_headband' | 'short_crop' | 'ponytail' | 'swept_back';
+
 export interface PlayerAvatarPalette {
   jerseyColor: number;
   shortsColor: number;
   accentColor: number;
   roleTag?: string;
   jerseyNumber?: string;
+  skinTone?: number;
+  hairColor?: number;
+  hairStyle?: AthleteHairStyle;
+  teamStyle?: 'blue' | 'red';
 }
 
 export interface AvatarUpdateContext {
@@ -23,19 +29,31 @@ export interface AvatarUpdateContext {
   lastShotCategory?: ShotCategory;
 }
 
+export interface AvatarDiagnostics {
+  heightM: number;
+  contactShadowOpacity: number;
+  contactShadowScale: number;
+  torsoPitch: number;
+  torsoYaw: number;
+  torsoRoll: number;
+  pronationRoll: number;
+  meshCount: number;
+}
+
 export interface PlayerAvatar {
   root: THREE.Group;
   update: (player: PlayerState, deltaSec: number, context?: AvatarUpdateContext) => void;
   setFirstPersonVisibility?: (enabled: boolean) => void;
   isHeadAndTorsoVisible?: () => boolean;
   triggerStringFlash?: (isSweetSpot?: boolean) => void;
+  getDiagnostics?: () => AvatarDiagnostics;
   dispose: () => void;
 }
 
 export const RIG_CONSTANTS = {
-  THIGH_LEN: 0.4,
-  SHIN_LEN: 0.4,
-  UPPER_ARM_LEN: 0.27,
+  THIGH_LEN: 0.43,
+  SHIN_LEN: 0.43,
+  UPPER_ARM_LEN: 0.29,
   FOREARM_LEN: 0.27,
   SHOE_HEIGHT: 0.08,
   SHOE_SOLE_OFFSET_Y: 0.04,
@@ -48,58 +66,85 @@ export interface FootIKGroundSample {
   leftSoleY: number;
   rightSoleY: number;
   stanceSoleY: number;
+  leftPitchRad: number;
+  rightPitchRad: number;
+}
+
+function clamp(v: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, v));
+}
+
+function lerp(a: number, b: number, t: number): number {
+  return a + (b - a) * t;
 }
 
 /**
  * Pure Foot IK evaluation helper shared between ProceduralCharacterRig and unit tests.
- * Verifies sole Y contact at y = 0 for grounded stance/running/split-step/lunge frames.
+ * Verifies sole Y contact at y = 0 (< 0.002 m error) for grounded stance/running/split-step/lunge frames.
  */
 export function evaluateFootIKGroundContact(
   player: PlayerState,
   stridePhase = 0,
   landingCompress = 0,
 ): FootIKGroundSample {
-  let hipY = 0.84 - landingCompress * 0.14;
+  let hipY = 0.87 - landingCompress * 0.14;
   if (player.action === 'dive') {
-    hipY = 0.44;
+    hipY = 0.45;
   } else if (player.action === 'lunge') {
-    hipY = 0.62;
+    hipY = 0.61;
   } else if (player.splitStepBoostRemaining > 0) {
-    hipY = 0.76;
+    hipY = 0.77;
   }
 
   const horizSpeed = Math.hypot(player.velocity.x, player.velocity.z);
-  const footBaseY = player.isAirborne ? 0.14 : RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y;
-  const strideLen = Math.min(0.32, horizSpeed * 0.06);
-  const liftWeight = Math.min(1, horizSpeed * 0.3);
-  const stepLiftL = player.isAirborne ? 0.06 : Math.max(0, Math.sin(stridePhase)) * 0.12 * liftWeight;
-  const stepLiftR = player.isAirborne ? 0.1 : Math.max(0, -Math.sin(stridePhase)) * 0.12 * liftWeight;
+  const footBaseY = player.isAirborne ? 0.15 : RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y;
+  const strideLen = Math.min(0.36, horizSpeed * 0.068);
+  const liftWeight = Math.min(1, horizSpeed * 0.34);
+  const sSin = Math.sin(stridePhase);
+  const scissorSwap = player.isAirborne ? Math.sin(Math.min(1, player.position.y * 0.9) * Math.PI * 0.5) * 0.16 : 0;
 
+  const stepLiftL = player.isAirborne ? 0.07 : Math.max(0, sSin) * 0.135 * liftWeight;
+  const stepLiftR = player.isAirborne ? 0.11 : Math.max(0, -sSin) * 0.135 * liftWeight;
+
+  // Athletic staggered ready stance
   let leftFootTarget: Vec3 = {
-    x: 0.13,
+    x: 0.15,
     y: footBaseY + stepLiftL,
-    z: Math.sin(stridePhase) * strideLen,
+    z: sSin * strideLen - 0.04 - scissorSwap,
   };
   let rightFootTarget: Vec3 = {
-    x: -0.13,
+    x: -0.15,
     y: footBaseY + stepLiftR,
-    z: -Math.sin(stridePhase) * strideLen,
+    z: -sSin * strideLen + 0.05 + scissorSwap,
   };
 
+  let leftPitchRad = player.isAirborne ? 0.22 : clamp(-sSin * 0.24 * liftWeight, -0.22, 0.24);
+  let rightPitchRad = player.isAirborne ? 0.26 : clamp(sSin * 0.24 * liftWeight, -0.22, 0.24);
+
   if (player.action === 'lunge') {
-    leftFootTarget = { x: 0.14, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: -0.34 };
-    rightFootTarget = { x: -0.15, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: 0.42 };
+    // Authentic racket-side forward diagonal lunge with rear trailing foot plant
+    leftFootTarget = { x: 0.18, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: -0.42 };
+    rightFootTarget = { x: -0.19, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: 0.46 };
+    leftPitchRad = 0.26;
+    rightPitchRad = -0.06;
   } else if (player.action === 'dive') {
-    leftFootTarget = { x: 0.14, y: 0.18, z: -0.55 };
-    rightFootTarget = { x: -0.14, y: 0.16, z: -0.42 };
+    leftFootTarget = { x: 0.16, y: 0.18, z: -0.58 };
+    rightFootTarget = { x: -0.16, y: 0.16, z: -0.44 };
+    leftPitchRad = 0.35;
+    rightPitchRad = 0.3;
   } else if (player.splitStepBoostRemaining > 0) {
-    leftFootTarget = { x: 0.21, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: 0.08 };
-    rightFootTarget = { x: -0.21, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y, z: -0.06 };
+    // Crisp wide split-step landing cushion
+    const splitDrop = Math.min(1, player.splitStepBoostRemaining / 0.28);
+    const bounceY = Math.sin(splitDrop * Math.PI) * 0.012;
+    leftFootTarget = { x: 0.24, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y + bounceY * 0.1, z: -0.07 };
+    rightFootTarget = { x: -0.24, y: RIG_CONSTANTS.SHOE_SOLE_OFFSET_Y + bounceY * 0.1, z: 0.08 };
+    leftPitchRad = 0.08;
+    rightPitchRad = 0.08;
   }
 
   const leftHipRoot: Vec3 = { x: 0.11, y: hipY - 0.04, z: 0 };
   const rightHipRoot: Vec3 = { x: -0.11, y: hipY - 0.04, z: 0 };
-  const kneePole: Vec3 = { x: 0, y: 0.2, z: 1 };
+  const kneePole: Vec3 = { x: 0, y: 0.22, z: 1 };
 
   const ikLeft = solveTwoBoneIK(
     leftHipRoot,
@@ -127,6 +172,8 @@ export function evaluateFootIKGroundContact(
     leftSoleY,
     rightSoleY,
     stanceSoleY,
+    leftPitchRad,
+    rightPitchRad,
   };
 }
 
@@ -153,6 +200,117 @@ function placeSegment(
   }
 }
 
+function resolveColorHex(c: number): string {
+  return `#${c.toString(16).padStart(6, '0')}`;
+}
+
+function createJerseyFabricTexture(
+  jerseyColor: number,
+  accentColor: number,
+  jerseyNumber: string,
+): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 512;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const baseHex = resolveColorHex(jerseyColor);
+  const accentHex = resolveColorHex(accentColor);
+
+  ctx.fillStyle = baseHex;
+  ctx.fillRect(0, 0, 512, 512);
+
+  // Subtle athletic micro-mesh knit weave
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.035)';
+  for (let y = 0; y < 512; y += 6) {
+    ctx.fillRect(0, y, 512, 2);
+  }
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.05)';
+  for (let x = 0; x < 512; x += 6) {
+    ctx.fillRect(x, 0, 2, 512);
+  }
+
+  // Subtle BWF shoulder/side seam athletic paneling (Lathe UV wraps u=0..1 around torso)
+  ctx.fillStyle = accentHex;
+  ctx.globalAlpha = 0.85;
+  ctx.fillRect(96, 0, 34, 410);
+  ctx.fillRect(382, 0, 34, 410);
+  // Subtle diagonal tournament chest sash
+  ctx.beginPath();
+  ctx.moveTo(190, 95);
+  ctx.lineTo(322, 165);
+  ctx.lineTo(322, 200);
+  ctx.lineTo(190, 130);
+  ctx.closePath();
+  ctx.fill();
+  ctx.globalAlpha = 1.0;
+
+  // Fine piping along side panels
+  ctx.fillStyle = 'rgba(248, 250, 252, 0.65)';
+  ctx.fillRect(94, 0, 3, 420);
+  ctx.fillRect(415, 0, 3, 420);
+
+  // Crisp back jersey number (Lathe u=0.5 faces back -Z or +Z depending on orientation; keep clean badge below)
+  void jerseyNumber;
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createGripWrapTexture(baseColor: number): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 256;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = resolveColorHex(baseColor);
+  ctx.fillRect(0, 0, 128, 256);
+
+  // Diagonal overgrip spiral seams
+  ctx.strokeStyle = 'rgba(15, 23, 42, 0.16)';
+  ctx.lineWidth = 3;
+  for (let y = -128; y < 384; y += 28) {
+    ctx.beginPath();
+    ctx.moveTo(0, y);
+    ctx.lineTo(128, y + 64);
+    ctx.stroke();
+  }
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.wrapS = THREE.RepeatWrapping;
+  tex.wrapT = THREE.RepeatWrapping;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function createContactShadowTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  const grad = ctx.createRadialGradient(64, 64, 8, 64, 64, 62);
+  grad.addColorStop(0, 'rgba(6, 10, 18, 0.85)');
+  grad.addColorStop(0.5, 'rgba(8, 12, 22, 0.48)');
+  grad.addColorStop(0.82, 'rgba(10, 15, 26, 0.14)');
+  grad.addColorStop(1, 'rgba(10, 15, 26, 0)');
+  ctx.fillStyle = grad;
+  ctx.fillRect(0, 0, 128, 128);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function drawBadgeTexture(
   canvas: HTMLCanvasElement,
   tagText: string,
@@ -170,18 +328,18 @@ function drawBadgeTexture(
         ? `${tagText} · 接發`
         : tagText;
 
-  ctx.fillStyle = 'rgba(15, 23, 42, 0.86)';
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.82)';
   ctx.beginPath();
   ctx.roundRect(4, 6, canvas.width - 8, canvas.height - 12, 16);
   ctx.fill();
 
-  ctx.lineWidth = roleBadge !== 'none' ? 3.5 : 2;
+  ctx.lineWidth = roleBadge !== 'none' ? 3 : 1.75;
   ctx.strokeStyle =
     roleBadge === 'server' ? '#facc15' : roleBadge === 'receiver' ? '#38bdf8' : teamHex;
   ctx.stroke();
 
   ctx.fillStyle = '#f8fafc';
-  ctx.font = 'bold 22px system-ui, -apple-system, sans-serif';
+  ctx.font = 'bold 21px system-ui, -apple-system, sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
   ctx.fillText(label, canvas.width / 2, canvas.height / 2 + 1);
@@ -200,6 +358,7 @@ const CLEAR_LIFT_CATEGORIES: ReadonlySet<ShotCategory> = new Set([
   'clear',
   'lift',
   'high_serve',
+  'attacking_clear',
 ]);
 
 function createIsometricStringTexture(): THREE.CanvasTexture | null {
@@ -210,9 +369,9 @@ function createIsometricStringTexture(): THREE.CanvasTexture | null {
   const ctx = canvas.getContext('2d');
   if (!ctx) return null;
   ctx.clearRect(0, 0, 128, 128);
-  ctx.strokeStyle = 'rgba(241, 245, 249, 0.72)';
-  ctx.lineWidth = 2;
-  for (let p = 8; p <= 120; p += 11) {
+  ctx.strokeStyle = 'rgba(236, 240, 245, 0.68)';
+  ctx.lineWidth = 1.6;
+  for (let p = 8; p <= 120; p += 10) {
     ctx.beginPath();
     ctx.moveTo(p, 4);
     ctx.lineTo(p, 124);
@@ -228,124 +387,71 @@ function createIsometricStringTexture(): THREE.CanvasTexture | null {
 }
 
 function buildIsometricRacketHeadGeometry(): THREE.BufferGeometry {
-  // Flatten-oval Isometric head frame around (0, 0) in X-Y plane
   const points: THREE.Vector3[] = [];
-  const segs = 32;
+  const segs = 36;
   for (let i = 0; i <= segs; i++) {
     const a = (i / segs) * Math.PI * 2;
     const xRaw = Math.cos(a) * 0.104;
     const yRaw = Math.sin(a) * 0.132;
-    // Slight isometric top-corner squaring for realistic modern badminton frame silhouette
     const isoFlatten = yRaw > 0.08 ? 1 - (yRaw - 0.08) * 1.4 : 1;
     points.push(new THREE.Vector3(xRaw * (0.94 + 0.06 * isoFlatten), yRaw, 0));
   }
   const curve = new THREE.CatmullRomCurve3(points, true);
-  return new THREE.TubeGeometry(curve, 36, 0.0068, 8, true);
+  return new THREE.TubeGeometry(curve, 40, 0.0062, 10, true);
+}
+
+function buildAnatomicalLimbGeometry(
+  topRadius: number,
+  midRadius: number,
+  bottomRadius: number,
+  length: number,
+  radialSegs = 16,
+): THREE.BufferGeometry {
+  const half = length * 0.5;
+  const profile = [
+    new THREE.Vector2(0.001, -half),
+    new THREE.Vector2(bottomRadius * 0.85, -half + length * 0.04),
+    new THREE.Vector2(bottomRadius, -half + length * 0.18),
+    new THREE.Vector2(midRadius, -half + length * 0.62),
+    new THREE.Vector2(topRadius, half - length * 0.14),
+    new THREE.Vector2(topRadius * 0.85, half - length * 0.03),
+    new THREE.Vector2(0.001, half),
+  ];
+  return new THREE.LatheGeometry(profile, radialSegs);
+}
+
+function resolveTeamDefaults(palette: PlayerAvatarPalette): {
+  teamStyle: 'blue' | 'red';
+  hairStyle: AthleteHairStyle;
+  hairColor: number;
+  skinTone: number;
+} {
+  const teamStyle: 'blue' | 'red' =
+    palette.teamStyle ?? ((palette.jerseyColor & 0xff) > ((palette.jerseyColor >> 16) & 0xff) ? 'blue' : 'red');
+
+  const hairStyle: AthleteHairStyle =
+    palette.hairStyle ?? (teamStyle === 'blue' ? 'short_headband' : 'ponytail');
+  const hairColor = palette.hairColor ?? (teamStyle === 'blue' ? 0x1b2230 : 0x3b261d);
+  const skinTone = palette.skinTone ?? (teamStyle === 'blue' ? 0xe5b288 : 0xdba479);
+
+  return { teamStyle, hairStyle, hairColor, skinTone };
 }
 
 export function createProceduralCharacterRig(palette: PlayerAvatarPalette): PlayerAvatar {
   const root = new THREE.Group();
+  root.name = 'athlete_root';
   const skeletonGroup = new THREE.Group();
+  skeletonGroup.name = 'athlete_skeleton';
   root.add(skeletonGroup);
 
   const disposables: Array<{ dispose: () => void }> = [];
-  const makeMat = (color: number, roughness = 0.6, metalness = 0.05) => {
+  const makeMat = (color: number, roughness: number, metalness: number) => {
     const m = new THREE.MeshStandardMaterial({ color, roughness, metalness });
     disposables.push(m);
     return m;
   };
 
-  const skinMat = makeMat(0xf1c27d, 0.68);
-  const hairMat = makeMat(0x1e293b, 0.85, 0.02);
-  const headbandMat = makeMat(palette.accentColor, 0.55, 0.05);
-  const jerseyMat = makeMat(palette.jerseyColor, 0.48, 0.06);
-  const shortsMat = makeMat(palette.shortsColor, 0.64);
-  const shoeUpperMat = makeMat(palette.accentColor, 0.42, 0.08);
-  const shoeSoleMat = makeMat(0xf8fafc, 0.72, 0.02);
-  const shoeTreadMat = makeMat(0xd97706, 0.78, 0.04);
-  const wristBandMat = makeMat(0xf8fafc, 0.78, 0.02);
-  const racketMat = makeMat(0x0f172a, 0.3, 0.72);
-  const tJointMat = makeMat(palette.accentColor, 0.35, 0.55);
-  const gripMat = makeMat(0xf8fafc, 0.82, 0.02);
-  const gripTrimMat = makeMat(palette.accentColor, 0.6, 0.15);
-  const rimShoulderMat = new THREE.MeshStandardMaterial({
-    color: palette.accentColor,
-    roughness: 0.4,
-    metalness: 0.1,
-    emissive: palette.accentColor,
-    emissiveIntensity: 0.18,
-  });
-  disposables.push(rimShoulderMat);
-
-  const stringTex = createIsometricStringTexture();
-  if (stringTex) disposables.push(stringTex);
-  const stringMat = new THREE.MeshBasicMaterial({
-    color: 0xf1f5f9,
-    transparent: true,
-    opacity: 0.52,
-    side: THREE.DoubleSide,
-    depthWrite: false,
-    ...(stringTex ? { map: stringTex } : {}),
-  });
-  disposables.push(stringMat);
-
-  // Pelvis -> Spine/Chest (Torso Twist) -> Neck & HeadGroup
-  const pelvisGroup = new THREE.Group();
-  const torsoTwistGroup = new THREE.Group();
-  const bodyGeoGroup = new THREE.Group();
-  const headGroup = new THREE.Group();
-  skeletonGroup.add(pelvisGroup);
-  pelvisGroup.add(torsoTwistGroup);
-  torsoTwistGroup.add(bodyGeoGroup);
-  torsoTwistGroup.add(headGroup);
-
-  const hipGeo = new THREE.CapsuleGeometry(0.115, 0.14, 6, 12);
-  hipGeo.rotateZ(Math.PI / 2);
-  const hips = new THREE.Mesh(hipGeo, shortsMat);
-  hips.castShadow = true;
-  pelvisGroup.add(hips);
-  disposables.push(hipGeo);
-
-  // Athletic V-tapered Lathe torso profile
-  const torsoProfile = [
-    new THREE.Vector2(0.01, 0.04),
-    new THREE.Vector2(0.145, 0.08),
-    new THREE.Vector2(0.155, 0.22),
-    new THREE.Vector2(0.188, 0.41),
-    new THREE.Vector2(0.175, 0.51),
-    new THREE.Vector2(0.075, 0.56),
-    new THREE.Vector2(0.01, 0.57),
-  ];
-  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 16);
-  torsoGeo.scale(1.06, 1.0, 0.68);
-  const torso = new THREE.Mesh(torsoGeo, jerseyMat);
-  torso.castShadow = true;
-  bodyGeoGroup.add(torso);
-  disposables.push(torsoGeo);
-
-  const collarGeo = new THREE.TorusGeometry(0.078, 0.018, 8, 18);
-  collarGeo.rotateX(Math.PI / 2);
-  const collar = new THREE.Mesh(collarGeo, rimShoulderMat);
-  collar.position.y = 0.55;
-  bodyGeoGroup.add(collar);
-  disposables.push(collarGeo);
-
-  const accentStripeGeo = new THREE.BoxGeometry(0.36, 0.048, 0.225);
-  const accentStripe = new THREE.Mesh(accentStripeGeo, rimShoulderMat);
-  accentStripe.position.y = 0.42;
-  bodyGeoGroup.add(accentStripe);
-  disposables.push(accentStripeGeo);
-
-  // Contrasting shoulder panels & back jersey number patch
-  const shoulderPadGeo = new THREE.BoxGeometry(0.08, 0.042, 0.145);
-  for (const sSign of [-1, 1] as const) {
-    const pad = new THREE.Mesh(shoulderPadGeo, rimShoulderMat);
-    pad.position.set(sSign * 0.17, 0.495, 0);
-    pad.rotation.z = -sSign * 0.22;
-    bodyGeoGroup.add(pad);
-  }
-  disposables.push(shoulderPadGeo);
-
+  const defaults = resolveTeamDefaults(palette);
   const jerseyNumText =
     palette.jerseyNumber ??
     (palette.roleTag?.includes('A2')
@@ -355,6 +461,124 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         : palette.roleTag?.includes('B2')
           ? '09'
           : '01');
+
+  const jerseyTex = createJerseyFabricTexture(palette.jerseyColor, palette.accentColor, jerseyNumText);
+  if (jerseyTex) disposables.push(jerseyTex);
+  const gripTex = createGripWrapTexture(0xf4f4f0);
+  if (gripTex) disposables.push(gripTex);
+
+  // Calibrated realistic PBR materials (zero cartoon emissive glow)
+  const skinMat = makeMat(defaults.skinTone, 0.58, 0.0);
+  const hairMat = makeMat(defaults.hairColor, 0.72, 0.04);
+  const headbandMat = makeMat(palette.accentColor, 0.84, 0.0);
+  const jerseyMat = new THREE.MeshStandardMaterial({
+    color: jerseyTex ? 0xffffff : palette.jerseyColor,
+    roughness: 0.85,
+    metalness: 0.0,
+    ...(jerseyTex ? { map: jerseyTex } : {}),
+  });
+  disposables.push(jerseyMat);
+  const collarTrimMat = makeMat(palette.accentColor, 0.84, 0.0);
+  const shortsMat = makeMat(palette.shortsColor, 0.85, 0.0);
+  const sockMat = makeMat(0xf1f5f9, 0.86, 0.0);
+  const shoeUpperMat = makeMat(palette.accentColor, 0.55, 0.05);
+  const shoeCounterMat = makeMat(0xf8fafc, 0.58, 0.04);
+  const shoeMidsoleMat = makeMat(0xf8fafc, 0.74, 0.0);
+  const shoeOutsoleMat = makeMat(0xc89b63, 0.82, 0.0);
+  const wristBandMat = makeMat(0xf1f5f9, 0.86, 0.0);
+  const racketMat = makeMat(0x111827, 0.32, 0.25);
+  const tJointMat = makeMat(palette.accentColor, 0.34, 0.25);
+  const gripMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.86,
+    metalness: 0.0,
+    ...(gripTex ? { map: gripTex } : {}),
+  });
+  disposables.push(gripMat);
+  const gripTrimMat = makeMat(palette.accentColor, 0.72, 0.04);
+
+  const stringTex = createIsometricStringTexture();
+  if (stringTex) disposables.push(stringTex);
+  const stringMat = new THREE.MeshBasicMaterial({
+    color: 0xf1f5f9,
+    transparent: true,
+    opacity: 0.4,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    ...(stringTex ? { map: stringTex } : {}),
+  });
+  disposables.push(stringMat);
+
+  // Pelvis -> Spine/Chest (Torso Twist) -> Neck & Head
+  const pelvisGroup = new THREE.Group();
+  pelvisGroup.name = 'athlete_pelvis';
+  const torsoTwistGroup = new THREE.Group();
+  torsoTwistGroup.name = 'athlete_torso_twist';
+  const jerseyGroup = new THREE.Group();
+  jerseyGroup.name = 'athlete_jersey';
+  const shortsGroup = new THREE.Group();
+  shortsGroup.name = 'athlete_shorts';
+  const headGroup = new THREE.Group();
+  headGroup.name = 'athlete_head';
+  skeletonGroup.add(pelvisGroup);
+  pelvisGroup.add(shortsGroup, torsoTwistGroup);
+  torsoTwistGroup.add(jerseyGroup, headGroup);
+
+  // Sculpted athletic hips & shorts pelvis contour
+  const pelvisProfile = [
+    new THREE.Vector2(0.01, -0.05),
+    new THREE.Vector2(0.145, -0.02),
+    new THREE.Vector2(0.155, 0.05),
+    new THREE.Vector2(0.142, 0.10),
+    new THREE.Vector2(0.01, 0.11),
+  ];
+  const pelvisGeo = new THREE.LatheGeometry(pelvisProfile, 20);
+  pelvisGeo.scale(1.06, 1.0, 0.74);
+  const hips = new THREE.Mesh(pelvisGeo, shortsMat);
+  hips.castShadow = true;
+  hips.receiveShadow = true;
+  shortsGroup.add(hips);
+  disposables.push(pelvisGeo);
+
+  // Sculpted athletic V-tapered torso (~1.76 m athlete height overall)
+  const torsoProfile = [
+    new THREE.Vector2(0.01, 0.02),
+    new THREE.Vector2(0.142, 0.06),
+    new THREE.Vector2(0.136, 0.16), // athletic waist taper
+    new THREE.Vector2(0.168, 0.30), // lats & ribcage
+    new THREE.Vector2(0.196, 0.44), // broad chest/shoulders
+    new THREE.Vector2(0.184, 0.52), // upper traps
+    new THREE.Vector2(0.072, 0.58), // collar opening
+    new THREE.Vector2(0.01, 0.59),
+  ];
+  const torsoGeo = new THREE.LatheGeometry(torsoProfile, 24);
+  torsoGeo.scale(1.07, 1.0, 0.68);
+  const torso = new THREE.Mesh(torsoGeo, jerseyMat);
+  torso.castShadow = true;
+  torso.receiveShadow = true;
+  jerseyGroup.add(torso);
+  disposables.push(torsoGeo);
+
+  // V-neck collar rib trim
+  const collarGeo = new THREE.TorusGeometry(0.074, 0.013, 10, 22);
+  collarGeo.rotateX(Math.PI / 2 - 0.12);
+  const collar = new THREE.Mesh(collarGeo, collarTrimMat);
+  collar.position.set(0, 0.568, 0.008);
+  jerseyGroup.add(collar);
+  disposables.push(collarGeo);
+
+  // Smooth shoulder deltoid cap transition sleeves
+  const sleeveGeo = buildAnatomicalLimbGeometry(0.068, 0.062, 0.056, 0.14, 16);
+  for (const sSign of [-1, 1] as const) {
+    const sleeve = new THREE.Mesh(sleeveGeo, jerseyMat);
+    sleeve.position.set(sSign * 0.215, 0.475, 0);
+    sleeve.rotation.z = sSign * 0.45;
+    sleeve.castShadow = true;
+    jerseyGroup.add(sleeve);
+  }
+  disposables.push(sleeveGeo);
+
+  // Crisp back jersey number
   if (typeof document !== 'undefined') {
     const numCanvas = document.createElement('canvas');
     numCanvas.width = 128;
@@ -362,144 +586,268 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     const nctx = numCanvas.getContext('2d');
     if (nctx) {
       nctx.clearRect(0, 0, 128, 128);
-      nctx.fillStyle = '#ffffff';
-      nctx.font = 'bold 76px "Segoe UI", sans-serif';
+      nctx.fillStyle = '#f8fafc';
+      nctx.font = 'bold 74px "Segoe UI", system-ui, sans-serif';
       nctx.textAlign = 'center';
       nctx.textBaseline = 'middle';
       nctx.fillText(jerseyNumText, 64, 64);
       const numTex = new THREE.CanvasTexture(numCanvas);
       numTex.colorSpace = THREE.SRGBColorSpace;
-      const numGeo = new THREE.PlaneGeometry(0.17, 0.17);
+      const numGeo = new THREE.PlaneGeometry(0.16, 0.16);
       const numMat = new THREE.MeshBasicMaterial({
         map: numTex,
         transparent: true,
         depthWrite: false,
       });
       const numMesh = new THREE.Mesh(numGeo, numMat);
-      numMesh.position.set(0, 0.31, -0.116);
+      numMesh.position.set(0, 0.34, -0.125);
       numMesh.rotation.y = Math.PI;
-      bodyGeoGroup.add(numMesh);
+      jerseyGroup.add(numMesh);
       disposables.push(numTex, numGeo, numMat);
     }
   }
 
-  const neckGeo = new THREE.CylinderGeometry(0.052, 0.06, 0.1, 10);
+  // Tapered anatomical neck & contoured head (top of hair at y ~ 1.76 m)
+  const neckGeo = buildAnatomicalLimbGeometry(0.05, 0.053, 0.064, 0.115, 16);
   const neck = new THREE.Mesh(neckGeo, skinMat);
-  neck.position.y = 0.6;
-  headGroup.add(neck);
+  neck.position.set(0, 0.615, 0.006);
+  neck.castShadow = true;
+  torsoTwistGroup.add(neck);
   disposables.push(neckGeo);
 
-  headGroup.position.set(0, 0.69, 0);
-  const headGeo = new THREE.SphereGeometry(0.112, 18, 16);
-  headGeo.scale(0.92, 1.08, 0.98);
+  headGroup.position.set(0, 0.755, 0.014);
+  const headProfile = [
+    new THREE.Vector2(0.001, -0.11), // chin
+    new THREE.Vector2(0.052, -0.095), // jaw
+    new THREE.Vector2(0.088, -0.045), // cheekbones
+    new THREE.Vector2(0.101, 0.015), // temples
+    new THREE.Vector2(0.094, 0.075), // forehead
+    new THREE.Vector2(0.055, 0.108), // crown
+    new THREE.Vector2(0.001, 0.116),
+  ];
+  const headGeo = new THREE.LatheGeometry(headProfile, 22);
+  headGeo.scale(0.94, 1.0, 1.04);
   const head = new THREE.Mesh(headGeo, skinMat);
   head.castShadow = true;
   headGroup.add(head);
   disposables.push(headGeo);
 
-  const headbandGeo = new THREE.CylinderGeometry(0.112, 0.114, 0.036, 18, 1, true);
-  const headband = new THREE.Mesh(headbandGeo, headbandMat);
-  headband.position.y = 0.042;
-  headGroup.add(headband);
-  disposables.push(headbandGeo);
+  // Subtle nose ridge & ears for realistic human silhouette
+  const noseGeo = new THREE.CapsuleGeometry(0.011, 0.028, 4, 8);
+  const nose = new THREE.Mesh(noseGeo, skinMat);
+  nose.position.set(0, -0.01, 0.101);
+  nose.rotation.x = -0.22;
+  headGroup.add(nose);
+  const earGeo = new THREE.SphereGeometry(0.018, 10, 8);
+  earGeo.scale(0.45, 1.15, 0.7);
+  for (const eSign of [-1, 1] as const) {
+    const ear = new THREE.Mesh(earGeo, skinMat);
+    ear.position.set(eSign * 0.092, -0.01, -0.008);
+    headGroup.add(ear);
+  }
+  disposables.push(noseGeo, earGeo);
 
-  const hairCrownGeo = new THREE.SphereGeometry(0.114, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.48);
+  // Team-differentiated layered natural hair group (zero boxy geometry)
+  const hairGroup = new THREE.Group();
+  hairGroup.name = 'athlete_hair';
+  headGroup.add(hairGroup);
+
+  const hairCrownGeo = new THREE.SphereGeometry(0.106, 20, 14, 0, Math.PI * 2, 0, Math.PI * 0.56);
+  hairCrownGeo.scale(0.96, 1.02, 1.08);
   const hairCrown = new THREE.Mesh(hairCrownGeo, hairMat);
-  hairCrown.position.set(0, 0.018, -0.008);
-  headGroup.add(hairCrown);
-  const hairBackGeo = new THREE.BoxGeometry(0.16, 0.095, 0.075);
-  const hairBack = new THREE.Mesh(hairBackGeo, hairMat);
-  hairBack.position.set(0, 0.01, -0.078);
-  headGroup.add(hairBack);
-  disposables.push(hairCrownGeo, hairBackGeo);
+  hairCrown.position.set(0, 0.016, -0.008);
+  hairCrown.castShadow = true;
+  hairGroup.add(hairCrown);
+  disposables.push(hairCrownGeo);
 
-  // Articulated 2-bone legs (Thigh -> Shin -> Layered Badminton Shoe w/ midsole & gum outsole) driven by Foot IK
-  const thighGeo = new THREE.CapsuleGeometry(0.064, RIG_CONSTANTS.THIGH_LEN - 0.09, 8, 12);
-  const shinGeo = new THREE.CapsuleGeometry(0.05, RIG_CONSTANTS.SHIN_LEN - 0.09, 8, 12);
-  const shoeUpperGeo = new THREE.BoxGeometry(0.118, 0.054, 0.23);
-  const shoeSoleGeo = new THREE.BoxGeometry(0.124, 0.02, 0.244);
-  const shoeTreadGeo = new THREE.BoxGeometry(0.126, 0.01, 0.248);
-  disposables.push(thighGeo, shinGeo, shoeUpperGeo, shoeSoleGeo, shoeTreadGeo);
+  const hairNapeGeo = new THREE.SphereGeometry(0.088, 16, 12);
+  hairNapeGeo.scale(0.96, 0.92, 0.72);
+  const hairNape = new THREE.Mesh(hairNapeGeo, hairMat);
+  hairNape.position.set(0, 0.0, -0.056);
+  hairGroup.add(hairNape);
+  disposables.push(hairNapeGeo);
 
-  const makeShoeGroup = () => {
+  if (defaults.hairStyle === 'short_headband') {
+    const headbandGeo = new THREE.TorusGeometry(0.102, 0.014, 10, 24);
+    headbandGeo.rotateX(Math.PI / 2 - 0.14);
+    const headband = new THREE.Mesh(headbandGeo, headbandMat);
+    headband.position.set(0, 0.044, -0.002);
+    hairGroup.add(headband);
+    disposables.push(headbandGeo);
+
+    // Textured forward athletic fringe
+    const fringeGeo = new THREE.SphereGeometry(0.072, 14, 10);
+    fringeGeo.scale(1.18, 0.42, 0.65);
+    const fringe = new THREE.Mesh(fringeGeo, hairMat);
+    fringe.position.set(0, 0.082, 0.045);
+    fringe.rotation.x = 0.25;
+    hairGroup.add(fringe);
+    disposables.push(fringeGeo);
+  } else if (defaults.hairStyle === 'ponytail') {
+    const tieGeo = new THREE.TorusGeometry(0.024, 0.008, 8, 16);
+    const tie = new THREE.Mesh(tieGeo, headbandMat);
+    tie.position.set(0, 0.025, -0.118);
+    hairGroup.add(tie);
+    const tailGeo = buildAnatomicalLimbGeometry(0.024, 0.032, 0.01, 0.17, 12);
+    const tail = new THREE.Mesh(tailGeo, hairMat);
+    tail.position.set(0, -0.045, -0.138);
+    tail.rotation.x = 0.28;
+    tail.castShadow = true;
+    hairGroup.add(tail);
+    disposables.push(tieGeo, tailGeo);
+  } else if (defaults.hairStyle === 'swept_back') {
+    const crestGeo = new THREE.CapsuleGeometry(0.046, 0.085, 6, 12);
+    crestGeo.rotateX(Math.PI / 2 - 0.18);
+    const crest = new THREE.Mesh(crestGeo, hairMat);
+    crest.position.set(0, 0.095, 0.018);
+    hairGroup.add(crest);
+    disposables.push(crestGeo);
+  } else {
+    const topCropGeo = new THREE.SphereGeometry(0.084, 16, 12);
+    topCropGeo.scale(1.04, 0.56, 1.05);
+    const topCrop = new THREE.Mesh(topCropGeo, hairMat);
+    topCrop.position.set(0, 0.086, 0.01);
+    hairGroup.add(topCrop);
+    disposables.push(topCropGeo);
+  }
+
+  // Sculpted 2-bone legs (Shorts cuff + Quadricep -> Knee joint -> Calf -> Crew sock -> Ankle -> Court shoe)
+  const thighMeshLen = RIG_CONSTANTS.THIGH_LEN;
+  const shinMeshLen = RIG_CONSTANTS.SHIN_LEN;
+  const thighSkinGeo = buildAnatomicalLimbGeometry(0.072, 0.064, 0.052, thighMeshLen, 16);
+  const thighShortsGeo = buildAnatomicalLimbGeometry(0.082, 0.078, 0.074, thighMeshLen * 0.52, 16);
+  const kneeJointGeo = new THREE.SphereGeometry(0.05, 14, 12);
+  const shinSkinGeo = buildAnatomicalLimbGeometry(0.05, 0.056, 0.038, shinMeshLen, 16);
+  const sockGeo = buildAnatomicalLimbGeometry(0.046, 0.042, 0.039, shinMeshLen * 0.34, 14);
+  const ankleJointGeo = new THREE.SphereGeometry(0.038, 12, 10);
+  disposables.push(thighSkinGeo, thighShortsGeo, kneeJointGeo, shinSkinGeo, sockGeo, ankleJointGeo);
+
+  // Contoured badminton shoe geometries
+  const shoeUpperGeo = new THREE.CapsuleGeometry(0.048, 0.128, 6, 12);
+  shoeUpperGeo.rotateX(Math.PI / 2);
+  shoeUpperGeo.scale(1.08, 0.62, 1.0);
+  const shoeHeelGeo = new THREE.CylinderGeometry(0.046, 0.05, 0.048, 14);
+  const shoeMidsoleGeo = new THREE.CapsuleGeometry(0.051, 0.136, 6, 12);
+  shoeMidsoleGeo.rotateX(Math.PI / 2);
+  shoeMidsoleGeo.scale(1.1, 0.32, 1.0);
+  const shoeOutsoleGeo = new THREE.CapsuleGeometry(0.052, 0.138, 6, 12);
+  shoeOutsoleGeo.rotateX(Math.PI / 2);
+  shoeOutsoleGeo.scale(1.11, 0.16, 1.0);
+  disposables.push(shoeUpperGeo, shoeHeelGeo, shoeMidsoleGeo, shoeOutsoleGeo);
+
+  const makeLegAssembly = (name: string) => {
+    const legGroup = new THREE.Group();
+    legGroup.name = name;
+    const thighRig = new THREE.Group();
+    const thighSkin = new THREE.Mesh(thighSkinGeo, skinMat);
+    thighSkin.castShadow = true;
+    const thighShort = new THREE.Mesh(thighShortsGeo, shortsMat);
+    thighShort.position.y = thighMeshLen * 0.24;
+    thighShort.castShadow = true;
+    thighRig.add(thighSkin, thighShort);
+
+    const kneeMesh = new THREE.Mesh(kneeJointGeo, skinMat);
+    kneeMesh.castShadow = true;
+
+    const shinRig = new THREE.Group();
+    const shinSkin = new THREE.Mesh(shinSkinGeo, skinMat);
+    shinSkin.castShadow = true;
+    const sock = new THREE.Mesh(sockGeo, sockMat);
+    sock.position.y = -shinMeshLen * 0.32;
+    shinRig.add(shinSkin, sock);
+
+    const ankleMesh = new THREE.Mesh(ankleJointGeo, sockMat);
+
+    legGroup.add(thighRig, kneeMesh, shinRig, ankleMesh);
+    skeletonGroup.add(legGroup);
+    return { legGroup, thighRig, kneeMesh, shinRig, ankleMesh };
+  };
+
+  const makeShoeGroup = (name: string) => {
     const g = new THREE.Group();
+    g.name = name;
     const upper = new THREE.Mesh(shoeUpperGeo, shoeUpperMat);
-    upper.position.y = 0.012;
+    upper.position.set(0, 0.004, 0.015);
     upper.castShadow = true;
-    const sole = new THREE.Mesh(shoeSoleGeo, shoeSoleMat);
-    sole.position.y = -0.024;
-    const tread = new THREE.Mesh(shoeTreadGeo, shoeTreadMat);
-    tread.position.y = -0.037;
-    g.add(upper, sole, tread);
+    const heel = new THREE.Mesh(shoeHeelGeo, shoeCounterMat);
+    heel.position.set(0, 0.012, -0.056);
+    heel.castShadow = true;
+    const midsole = new THREE.Mesh(shoeMidsoleGeo, shoeMidsoleMat);
+    midsole.position.set(0, -0.02, 0.014);
+    const outsole = new THREE.Mesh(shoeOutsoleGeo, shoeOutsoleMat);
+    outsole.position.set(0, -0.032, 0.014);
+    g.add(upper, heel, midsole, outsole);
+    skeletonGroup.add(g);
     return g;
   };
 
-  const leftThigh = new THREE.Mesh(thighGeo, shortsMat);
-  const leftShin = new THREE.Mesh(shinGeo, skinMat);
-  const leftShoe = makeShoeGroup();
-  const rightThigh = new THREE.Mesh(thighGeo, shortsMat);
-  const rightShin = new THREE.Mesh(shinGeo, skinMat);
-  const rightShoe = makeShoeGroup();
+  const leftLeg = makeLegAssembly('athlete_left_leg');
+  const rightLeg = makeLegAssembly('athlete_right_leg');
+  const leftShoe = makeShoeGroup('athlete_left_shoe');
+  const rightShoe = makeShoeGroup('athlete_right_shoe');
 
-  for (const m of [leftThigh, leftShin, rightThigh, rightShin]) {
-    m.castShadow = true;
-    skeletonGroup.add(m);
-  }
-  skeletonGroup.add(leftShoe, rightShoe);
+  // Sculpted upper arms, smooth elbows, tapered forearms, wrists/hands (both left & right 2-bone articulated!)
+  const upperArmLen = RIG_CONSTANTS.UPPER_ARM_LEN;
+  const forearmLen = RIG_CONSTANTS.FOREARM_LEN;
+  const upperArmGeo = buildAnatomicalLimbGeometry(0.052, 0.048, 0.04, upperArmLen, 14);
+  const elbowGeo = new THREE.SphereGeometry(0.038, 12, 10);
+  const forearmGeo = buildAnatomicalLimbGeometry(0.042, 0.039, 0.029, forearmLen, 14);
+  const handGeo = new THREE.SphereGeometry(0.034, 12, 10);
+  handGeo.scale(0.82, 1.15, 0.65);
+  const wristBandGeo = new THREE.CylinderGeometry(0.033, 0.032, 0.054, 14);
+  disposables.push(upperArmGeo, elbowGeo, forearmGeo, handGeo, wristBandGeo);
 
-  // Non-racket balance arm
-  const armGeo = new THREE.CapsuleGeometry(0.044, 0.44, 8, 12);
-  disposables.push(armGeo);
-  const offArmPivot = new THREE.Group();
-  offArmPivot.position.set(0.24, 0.5, 0);
-  const offArm = new THREE.Mesh(armGeo, skinMat);
-  offArm.position.y = -0.22;
-  offArm.castShadow = true;
-  offArmPivot.add(offArm);
-  torsoTwistGroup.add(offArmPivot);
+  const makeArmAssembly = (name: string, withWristband: boolean) => {
+    const armGroup = new THREE.Group();
+    armGroup.name = name;
+    const upper = new THREE.Mesh(upperArmGeo, skinMat);
+    upper.castShadow = true;
+    const elbow = new THREE.Mesh(elbowGeo, skinMat);
+    elbow.castShadow = true;
+    const forearm = new THREE.Mesh(forearmGeo, skinMat);
+    forearm.castShadow = true;
+    const hand = new THREE.Mesh(handGeo, skinMat);
+    hand.castShadow = true;
+    armGroup.add(upper, elbow, forearm, hand);
+    if (withWristband) {
+      const wb = new THREE.Mesh(wristBandGeo, wristBandMat);
+      wb.position.y = -forearmLen * 0.36;
+      forearm.add(wb);
+    }
+    skeletonGroup.add(armGroup);
+    return { armGroup, upper, elbow, forearm, hand };
+  };
 
-  // Articulated 2-bone hitting arm + Wrist + Sculpted Isometric Badminton Racket
-  const upperArmGeo = new THREE.CapsuleGeometry(0.048, RIG_CONSTANTS.UPPER_ARM_LEN - 0.07, 8, 12);
-  const forearmGeo = new THREE.CapsuleGeometry(0.04, RIG_CONSTANTS.FOREARM_LEN - 0.07, 8, 12);
-  disposables.push(upperArmGeo, forearmGeo);
+  const rightArm = makeArmAssembly('athlete_right_arm', true);
+  const leftArm = makeArmAssembly('athlete_left_arm', false);
 
-  const hitUpperArm = new THREE.Mesh(upperArmGeo, skinMat);
-  const hitForearm = new THREE.Mesh(forearmGeo, skinMat);
-  hitUpperArm.castShadow = true;
-  hitForearm.castShadow = true;
-  skeletonGroup.add(hitUpperArm, hitForearm);
-
+  // Realistic isometric badminton racket attached to hitting wrist pivot
   const racketWristPivot = new THREE.Group();
-  const wristBandGeo = new THREE.CylinderGeometry(0.044, 0.044, 0.055, 12);
-  const wristBand = new THREE.Mesh(wristBandGeo, wristBandMat);
-  wristBand.position.set(0, -0.02, 0);
-  racketWristPivot.add(wristBand);
-  disposables.push(wristBandGeo);
-
+  racketWristPivot.name = 'athlete_racket';
   const racketGroup = new THREE.Group();
   racketGroup.rotation.x = Math.PI * 0.42;
 
-  const buttCapGeo = new THREE.CylinderGeometry(0.019, 0.016, 0.024, 12);
+  const buttCapGeo = new THREE.CylinderGeometry(0.017, 0.015, 0.02, 12);
   const buttCap = new THREE.Mesh(buttCapGeo, gripTrimMat);
-  buttCap.position.y = -0.028;
+  buttCap.position.y = -0.026;
   racketGroup.add(buttCap);
 
-  const gripGeo = new THREE.CylinderGeometry(0.014, 0.017, 0.175, 12);
+  const gripGeo = new THREE.CylinderGeometry(0.013, 0.016, 0.175, 14);
   const grip = new THREE.Mesh(gripGeo, gripMat);
   grip.position.y = 0.068;
   racketGroup.add(grip);
 
-  const coneGeo = new THREE.CylinderGeometry(0.008, 0.014, 0.036, 10);
+  const coneGeo = new THREE.CylinderGeometry(0.007, 0.013, 0.036, 12);
   const cone = new THREE.Mesh(coneGeo, tJointMat);
   cone.position.y = 0.172;
   racketGroup.add(cone);
 
-  const shaftGeo = new THREE.CylinderGeometry(0.0042, 0.0052, 0.23, 10);
+  const shaftGeo = new THREE.CylinderGeometry(0.0038, 0.0046, 0.23, 10);
   const shaft = new THREE.Mesh(shaftGeo, racketMat);
   shaft.position.y = 0.295;
   racketGroup.add(shaft);
 
-  const tJointGeo = new THREE.BoxGeometry(0.026, 0.022, 0.014);
+  const tJointGeo = new THREE.CylinderGeometry(0.009, 0.011, 0.024, 10);
   const tJoint = new THREE.Mesh(tJointGeo, tJointMat);
   tJoint.position.y = 0.41;
   racketGroup.add(tJoint);
@@ -510,7 +858,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   headRing.castShadow = true;
   racketGroup.add(headRing);
 
-  const stringGeo = new THREE.CircleGeometry(0.104, 24);
+  const stringGeo = new THREE.CircleGeometry(0.102, 24);
   stringGeo.scale(0.95, 1.24, 1);
   const stringMesh = new THREE.Mesh(stringGeo, stringMat);
   stringMesh.position.y = 0.54;
@@ -520,26 +868,45 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   racketWristPivot.add(racketGroup);
   skeletonGroup.add(racketWristPivot);
 
-  // Floor ring (highlights Server = Gold, Receiver = Sky Cyan, normal = team accent)
-  const shadowRingGeo = new THREE.RingGeometry(0.26, 0.34, 32);
+  // Soft realistic ambient-occlusion contact shadow grounded at y = 0.003
+  const contactShadowTex = createContactShadowTexture();
+  if (contactShadowTex) disposables.push(contactShadowTex);
+  const contactShadowGeo = new THREE.PlaneGeometry(0.88, 0.88);
+  const contactShadowMat = new THREE.MeshBasicMaterial({
+    color: 0x05080f,
+    transparent: true,
+    opacity: 0.42,
+    depthWrite: false,
+    ...(contactShadowTex ? { map: contactShadowTex } : {}),
+  });
+  const contactShadow = new THREE.Mesh(contactShadowGeo, contactShadowMat);
+  contactShadow.name = 'athlete_contact_shadow';
+  contactShadow.rotation.x = -Math.PI / 2;
+  contactShadow.position.y = 0.003;
+  root.add(contactShadow);
+  disposables.push(contactShadowGeo, contactShadowMat);
+
+  // Subtle floor badge ring (ONLY visible for designated Server / Receiver)
+  const shadowRingGeo = new THREE.RingGeometry(0.3, 0.35, 32);
   const shadowRingMat = new THREE.MeshBasicMaterial({
     color: palette.accentColor,
     transparent: true,
-    opacity: 0.55,
+    opacity: 0,
     side: THREE.DoubleSide,
+    depthWrite: false,
   });
   const shadowRing = new THREE.Mesh(shadowRingGeo, shadowRingMat);
   shadowRing.rotation.x = -Math.PI / 2;
   shadowRing.position.y = 0.005;
+  shadowRing.visible = false;
   root.add(shadowRing);
   disposables.push(shadowRingGeo, shadowRingMat);
 
-  // Overhead team & server/receiver badge (guarded for headless Vitest/Node compatibility)
+  // Overhead team & server/receiver badge
   let badgeCanvas: HTMLCanvasElement | null = null;
   let badgeTexture: THREE.CanvasTexture | null = null;
-  let badgeSprite: THREE.Sprite | null = null;
   let lastBadgeKey = '';
-  const teamHex = `#${palette.accentColor.toString(16).padStart(6, '0')}`;
+  const teamHex = resolveColorHex(palette.accentColor);
   if (typeof document !== 'undefined' && palette.roleTag) {
     badgeCanvas = document.createElement('canvas');
     badgeCanvas.width = 256;
@@ -547,9 +914,9 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     drawBadgeTexture(badgeCanvas, palette.roleTag, teamHex, 'none');
     badgeTexture = new THREE.CanvasTexture(badgeCanvas);
     const spriteMat = new THREE.SpriteMaterial({ map: badgeTexture, transparent: true, depthTest: false });
-    badgeSprite = new THREE.Sprite(spriteMat);
-    badgeSprite.position.set(0, 2.02, 0);
-    badgeSprite.scale.set(1.15, 0.25, 1);
+    const badgeSprite = new THREE.Sprite(spriteMat);
+    badgeSprite.position.set(0, 2.04, 0);
+    badgeSprite.scale.set(1.08, 0.23, 1);
     root.add(badgeSprite);
     disposables.push(badgeTexture, spriteMat);
   }
@@ -559,13 +926,32 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   let wasAirborne = false;
   let landingCompress = 0;
   let prevVx = 0;
+  let prevVz = 0;
   let smoothedBankRoll = 0;
-  let stringFlashTimerSec = 0;
-  let stringFlashSweet = false;
+  let smoothedAccelPitch = 0;
+  let smoothedTorsoYaw = 0;
+  let smoothedTorsoPitch = 0.1;
+  let smoothedPronationRoll = 0;
   let firstPersonHidden = false;
+  let lastDiag: AvatarDiagnostics = {
+    heightM: 1.76,
+    contactShadowOpacity: 0.42,
+    contactShadowScale: 1.0,
+    torsoPitch: 0.1,
+    torsoYaw: 0,
+    torsoRoll: 0,
+    pronationRoll: 0,
+    meshCount: 0,
+  };
+  let meshCountCached = 0;
+  root.traverse((obj) => {
+    if ((obj as THREE.Mesh).isMesh) {
+      meshCountCached += 1;
+    }
+  });
+  lastDiag.meshCount = meshCountCached;
 
   const applyFirstPersonVisibility = () => {
-    // M7.3/M7.4: 100% recursively hide entire local athlete hierarchy (zero shoulder/sleeve/pillar clipping)
     const showBody = !firstPersonHidden;
     root.visible = showBody;
     root.traverse((obj) => {
@@ -582,37 +968,44 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       applyFirstPersonVisibility();
     },
     isHeadAndTorsoVisible() {
-      return root.visible && headGroup.visible && bodyGeoGroup.visible;
+      return root.visible && headGroup.visible && jerseyGroup.visible;
     },
-    triggerStringFlash(isSweetSpot = false) {
-      stringFlashTimerSec = 0.14;
-      stringFlashSweet = isSweetSpot;
+    triggerStringFlash() {
+      // M7.6 Realism: No arcade string flashes or glowing bursts
+    },
+    getDiagnostics() {
+      return { ...lastDiag };
     },
     update(player: PlayerState, deltaSec: number, context?: AvatarUpdateContext) {
+      const safeDt = Number.isFinite(deltaSec) ? Math.max(0, Math.min(0.1, deltaSec)) : 1 / 60;
       root.position.set(player.position.x, player.position.y, player.position.z);
       root.rotation.y = player.side === -1 ? 0 : Math.PI;
-      breathPhase += deltaSec * 2.4;
+      breathPhase += safeDt * 2.2;
 
-      if (stringFlashTimerSec > 0) {
-        stringFlashTimerSec = Math.max(0, stringFlashTimerSec - deltaSec);
-        const f = stringFlashTimerSec / 0.14;
-        stringMat.color.setHex(stringFlashSweet ? 0xfef08a : 0xffffff);
-        stringMat.opacity = 0.52 + 0.44 * f;
-      } else {
-        stringMat.color.setHex(0xf1f5f9);
-        stringMat.opacity = 0.52;
-      }
+      // Ground contact shadow fades smoothly with jump elevation
+      const airHeight = Math.max(0, player.position.y);
+      const shadowFade = clamp(1 - airHeight * 0.65, 0.14, 1);
+      const shadowScale = 1 + Math.min(0.55, airHeight * 0.45);
+      contactShadow.position.y = 0.003 - player.position.y;
+      contactShadow.scale.set(
+        player.action === 'dive' ? 1.55 : shadowScale,
+        player.action === 'dive' ? 1.25 : shadowScale,
+        1,
+      );
+      contactShadowMat.opacity = 0.42 * shadowFade;
 
       const roleBadge = context?.roleBadge ?? 'none';
       if (roleBadge === 'server') {
         shadowRingMat.color.setHex(0xfacc15);
-        shadowRingMat.opacity = 0.92;
+        shadowRingMat.opacity = 0.85;
+        shadowRing.visible = !firstPersonHidden;
       } else if (roleBadge === 'receiver') {
         shadowRingMat.color.setHex(0x38bdf8);
-        shadowRingMat.opacity = 0.88;
+        shadowRingMat.opacity = 0.82;
+        shadowRing.visible = !firstPersonHidden;
       } else {
-        shadowRingMat.color.setHex(palette.accentColor);
-        shadowRingMat.opacity = 0.5;
+        shadowRingMat.opacity = 0;
+        shadowRing.visible = false;
       }
       shadowRing.position.y = 0.005 - player.position.y;
 
@@ -629,27 +1022,37 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         landingCompress = 1.0;
       }
       wasAirborne = player.isAirborne;
-      landingCompress = Math.max(0, landingCompress - deltaSec * 4.5);
+      landingCompress = Math.max(0, landingCompress - safeDt * 4.2);
 
       const horizSpeed = Math.hypot(player.velocity.x, player.velocity.z);
-      const ax = deltaSec > 1e-4 ? (player.velocity.x - prevVx) / deltaSec : 0;
+      const invDt = safeDt > 1e-4 ? 1 / safeDt : 0;
+      const ax = (player.velocity.x - prevVx) * invDt;
+      const az = (player.velocity.z - prevVz) * invDt;
       prevVx = player.velocity.x;
-      const sideSign = player.side === -1 ? 1 : -1;
-      const targetBankRoll = Math.max(-0.18, Math.min(0.18, (-ax * 0.012 - player.velocity.x * 0.02) * sideSign));
-      smoothedBankRoll += (targetBankRoll - smoothedBankRoll) * Math.min(1, deltaSec * 10);
+      prevVz = player.velocity.z;
 
-      if (horizSpeed > 0.2 && !player.isAirborne) {
-        stridePhase += horizSpeed * deltaSec * 2.6;
+      const sideSign = player.side === -1 ? 1 : -1;
+      const targetBankRoll = clamp((-ax * 0.011 - player.velocity.x * 0.018) * sideSign, -0.2, 0.2);
+      const targetAccelPitch = clamp((az * 0.008 + player.velocity.z * 0.016) * sideSign, -0.14, 0.16);
+      const leanRate = Math.min(1, safeDt * 11);
+      smoothedBankRoll += (targetBankRoll - smoothedBankRoll) * leanRate;
+      smoothedAccelPitch += (targetAccelPitch - smoothedAccelPitch) * leanRate;
+
+      // Velocity-matched footwork cadence (eliminates sliding)
+      const strideLen = Math.min(0.36, Math.max(0.12, horizSpeed * 0.068));
+      if (horizSpeed > 0.18 && !player.isAirborne) {
+        const stepFreq = (horizSpeed / strideLen) * Math.PI * 0.52;
+        stridePhase += stepFreq * safeDt;
       } else {
-        stridePhase *= 0.85;
+        stridePhase *= Math.exp(-safeDt * 8);
       }
 
       const idleBreathCompress =
-        horizSpeed < 0.35 && !player.isAirborne
-          ? (Math.sin(breathPhase) * 0.5 + 0.5) * 0.16 + 0.08
+        horizSpeed < 0.3 && !player.isAirborne
+          ? (Math.sin(breathPhase) * 0.5 + 0.5) * 0.14 + 0.06
           : 0;
 
-      // 1. Foot IK evaluation (sole strictly glued to y = 0 on stance/lunge/split-step)
+      // 1. Foot IK evaluation
       const footSample = evaluateFootIKGroundContact(
         player,
         stridePhase,
@@ -657,140 +1060,208 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       );
       const hipY = footSample.hipY;
 
-      let torsoPitch = 0.1 + landingCompress * 0.18;
-      let torsoYaw = 0;
+      let targetTorsoPitch = 0.09 + smoothedAccelPitch + landingCompress * 0.2;
+      let targetTorsoYaw = 0;
+      let pelvisYaw = 0;
+      let pronationRoll = 0;
+
       if (player.action === 'dive') {
-        torsoPitch = 1.12;
+        targetTorsoPitch = 1.08;
       } else if (player.action === 'lunge') {
-        torsoPitch = 0.48;
-        torsoYaw = 0.36;
+        targetTorsoPitch = 0.44;
+        targetTorsoYaw = 0.34;
+        pelvisYaw = 0.16;
       } else if (player.splitStepBoostRemaining > 0) {
-        torsoPitch = 0.22;
+        targetTorsoPitch = 0.21;
       }
 
+      // Kinetic Chain: Coiling sideways (32-40 deg) -> Hip & shoulder whip -> Forearm pronation -> Cross-body follow-through
       if (player.isHoldingSwing) {
         const coil = Math.min(1, player.holdChargeTime / 0.25);
-        torsoYaw =
-          context?.holdShotCategory === 'TRANSITION_NET' ? -0.26 * coil : -0.68 * coil;
+        targetTorsoYaw =
+          context?.holdShotCategory === 'TRANSITION_NET' ? -0.32 * coil : -0.66 * coil;
+        pelvisYaw = targetTorsoYaw * 0.48;
         if (context?.holdShotCategory === 'ATTACK') {
-          torsoPitch = -0.14 * coil;
+          targetTorsoPitch = player.isAirborne ? -0.14 * coil : -0.1 * coil;
         }
+        pronationRoll = 0.42 * coil;
       } else if (player.swingTimer > 0) {
-        const swingProg = 1 - player.swingTimer / 0.22;
-        const whipProg = swingProg <= 0.36 ? Math.pow(swingProg / 0.36, 2.2) * 0.68 : 0.68 + ((swingProg - 0.36) / 0.64) * 0.32;
+        const swingProg = clamp(1 - player.swingTimer / 0.22, 0, 1);
+        const whipProg =
+          swingProg <= 0.34
+            ? Math.pow(swingProg / 0.34, 2.15) * 0.72
+            : 0.72 + ((swingProg - 0.34) / 0.66) * 0.28;
         const twistSpan =
           context?.lastShotCategory && NET_SHOT_CATEGORIES.has(context.lastShotCategory)
-            ? 0.48
-            : 1.08;
-        torsoYaw = -twistSpan * 0.45 + whipProg * twistSpan;
+            ? 0.5
+            : 1.12;
+        targetTorsoYaw = -twistSpan * 0.52 + whipProg * twistSpan;
+        pelvisYaw = targetTorsoYaw * 0.46;
+
         if (!context?.lastShotCategory || !NET_SHOT_CATEGORIES.has(context.lastShotCategory)) {
-          torsoPitch = swingProg <= 0.36 ? -0.12 + (swingProg / 0.36) * 0.34 : 0.24;
+          // Airborne smash abdominal crunch vs grounded kinetic weight transfer
+          const archAngle = player.isAirborne ? -0.14 : -0.09;
+          const crunchAngle = player.isAirborne ? 0.2 : 0.22;
+          targetTorsoPitch =
+            swingProg <= 0.34
+              ? lerp(archAngle, crunchAngle, swingProg / 0.34)
+              : lerp(crunchAngle, 0.14, (swingProg - 0.34) / 0.66);
         }
+        pronationRoll =
+          swingProg <= 0.34
+            ? lerp(0.45, -0.58, swingProg / 0.34)
+            : lerp(-0.58, -0.72, (swingProg - 0.34) / 0.66);
       }
 
-      pelvisGroup.position.set(0, hipY, 0);
-      torsoTwistGroup.rotation.set(torsoPitch, torsoYaw, smoothedBankRoll);
+      const torsoBlend = player.swingTimer > 0 ? Math.min(1, safeDt * 28) : Math.min(1, safeDt * 14);
+      smoothedTorsoYaw += (targetTorsoYaw - smoothedTorsoYaw) * torsoBlend;
+      smoothedTorsoPitch += (targetTorsoPitch - smoothedTorsoPitch) * torsoBlend;
+      smoothedPronationRoll += (pronationRoll - smoothedPronationRoll) * torsoBlend;
 
-      // Head tracks shuttle smoothly in yaw/pitch
+      pelvisGroup.position.set(0, hipY, 0);
+      pelvisGroup.rotation.y = pelvisYaw;
+      const localTorsoYaw = smoothedTorsoYaw - pelvisYaw;
+      torsoTwistGroup.rotation.set(smoothedTorsoPitch, localTorsoYaw, smoothedBankRoll);
+
+      // Head tracks shuttle smoothly without unnatural snapping
       if (context?.shuttlePos) {
         const lx = (context.shuttlePos.x - player.position.x) * sideSign;
-        const ly = context.shuttlePos.y - (player.position.y + hipY + 0.68);
-        const lz = Math.max(0.4, (context.shuttlePos.z - player.position.z) * sideSign);
-        const desiredHeadYaw = Math.max(-0.55, Math.min(0.55, Math.atan2(lx, lz) - torsoYaw));
-        const desiredHeadPitch = Math.max(-0.62, Math.min(0.28, -Math.atan2(ly, Math.hypot(lx, lz)) * 0.72));
+        const ly = context.shuttlePos.y - (player.position.y + hipY + 0.72);
+        const lz = Math.max(0.45, (context.shuttlePos.z - player.position.z) * sideSign);
+        const desiredHeadYaw = clamp(Math.atan2(lx, lz) - smoothedTorsoYaw, -0.52, 0.52);
+        const desiredHeadPitch = clamp(-Math.atan2(ly, Math.hypot(lx, lz)) * 0.68, -0.55, 0.24);
         headGroup.rotation.set(desiredHeadPitch, desiredHeadYaw, 0);
       } else {
-        headGroup.rotation.set(-0.04, -torsoYaw * 0.4, 0);
+        headGroup.rotation.set(-0.04, -localTorsoYaw * 0.45, 0);
       }
 
       const leftHipRoot: Vec3 = { x: 0.11, y: hipY - 0.04, z: 0 };
       const rightHipRoot: Vec3 = { x: -0.11, y: hipY - 0.04, z: 0 };
-      placeSegment(leftThigh, leftHipRoot, footSample.ikLeft.midPos, RIG_CONSTANTS.THIGH_LEN);
-      placeSegment(leftShin, footSample.ikLeft.midPos, footSample.ikLeft.endPos, RIG_CONSTANTS.SHIN_LEN);
+
+      placeSegment(leftLeg.thighRig, leftHipRoot, footSample.ikLeft.midPos, thighMeshLen);
+      leftLeg.kneeMesh.position.set(
+        footSample.ikLeft.midPos.x,
+        footSample.ikLeft.midPos.y,
+        footSample.ikLeft.midPos.z,
+      );
+      placeSegment(leftLeg.shinRig, footSample.ikLeft.midPos, footSample.ikLeft.endPos, shinMeshLen);
+      leftLeg.ankleMesh.position.set(
+        footSample.ikLeft.endPos.x,
+        footSample.ikLeft.endPos.y,
+        footSample.ikLeft.endPos.z,
+      );
       leftShoe.position.set(
         footSample.ikLeft.endPos.x,
         footSample.ikLeft.endPos.y,
         footSample.ikLeft.endPos.z + 0.04,
       );
+      leftShoe.rotation.set(footSample.leftPitchRad, 0.06, 0);
 
-      placeSegment(rightThigh, rightHipRoot, footSample.ikRight.midPos, RIG_CONSTANTS.THIGH_LEN);
-      placeSegment(rightShin, footSample.ikRight.midPos, footSample.ikRight.endPos, RIG_CONSTANTS.SHIN_LEN);
+      placeSegment(rightLeg.thighRig, rightHipRoot, footSample.ikRight.midPos, thighMeshLen);
+      rightLeg.kneeMesh.position.set(
+        footSample.ikRight.midPos.x,
+        footSample.ikRight.midPos.y,
+        footSample.ikRight.midPos.z,
+      );
+      placeSegment(rightLeg.shinRig, footSample.ikRight.midPos, footSample.ikRight.endPos, shinMeshLen);
+      rightLeg.ankleMesh.position.set(
+        footSample.ikRight.endPos.x,
+        footSample.ikRight.endPos.y,
+        footSample.ikRight.endPos.z,
+      );
       rightShoe.position.set(
         footSample.ikRight.endPos.x,
         footSample.ikRight.endPos.y,
         footSample.ikRight.endPos.z + 0.04,
       );
+      rightShoe.rotation.set(
+        footSample.rightPitchRad,
+        player.action === 'lunge' ? -0.18 : -0.06,
+        0,
+      );
 
-      // 2. Arm / Hand IK + M4.8 Hold Poses + Contact Tracking & Follow-Through
-      const cosY = Math.cos(torsoYaw);
-      const sinY = Math.sin(torsoYaw);
-      const shoulderLocalX = -0.22;
-      const shoulderWorld: Vec3 = {
-        x: shoulderLocalX * cosY,
-        y: hipY + 0.48,
-        z: -shoulderLocalX * sinY,
+      // 2. Kinetic-Chain Arm IK (both hitting arm & non-racket balance arm)
+      const cosY = Math.cos(smoothedTorsoYaw);
+      const sinY = Math.sin(smoothedTorsoYaw);
+      const shoulderPitchShiftZ = Math.sin(smoothedTorsoPitch) * 0.48;
+      const shoulderPitchScaleY = Math.cos(smoothedTorsoPitch) * 0.48;
+
+      const rightShoulderLocalX = -0.22;
+      const rightShoulderWorld: Vec3 = {
+        x: rightShoulderLocalX * cosY,
+        y: hipY + shoulderPitchScaleY,
+        z: -rightShoulderLocalX * sinY + shoulderPitchShiftZ,
       };
 
-      let wristTarget: Vec3 = { x: -0.28, y: hipY + 0.42, z: 0.28 };
-      let racketPitch = Math.PI * 0.36;
-      let racketYaw = 0;
+      const leftShoulderLocalX = 0.22;
+      const leftShoulderWorld: Vec3 = {
+        x: leftShoulderLocalX * cosY,
+        y: hipY + shoulderPitchScaleY,
+        z: -leftShoulderLocalX * sinY + shoulderPitchShiftZ,
+      };
+
+      // Ready stance: racket poised naturally across upper chest
+      let wristTarget: Vec3 = {
+        x: -0.22,
+        y: hipY + 0.42 + Math.sin(breathPhase) * 0.012,
+        z: 0.3,
+      };
+      let racketPitch = Math.PI * 0.34;
+      let racketYaw = 0.06;
 
       if (player.swingTimer > 0) {
-        const p = 1 - player.swingTimer / 0.22;
+        const p = clamp(1 - player.swingTimer / 0.22, 0, 1);
         const shotCat = context?.lastShotCategory;
         const isNetShot = shotCat !== undefined && NET_SHOT_CATEGORIES.has(shotCat);
         const isClearLift = shotCat !== undefined && CLEAR_LIFT_CATEGORIES.has(shotCat);
 
-        // Compute contact wrist target in local frame when shuttlePos is provided
-        let contactWrist: Vec3 = { x: -0.26, y: hipY + 0.7, z: 0.24 };
+        let contactWrist: Vec3 = { x: -0.24, y: hipY + 0.72, z: 0.24 };
         if (context?.shuttlePos) {
           const sSign = player.side === -1 ? 1 : -1;
           const lx = (context.shuttlePos.x - player.position.x) * sSign;
           const ly = context.shuttlePos.y - player.position.y;
           const lz = (context.shuttlePos.z - player.position.z) * sSign;
           contactWrist = {
-            x: Math.max(-0.54, Math.min(0.28, lx * 0.65 - 0.12)),
-            y: Math.max(hipY - 0.15, Math.min(hipY + 0.88, ly * 0.78 + 0.1)),
-            z: Math.max(-0.15, Math.min(0.48, lz * 0.65 + 0.08)),
+            x: clamp(lx * 0.65 - 0.12, -0.52, 0.26),
+            y: clamp(ly * 0.78 + 0.1, hipY - 0.14, hipY + 0.9),
+            z: clamp(lz * 0.65 + 0.08, -0.16, 0.48),
           };
         }
 
-        if (p <= 0.36) {
-          // Explosive cubic whip acceleration from coiled backswing into shuttle contact
-          const rawT = p / 0.36;
+        if (p <= 0.34) {
+          const rawT = p / 0.34;
           const tTrack = 1 - Math.pow(1 - rawT, 3);
-          const startPose: Vec3 = { x: -0.36, y: hipY + 0.68, z: -0.22 };
+          const startPose: Vec3 = { x: -0.38, y: hipY + 0.66, z: -0.24 };
           wristTarget = Vec3Math.lerp(startPose, contactWrist, tTrack);
-          racketPitch = isNetShot ? 0.65 : -0.38 + tTrack * 0.88;
-          racketYaw = -0.34 + tTrack * 0.4;
+          racketPitch = isNetShot ? 0.64 : lerp(-0.42, 0.48, tTrack);
+          racketYaw = lerp(-0.36, 0.08, tTrack);
         } else {
-          // Expansive biomechanical follow-through by shot family
-          const tFollow = (p - 0.36) / 0.64;
+          const tFollow = (p - 0.34) / 0.66;
           if (isNetShot) {
             wristTarget = Vec3Math.lerp(
               contactWrist,
-              { x: -0.14, y: hipY + 0.28, z: 0.36 },
+              { x: -0.12, y: hipY + 0.28, z: 0.38 },
               tFollow,
             );
-            racketPitch = 0.65 + tFollow * 0.45;
-            racketYaw = 0.15;
+            racketPitch = 0.64 + tFollow * 0.42;
+            racketYaw = 0.14;
           } else if (isClearLift) {
             wristTarget = Vec3Math.lerp(
               contactWrist,
-              { x: 0.16, y: hipY + 0.78, z: 0.22 },
+              { x: 0.22, y: hipY + 0.74, z: 0.24 },
               tFollow,
             );
-            racketPitch = 0.45 + tFollow * 0.85;
-            racketYaw = tFollow * 0.45;
+            racketPitch = 0.46 + tFollow * 0.88;
+            racketYaw = tFollow * 0.46;
           } else {
-            // Attack / Smash crisp pronation whip across body
+            // Pronation whip across body to left-front follow-through
             wristTarget = Vec3Math.lerp(
               contactWrist,
-              { x: 0.24, y: hipY + 0.14, z: 0.26 },
+              { x: 0.28, y: hipY + 0.18, z: 0.26 },
               tFollow,
             );
-            racketPitch = 0.55 + tFollow * 1.85;
-            racketYaw = -0.15 + tFollow * 0.55;
+            racketPitch = 0.54 + tFollow * 1.72;
+            racketYaw = -0.14 + tFollow * 0.58;
           }
         }
       } else if (player.isHoldingSwing) {
@@ -798,27 +1269,31 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         if (context?.holdShotCategory === 'TRANSITION_NET') {
           wristTarget = {
             x: -0.2,
-            y: hipY + 0.42 + coil * 0.06,
-            z: 0.24 + coil * 0.08,
+            y: hipY + 0.41 + coil * 0.05,
+            z: 0.26 + coil * 0.1,
           };
-          racketPitch = 0.58;
-          racketYaw = 0.12;
+          racketPitch = 0.56;
+          racketYaw = 0.14;
         } else if (context?.holdShotCategory === 'CLEAR_LIFT') {
           wristTarget = {
-            x: -0.36,
-            y: hipY + 0.58 + coil * 0.12,
+            x: -0.38,
+            y: hipY + 0.6 + coil * 0.11,
             z: -0.22 - coil * 0.08,
           };
-          racketPitch = -0.52;
+          racketPitch = -0.5;
         } else {
-          // ATTACK cocked elbow hold
+          // Authentic cocked hitting elbow & lifted forearm
           wristTarget = {
-            x: -0.34,
-            y: hipY + 0.7 + coil * 0.16,
+            x: -0.36,
+            y: hipY + 0.72 + coil * 0.14,
             z: -0.2 - coil * 0.12,
           };
-          racketPitch = -0.38;
+          racketPitch = -0.4;
         }
+      } else if (player.action === 'lunge') {
+        wristTarget = { x: -0.2, y: hipY + 0.18, z: 0.48 };
+        racketPitch = 0.82;
+        racketYaw = 0.16;
       } else if (context?.shuttlePos) {
         const sSign = player.side === -1 ? 1 : -1;
         const localSx = (context.shuttlePos.x - player.position.x) * sSign;
@@ -828,47 +1303,86 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
 
         if (distToShuttle < 3.4) {
           wristTarget = {
-            x: Math.max(-0.55, Math.min(0.25, localSx * 0.45 - 0.15)),
-            y: Math.max(hipY - 0.1, Math.min(hipY + 0.85, localSy * 0.65 + 0.15)),
-            z: Math.max(-0.15, Math.min(0.45, localSz * 0.45 + 0.12)),
+            x: clamp(localSx * 0.42 - 0.16, -0.54, 0.24),
+            y: clamp(localSy * 0.64 + 0.14, hipY - 0.08, hipY + 0.84),
+            z: clamp(localSz * 0.44 + 0.14, -0.14, 0.46),
           };
-          racketPitch = localSy > 1.75 ? 0.35 : 0.95;
+          racketPitch = localSy > 1.75 ? 0.36 : 0.9;
         }
       }
 
-      const elbowPole: Vec3 = { x: -0.6, y: -0.35, z: -0.45 };
-      const ikArm = solveTwoBoneIK(
-        shoulderWorld,
+      const rightElbowPole: Vec3 = { x: -0.62, y: -0.28, z: -0.44 };
+      const ikRightArm = solveTwoBoneIK(
+        rightShoulderWorld,
         wristTarget,
-        RIG_CONSTANTS.UPPER_ARM_LEN,
-        RIG_CONSTANTS.FOREARM_LEN,
-        elbowPole,
+        upperArmLen,
+        forearmLen,
+        rightElbowPole,
       );
 
-      placeSegment(hitUpperArm, shoulderWorld, ikArm.midPos, RIG_CONSTANTS.UPPER_ARM_LEN);
-      placeSegment(hitForearm, ikArm.midPos, ikArm.endPos, RIG_CONSTANTS.FOREARM_LEN);
+      placeSegment(rightArm.upper, rightShoulderWorld, ikRightArm.midPos, upperArmLen);
+      rightArm.elbow.position.set(ikRightArm.midPos.x, ikRightArm.midPos.y, ikRightArm.midPos.z);
+      placeSegment(rightArm.forearm, ikRightArm.midPos, ikRightArm.endPos, forearmLen);
+      rightArm.hand.position.set(ikRightArm.endPos.x, ikRightArm.endPos.y, ikRightArm.endPos.z);
 
-      racketWristPivot.position.set(ikArm.endPos.x, ikArm.endPos.y, ikArm.endPos.z);
+      racketWristPivot.position.set(ikRightArm.endPos.x, ikRightArm.endPos.y, ikRightArm.endPos.z);
       if (context?.shuttlePos && player.swingTimer <= 0 && !player.isHoldingSwing) {
         const sSign = player.side === -1 ? 1 : -1;
         const lx = (context.shuttlePos.x - player.position.x) * sSign;
         const lz = (context.shuttlePos.z - player.position.z) * sSign;
         if (Math.hypot(lx, lz) < 3.4) {
-          racketYaw = Math.max(
-            -0.5,
-            Math.min(0.5, Math.atan2(lx - ikArm.endPos.x, Math.max(0.2, lz)) * 0.45),
-          );
+          racketYaw = clamp(Math.atan2(lx - ikRightArm.endPos.x, Math.max(0.2, lz)) * 0.42, -0.48, 0.48);
         }
       }
-      racketWristPivot.rotation.set(racketPitch, racketYaw, -0.15);
+      racketWristPivot.rotation.set(racketPitch, racketYaw, -0.14 + smoothedPronationRoll);
 
-      offArmPivot.rotation.x =
-        player.action === 'lunge'
-          ? 0.65
-          : player.swingTimer > 0
-            ? -0.35 + (1 - player.swingTimer / 0.22) * 0.85
-            : -0.6 - Math.sin(stridePhase) * 0.22;
-      offArmPivot.rotation.z = player.action === 'lunge' ? 0.44 : 0.18;
+      // Articulated 2-bone non-racket balance arm (points to shuttle on prep, extends back on lunge/follow-through)
+      let offHandTarget: Vec3 = {
+        x: 0.27,
+        y: hipY + 0.34,
+        z: 0.2 - Math.sin(stridePhase) * 0.14,
+      };
+      if (player.action === 'lunge') {
+        offHandTarget = { x: 0.44, y: hipY + 0.3, z: -0.34 };
+      } else if (player.isHoldingSwing) {
+        const coil = Math.min(1, player.holdChargeTime / 0.25);
+        offHandTarget = {
+          x: 0.24 - coil * 0.08,
+          y: hipY + 0.56 + coil * 0.18,
+          z: 0.32 + coil * 0.14,
+        };
+      } else if (player.swingTimer > 0) {
+        const p = clamp(1 - player.swingTimer / 0.22, 0, 1);
+        offHandTarget = Vec3Math.lerp(
+          { x: 0.18, y: hipY + 0.68, z: 0.38 },
+          { x: 0.36, y: hipY + 0.18, z: -0.22 },
+          p,
+        );
+      }
+
+      const leftElbowPole: Vec3 = { x: 0.62, y: -0.3, z: -0.35 };
+      const ikLeftArm = solveTwoBoneIK(
+        leftShoulderWorld,
+        offHandTarget,
+        upperArmLen,
+        forearmLen,
+        leftElbowPole,
+      );
+      placeSegment(leftArm.upper, leftShoulderWorld, ikLeftArm.midPos, upperArmLen);
+      leftArm.elbow.position.set(ikLeftArm.midPos.x, ikLeftArm.midPos.y, ikLeftArm.midPos.z);
+      placeSegment(leftArm.forearm, ikLeftArm.midPos, ikLeftArm.endPos, forearmLen);
+      leftArm.hand.position.set(ikLeftArm.endPos.x, ikLeftArm.endPos.y, ikLeftArm.endPos.z);
+
+      lastDiag = {
+        heightM: hipY + 0.89,
+        contactShadowOpacity: contactShadowMat.opacity,
+        contactShadowScale: contactShadow.scale.x,
+        torsoPitch: smoothedTorsoPitch,
+        torsoYaw: smoothedTorsoYaw,
+        torsoRoll: smoothedBankRoll,
+        pronationRoll: smoothedPronationRoll,
+        meshCount: meshCountCached,
+      };
     },
     dispose() {
       root.parent?.remove(root);

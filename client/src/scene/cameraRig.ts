@@ -187,11 +187,10 @@ export class CameraRig {
     this.mobileMode = enabled;
   }
 
-  public triggerImpactPunch(intensity = 1.0): void {
-    const clamped = clamp(intensity, 0.2, 1.4);
-    this.impactPunchFovDeg = Math.max(this.impactPunchFovDeg, 2.5 * clamped);
-    this.impactShakeAmpM = Math.max(this.impactShakeAmpM, 0.042 * clamped);
-    this.impactShakePhase += 1.7;
+  public triggerImpactPunch(_intensity = 1.0): void {
+    // M7.6 Realism: Zero camera shake or arcade FOV punch on impacts
+    this.impactPunchFovDeg = 0;
+    this.impactShakeAmpM = 0;
   }
 
   public setMode(mode: CameraMode): void {
