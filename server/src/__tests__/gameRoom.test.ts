@@ -44,14 +44,16 @@ describe('Authoritative GameRoom, Lag Compensation, Hawk-Eye & Reconnect', () =>
     expect(room.getPhase()).toBe('SERVE_READY');
     expect(room.getRuleMachine().getState().config.targetPoints).toBe(15);
 
-    // Host A serves
+    // Host A high-serves deep near baseline (<= 0.40 m to trigger Hawk-Eye window)
     room.handleHitClaim('playerA', {
       tick: room.getTick(),
       sequence: 1,
       intent: 'serve',
-      aimTarget: { x: -1.1, y: 0, z: 5.5 },
+      shotCategory: 'CLEAR_LIFT',
+      aimTarget: { x: 2.35, y: 0, z: 6.45 },
       sliceVelocity: { x: 0, y: 0, z: 0 },
       holdDurationSec: 0,
+      chargeLevel: 0.9,
       clientShuttlePos: { x: -0.7, y: 1.04, z: -2.1 },
       clientPlayerPos: { x: -0.85, y: 0, z: -2.45 },
       clientSweetSpotOffset: 0.16,
@@ -290,14 +292,16 @@ describe('Authoritative GameRoom, Lag Compensation, Hawk-Eye & Reconnect', () =>
     const hijacked = inbox.playerA2.find((m) => m.type === 'HIT_CONFIRMED');
     expect(hijacked?.type === 'HIT_CONFIRMED' && hijacked.accepted).toBe(false);
 
-    // Legal doubles serve from playerA1 into diagonal box (x > 0 on +Z half, z <= 5.94)
+    // Legal doubles serve from playerA1 into diagonal box near long service line (<= 0.40 m for Hawk-Eye window)
     room.handleHitClaim('playerA1', {
       tick: room.getTick(),
       sequence: 2,
       intent: 'serve',
-      aimTarget: { x: 1.5, y: 0, z: 4.2 },
+      shotCategory: 'CLEAR_LIFT',
+      aimTarget: { x: 1.5, y: 0, z: 5.7 },
       sliceVelocity: { x: 0, y: 0, z: 0 },
       holdDurationSec: 0,
+      chargeLevel: 0.82,
       clientShuttlePos: { x: -1.05, y: 1.02, z: -2.01 },
       clientPlayerPos: { x: -0.9, y: 0, z: -2.35 },
       clientSweetSpotOffset: 0.1,

@@ -115,6 +115,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const lastAnnouncementRef = useRef<string | null>(null);
   const prevWindSignRef = useRef<number | null>(null);
   const [windPulse, setWindPulse] = useState<boolean>(false);
+  const [initialDeviceIsTouch] = useState<boolean>(() => detectInitialInputDeviceMode() === 'TOUCH');
   const [runtimeDeviceMode, setRuntimeDeviceMode] = useState<InputDeviceMode>(() =>
     detectInitialInputDeviceMode(),
   );
@@ -127,6 +128,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
       : inputPref === 'desktop'
         ? false
         : runtimeDeviceMode === 'TOUCH';
+  const isPureMobileTouch = initialDeviceIsTouch && touchActive;
   const [showKeyGuide, setShowKeyGuide] = useState<boolean>(
     () => !touchActive && (typeof window === 'undefined' || window.innerWidth >= 900),
   );
@@ -475,13 +477,41 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     isPaused: false,
     activeModal,
     matchPhase: hud?.phase ?? 'WAITING_FOR_OPPONENT',
+    isLocalServing:
+      hud?.phase === 'SERVE_READY'
+        ? Boolean(
+            hud.matchMode === 'doubles'
+              ? hud.activeServerSlot === hud.mySlotId
+              : hud.server === hud.mySlot,
+          )
+        : true,
   });
+
+  useEffect(() => {
+    viewportRef.current?.setUiModalActive(
+      activeModal !== null ||
+        hud?.phase === 'CHALLENGE_WINDOW' ||
+        hud?.phase === 'HAWKEYE_REPLAY',
+    );
+  }, [activeModal, hud?.phase]);
 
   useEffect(() => {
     if (activeModal !== null) {
       toastController.clear();
     }
   }, [activeModal, toastController]);
+
+  const hideWindForReplay = hud?.phase === 'HAWKEYE_REPLAY';
+  const hideStageForPrompt = Boolean(hud?.phase === 'CHALLENGE_WINDOW' && hud?.canMyChallenge);
+  const conciseDeadBallBanner =
+    hud &&
+    hud.phase !== 'IN_RALLY' &&
+    hud.phase !== 'SERVE_READY' &&
+    hud.phase !== 'HAWKEYE_REPLAY' &&
+    !hideStageForPrompt &&
+    !toastMsg
+      ? hud.pointBanner
+      : null;
 
   return (
     <div
@@ -491,45 +521,54 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     >
       <div className="canvas-host" ref={hostRef} />
 
-      {/* M7.3 Unified Top Vertical Flex Stack */}
+      {/* M7.3 + M7.7 Unified Top Vertical Flex Stack */}
       {hudVis.showTopScoreboard && hud && (
         <div className="hud-top-stack">
-          {isCompactMobile && (
-            <div className="mobile-score-capsule">
-              <span className="mobile-capsule-side">
-                <span className={`serve-dot ${hud.server === 'playerA' ? 'serve-dot-on' : ''}`} />
-                <span>{hud.mySlot === 'playerA' ? '我方' : 'A'}</span>
-                <span className="mobile-capsule-games">{hud.gamesWon.playerA}</span>
-                <span className="mobile-capsule-score">{hud.scores.playerA}</span>
-              </span>
-              <span className="score-vs">:</span>
-              <span className="mobile-capsule-side">
-                <span className="mobile-capsule-score">{hud.scores.playerB}</span>
-                <span className="mobile-capsule-games">{hud.gamesWon.playerB}</span>
-                <span>{hud.mySlot === 'playerB' ? '我方' : 'B'}</span>
-                <span className={`serve-dot ${hud.server === 'playerB' ? 'serve-dot-on' : ''}`} />
-              </span>
-              <span className="mobile-capsule-meta">
-                {hud.roomCode || 'LIVE'} · {hud.networkStats.pingMs}ms
-                {hud.matchMode === 'doubles' ? ` · ${onlineAiLabel}` : ''}
-              </span>
-            </div>
-          )}
+          <div className="hud-scoreboard-row">
+            {isCompactMobile && (
+              <div className="mobile-score-capsule">
+                <span className="mobile-capsule-side">
+                  <span className={`serve-dot ${hud.server === 'playerA' ? 'serve-dot-on' : ''}`} />
+                  <span>{hud.mySlot === 'playerA' ? '我方' : 'A'}</span>
+                  <span className="mobile-capsule-games">{hud.gamesWon.playerA}</span>
+                  <span className="mobile-capsule-score">{hud.scores.playerA}</span>
+                </span>
+                <span className="score-vs">:</span>
+                <span className="mobile-capsule-side">
+                  <span className="mobile-capsule-score">{hud.scores.playerB}</span>
+                  <span className="mobile-capsule-games">{hud.gamesWon.playerB}</span>
+                  <span>{hud.mySlot === 'playerB' ? '我方' : 'B'}</span>
+                  <span className={`serve-dot ${hud.server === 'playerB' ? 'serve-dot-on' : ''}`} />
+                </span>
+                <span className="mobile-capsule-meta">
+                  {hud.roomCode || 'LIVE'} · {hud.networkStats.pingMs}ms
+                  {hud.matchMode === 'doubles' ? ` · ${onlineAiLabel}` : ''}
+                </span>
+              </div>
+            )}
+            {!hideWindForReplay && (
+              <ArenaWindBadge
+                windZ={hud.windZ}
+                playerFacingZ={hud.mySlot === 'playerB' ? -1 : 1}
+                flippedPulse={windPulse}
+              />
+            )}
+          </div>
 
-          {hudVis.showStageBanner && onlineStageStatus && (
+          {hudVis.showStageBanner && !hideStageForPrompt && onlineStageStatus && (
             <div className="stage-status-pill">{onlineStageStatus}</div>
           )}
 
-          <ArenaWindBadge
-            windZ={hud.windZ}
-            playerFacingZ={hud.mySlot === 'playerB' ? -1 : 1}
-            flippedPulse={windPulse}
-          />
-
-          {toastMsg && (
+          {!hideStageForPrompt && toastMsg ? (
             <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
               {toastMsg.text}
             </div>
+          ) : (
+            conciseDeadBallBanner && (
+              <div className="match-toast-banner" role="status">
+                {formatUiText(conciseDeadBallBanner, conciseDeadBallBanner, touchActive)}
+              </div>
+            )
           )}
 
           {hud?.serveSyncing && (
@@ -757,14 +796,16 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
               自動啟動步 {hud.autoSplitEnabled ? '開' : '關'}
             </button>
           )}
-          <button
-            type="button"
-            className={`btn ${touchActive ? 'btn-active' : ''}`}
-            onClick={toggleTouchPreview}
-            title="切換橫屏雙手觸控操作介面"
-          >
-            {formatUiText('觸控 [T]', '切回鍵鼠', touchActive)}
-          </button>
+          {!isPureMobileTouch && (
+            <button
+              type="button"
+              className={`btn ${touchActive ? 'btn-active' : ''}`}
+              onClick={toggleTouchPreview}
+              title="切換橫屏雙手觸控操作介面"
+            >
+              {formatUiText('觸控 [T]', '切回鍵鼠', touchActive)}
+            </button>
+          )}
         </div>
 
         <div className="audio-bar">
@@ -1085,6 +1126,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                 : hud.server === hud.mySlot)
             }
             isServePhase={hud.phase === 'SERVE_READY'}
+            modalLocked={hud.phase === 'CHALLENGE_WINDOW' && Boolean(hud.canMyChallenge)}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);
@@ -1315,22 +1357,27 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             )}
 
             {activeModal === 'SETTINGS' && (
-              <>
-                <div className="panel-heading">
-                  <span>
+              <div className="settings-modal-shell">
+                <div className="settings-modal-header">
+                  <span className="settings-modal-title">
                     房號 {hud?.roomCode || '---'} · {hud?.matchMode === 'doubles' ? '2v2' : '1v1'} · 對戰設定
                   </span>
-                  <button
-                    type="button"
-                    className="btn btn-compact"
-                    onClick={() => {
-                      setShowSettings(false);
-                      setMobileMenuOpen(false);
-                    }}
-                  >
-                    關閉
-                  </button>
+                  <div className="settings-modal-header-right">
+                    <span className="fps-badge">{fps} FPS</span>
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      data-testid="settings-close-btn"
+                      onClick={() => {
+                        setShowSettings(false);
+                        setMobileMenuOpen(false);
+                      }}
+                    >
+                      關閉
+                    </button>
+                  </div>
                 </div>
+                <div className="settings-modal-body">
 
                 {/* 1. 連線狀態與救援專區 */}
                 <div className="settings-section-box">
@@ -1505,17 +1552,19 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                       ? '🔒 房主鎖定關閉'
                       : formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)}
                   </button>
-                  <button
-                    type="button"
-                    className="btn btn-compact"
-                    onClick={() => {
-                      toggleTouchPreview();
-                      setMobileMenuOpen(false);
-                      setShowSettings(false);
-                    }}
-                  >
-                    {touchActive ? '切回鍵鼠' : '開啟觸控'}
-                  </button>
+                  {!isPureMobileTouch && (
+                    <button
+                      type="button"
+                      className="btn btn-compact"
+                      onClick={() => {
+                        toggleTouchPreview();
+                        setMobileMenuOpen(false);
+                        setShowSettings(false);
+                      }}
+                    >
+                      {touchActive ? '切回鍵鼠' : '開啟觸控'}
+                    </button>
+                  )}
                 </div>
                 {!touchActive && (
                   <div className="key-guide-grid" style={{ marginTop: 8 }}>
@@ -1525,7 +1574,9 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     <div><kbd>C</kbd> / <kbd>Esc</kbd> / <kbd>H</kbd></div><div>切視角 / 選單 / 隱藏快捷列</div>
                   </div>
                 )}
-              </>
+                </div>
+                <div className="settings-scroll-fade" aria-hidden="true" />
+              </div>
             )}
 
             {activeModal === 'HAWKEYE_RESULT' && replay && (

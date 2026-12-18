@@ -169,13 +169,83 @@ export function LobbyView({
           )}
         </header>
 
-        <div className="lobby-grid">
-          {/* Online Multiplayer Card */}
-          <section className="hud-card lobby-card lobby-card-primary">
+        <div className="lobby-grid lobby-landscape-2col">
+          {/* Primary Left Column (on mobile landscape): Quick Offline AI 1v1 / 2v2 */}
+          <section className="hud-card lobby-card lobby-offline-card" data-testid="lobby-offline-card">
+            <div className="lobby-card-header">
+              <span className="lobby-tag tag-offline">OFFLINE AI 1v1 / 2v2</span>
+              <h2>快速離線 AI 對戰</h2>
+              <p className="lobby-card-desc">
+                單打或 2v2 雙打，完整 BWF 21/15 分制、3D 鷹眼與 HRTF 空間音效。
+              </p>
+            </div>
+            <div className="cam-row">
+              <button
+                type="button"
+                className={`btn ${offlineMatchMode === 'singles' ? 'btn-active' : ''}`}
+                onClick={() => setOfflineMatchMode('singles')}
+              >
+                1v1 單打
+              </button>
+              <button
+                type="button"
+                className={`btn ${offlineMatchMode === 'doubles' ? 'btn-active' : ''}`}
+                onClick={() => setOfflineMatchMode('doubles')}
+              >
+                2v2 雙打
+              </button>
+            </div>
+            <div className="lobby-field">
+              <span>AI 強度</span>
+              <div className="cam-row">
+                {AI_DIFFICULTY_ORDER.map((d) => (
+                  <button
+                    key={d}
+                    type="button"
+                    className={`btn btn-compact ${aiDifficulty === d ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      setAiDifficulty(d);
+                      saveAiDifficulty(d);
+                    }}
+                  >
+                    {AI_DIFFICULTY_META[d].label}
+                  </button>
+                ))}
+              </div>
+              <small className="lobby-hint-text">
+                {AI_DIFFICULTY_META[aiDifficulty].description}
+              </small>
+            </div>
+            <button
+              type="button"
+              className="btn btn-primary"
+              data-testid="lobby-start-offline-btn"
+              onClick={() => onEnterOffline(offlineMatchMode, aiDifficulty)}
+            >
+              開始離線 {offlineMatchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
+            </button>
+
+            <details className="lobby-dev-details lobby-sandbox-drawer" data-testid="lobby-sandbox-drawer">
+              <summary>開發者／物理實驗室（M2 發球機沙盒）</summary>
+              <div className="lobby-dev-body">
+                <p className="lobby-hint-text">
+                  自由調整初速、仰角、旋轉與順逆風，搭配 0.1x 慢動作檢視 180° 翻轉與球網 CCD。
+                </p>
+                <button type="button" className="btn btn-compact btn-active" onClick={onEnterSandbox}>
+                  進入發球機沙盒
+                </button>
+              </div>
+            </details>
+          </section>
+
+          {/* Right Column: Online Multiplayer Card */}
+          <section className="hud-card lobby-card lobby-card-primary" data-testid="lobby-online-card">
             <div className="lobby-card-header">
               <span className="lobby-tag tag-online">ONLINE 1v1 / 2v2</span>
               <h2>線上即時對戰</h2>
-              <p>權威伺服器 240 Hz 物理同步、擊球延遲補償、完整雙打輪轉與雙端同步 3D 鷹眼重播。</p>
+              <p className="lobby-card-desc">
+                權威伺服器 240 Hz 物理同步、延遲補償與雙端同步 3D 鷹眼。
+              </p>
             </div>
 
             <div className="lobby-form">
@@ -195,48 +265,48 @@ export function LobbyView({
                 <div className="cam-row">
                   <button
                     type="button"
-                    className={`btn ${matchMode === 'singles' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${matchMode === 'singles' ? 'btn-active' : ''}`}
                     onClick={() => setMatchMode('singles')}
                   >
                     1v1 單打
                   </button>
                   <button
                     type="button"
-                    className={`btn ${matchMode === 'doubles' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${matchMode === 'doubles' ? 'btn-active' : ''}`}
                     onClick={() => setMatchMode('doubles')}
                   >
-                    2v2 雙打（4人房 / AI補位）
+                    2v2 雙打
                   </button>
                 </div>
               </div>
 
-              <div className="lobby-field">
+              <div className="lobby-field lobby-hide-short">
                 <span>房主開房賽制</span>
                 <div className="cam-row">
                   <button
                     type="button"
-                    className={`btn ${presetId === 'BWF_21' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${presetId === 'BWF_21' ? 'btn-active' : ''}`}
                     onClick={() => setPresetId('BWF_21')}
                   >
                     21 分制（3戰2勝）
                   </button>
                   <button
                     type="button"
-                    className={`btn ${presetId === 'BWF_11_BO3' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${presetId === 'BWF_11_BO3' ? 'btn-active' : ''}`}
                     onClick={() => setPresetId('BWF_11_BO3')}
                   >
                     11 分快打（3戰2勝）
                   </button>
                   <button
                     type="button"
-                    className={`btn ${presetId === 'BWF_11_SINGLE' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${presetId === 'BWF_11_SINGLE' ? 'btn-active' : ''}`}
                     onClick={() => setPresetId('BWF_11_SINGLE')}
                   >
                     11 分單局決勝
                   </button>
                   <button
                     type="button"
-                    className={`btn ${presetId === 'BWF_15' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${presetId === 'BWF_15' ? 'btn-active' : ''}`}
                     onClick={() => setPresetId('BWF_15')}
                   >
                     BWF 15 分制
@@ -244,53 +314,53 @@ export function LobbyView({
                 </div>
               </div>
 
-              <div className="lobby-field">
+              <div className="lobby-field lobby-hide-short">
                 <span>場館風場與鷹眼系統</span>
                 <div className="cam-row">
                   <button
                     type="button"
-                    className={`btn ${windEnabled ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${windEnabled ? 'btn-active' : ''}`}
                     onClick={() => setWindEnabled(true)}
                   >
-                    風場開啟（換邊反轉）
+                    風場開啟
                   </button>
                   <button
                     type="button"
-                    className={`btn ${!windEnabled ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${!windEnabled ? 'btn-active' : ''}`}
                     onClick={() => setWindEnabled(false)}
                   >
                     無風公平
                   </button>
                   <button
                     type="button"
-                    className={`btn ${hawkEyeEnabled ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${hawkEyeEnabled ? 'btn-active' : ''}`}
                     onClick={() => setHawkEyeEnabled(true)}
                   >
-                    鷹眼開啟（每局2次）
+                    鷹眼開啟
                   </button>
                   <button
                     type="button"
-                    className={`btn ${!hawkEyeEnabled ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${!hawkEyeEnabled ? 'btn-active' : ''}`}
                     onClick={() => setHawkEyeEnabled(false)}
                   >
-                    關閉鷹眼快打
+                    關閉鷹眼
                   </button>
                 </div>
               </div>
 
-              <div className="lobby-field">
+              <div className="lobby-field lobby-hide-short">
                 <span>司線初判模式</span>
                 <div className="cam-row">
                   <button
                     type="button"
-                    className={`btn ${lineJudgeMode === 'realistic' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${lineJudgeMode === 'realistic' ? 'btn-active' : ''}`}
                     onClick={() => setLineJudgeMode('realistic')}
                   >
                     擬真司線 (±35mm)
                   </button>
                   <button
                     type="button"
-                    className={`btn ${lineJudgeMode === 'exact' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${lineJudgeMode === 'exact' ? 'btn-active' : ''}`}
                     onClick={() => setLineJudgeMode('exact')}
                   >
                     絕對精準司線
@@ -299,14 +369,14 @@ export function LobbyView({
               </div>
 
               {lineJudgeMode === 'realistic' && (
-                <div className="lobby-field">
+                <div className="lobby-field lobby-hide-short">
                   <span>極低機率離譜誤判（≤100mm）</span>
                   <div className="cam-row">
                     {([0.0001, 0.0005, 0.001] as const).map((r) => (
                       <button
                         key={r}
                         type="button"
-                        className={`btn ${Math.abs(egregiousErrorRate - r) < 1e-6 ? 'btn-active' : ''}`}
+                        className={`btn btn-compact ${Math.abs(egregiousErrorRate - r) < 1e-6 ? 'btn-active' : ''}`}
                         onClick={() => setEgregiousErrorRate(r)}
                       >
                         {(r * 100).toFixed(2)}%
@@ -316,19 +386,19 @@ export function LobbyView({
                 </div>
               )}
 
-              <div className="lobby-field">
+              <div className="lobby-field lobby-hide-short">
                 <span>步伐輔助規範</span>
                 <div className="cam-row">
                   <button
                     type="button"
-                    className={`btn ${assistPolicy === 'open' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${assistPolicy === 'open' ? 'btn-active' : ''}`}
                     onClick={() => setAssistPolicy('open')}
                   >
                     各自自訂（預設）
                   </button>
                   <button
                     type="button"
-                    className={`btn ${assistPolicy === 'manual_only' ? 'btn-active' : ''}`}
+                    className={`btn btn-compact ${assistPolicy === 'manual_only' ? 'btn-active' : ''}`}
                     onClick={() => setAssistPolicy('manual_only')}
                   >
                     全房關閉（純手動競技）
@@ -337,48 +407,38 @@ export function LobbyView({
               </div>
 
               {matchMode === 'doubles' && (
-                <>
-                  <div className="lobby-field">
-                    <span>2v2 空位處理</span>
-                    <div className="cam-row">
+                <div className="lobby-field lobby-hide-short">
+                  <span>2v2 空位與 AI 強度</span>
+                  <div className="cam-row">
+                    <button
+                      type="button"
+                      className={`btn btn-compact ${emptySlotPolicy === 'wait_human' ? 'btn-active' : ''}`}
+                      onClick={() => setEmptySlotPolicy('wait_human')}
+                    >
+                      真人等待
+                    </button>
+                    <button
+                      type="button"
+                      className={`btn btn-compact ${emptySlotPolicy === 'fill_ai' ? 'btn-active' : ''}`}
+                      onClick={() => setEmptySlotPolicy('fill_ai')}
+                    >
+                      AI 補位
+                    </button>
+                    {AI_DIFFICULTY_ORDER.map((d) => (
                       <button
+                        key={d}
                         type="button"
-                        className={`btn ${emptySlotPolicy === 'wait_human' ? 'btn-active' : ''}`}
-                        onClick={() => setEmptySlotPolicy('wait_human')}
+                        className={`btn btn-compact ${aiDifficulty === d ? 'btn-active' : ''}`}
+                        onClick={() => {
+                          setAiDifficulty(d);
+                          saveAiDifficulty(d);
+                        }}
                       >
-                        真人等待
+                        {AI_DIFFICULTY_META[d].label}
                       </button>
-                      <button
-                        type="button"
-                        className={`btn ${emptySlotPolicy === 'fill_ai' ? 'btn-active' : ''}`}
-                        onClick={() => setEmptySlotPolicy('fill_ai')}
-                      >
-                        AI 補位
-                      </button>
-                    </div>
+                    ))}
                   </div>
-                  <div className="lobby-field">
-                    <span>AI 補位強度</span>
-                    <div className="cam-row">
-                      {AI_DIFFICULTY_ORDER.map((d) => (
-                        <button
-                          key={d}
-                          type="button"
-                          className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
-                          onClick={() => {
-                            setAiDifficulty(d);
-                            saveAiDifficulty(d);
-                          }}
-                        >
-                          {AI_DIFFICULTY_META[d].label}
-                        </button>
-                      ))}
-                    </div>
-                    <small className="lobby-hint-text">
-                      {AI_DIFFICULTY_META[aiDifficulty].description}
-                    </small>
-                  </div>
-                </>
+                </div>
               )}
 
               {reconnectCandidate && (
@@ -460,7 +520,7 @@ export function LobbyView({
               {formError && <div className="lobby-error">{formError}</div>}
 
               <details className="lobby-dev-details">
-                <summary>開發者資訊</summary>
+                <summary>進階連線／開發者資訊</summary>
                 <div className="lobby-dev-body">
                   <label className="lobby-field">
                     <span>WebSocket Server URL</span>
@@ -482,76 +542,6 @@ export function LobbyView({
               </details>
             </div>
           </section>
-
-          {/* Right Column: Offline AI & M2 Sandbox */}
-          <div className="lobby-side-col">
-            <section className="hud-card lobby-card">
-              <div className="lobby-card-header">
-                <span className="lobby-tag tag-offline">OFFLINE AI 1v1 / 2v2</span>
-                <h2>離線 AI 練習</h2>
-                <p>
-                  單打或 2v2 雙打（AI 隊友自動前後進攻／左右防守補位），支援 BWF 21/15 分制、3D 鷹眼與 HRTF 空間音效。
-                </p>
-              </div>
-              <div className="cam-row">
-                <button
-                  type="button"
-                  className={`btn ${offlineMatchMode === 'singles' ? 'btn-active' : ''}`}
-                  onClick={() => setOfflineMatchMode('singles')}
-                >
-                  1v1 單打
-                </button>
-                <button
-                  type="button"
-                  className={`btn ${offlineMatchMode === 'doubles' ? 'btn-active' : ''}`}
-                  onClick={() => setOfflineMatchMode('doubles')}
-                >
-                  2v2 雙打
-                </button>
-              </div>
-              <div className="lobby-field">
-                <span>AI 對手與隊友強度</span>
-                <div className="cam-row">
-                  {AI_DIFFICULTY_ORDER.map((d) => (
-                    <button
-                      key={d}
-                      type="button"
-                      className={`btn ${aiDifficulty === d ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        setAiDifficulty(d);
-                        saveAiDifficulty(d);
-                      }}
-                    >
-                      {AI_DIFFICULTY_META[d].label}
-                    </button>
-                  ))}
-                </div>
-                <small className="lobby-hint-text">
-                  {AI_DIFFICULTY_META[aiDifficulty].description}
-                </small>
-              </div>
-              <button
-                type="button"
-                className="btn btn-primary"
-                onClick={() => onEnterOffline(offlineMatchMode, aiDifficulty)}
-              >
-                進入離線 {offlineMatchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
-              </button>
-            </section>
-
-            <section className="hud-card lobby-card">
-              <div className="lobby-card-header">
-                <span className="lobby-tag tag-sandbox">M2 SANDBOX</span>
-                <h2>發球機物理沙盒</h2>
-                <p>
-                  自由調整初速、仰角、旋轉與順逆風，搭配 0.1x 慢動作與姿態殘影檢視 180° 翻轉與球網 CCD。
-                </p>
-              </div>
-              <button type="button" className="btn btn-active" onClick={onEnterSandbox}>
-                進入發球機沙盒
-              </button>
-            </section>
-          </div>
         </div>
       </div>
     </div>

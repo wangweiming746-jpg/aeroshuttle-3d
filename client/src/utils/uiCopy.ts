@@ -65,8 +65,11 @@ export function formatStageStatus(
   if (phase === 'MATCH_OVER') {
     return '比賽結束';
   }
+  if (phase === 'GAME_END_SUMMARY') {
+    return '單局結束';
+  }
   if (phase === 'POINT_SCORED') {
-    return '得分確認中';
+    return null;
   }
   return null;
 }

@@ -165,7 +165,8 @@ describe('M7.3 Six Real-Device Root Fixes Verification', () => {
     const snapTouch = vm.getAnchorSnapshot();
     expect(snapTouch.visible).toBe(true);
     expect(snapTouch.scale).toBeCloseTo(0.68, 2);
-    expect(snapTouch.position.x).toBeLessThan(0.1);
+    // M7.7 P0-1: standby racket stays cleanly in bottom-right safe corner outside central 60% viewport
+    expect(snapTouch.position.x).toBeGreaterThanOrEqual(0.4);
     expect(snapTouch.position.z).toBeCloseTo(-0.68, 2);
 
     vm.setMode('clean');

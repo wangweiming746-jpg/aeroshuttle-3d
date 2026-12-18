@@ -662,7 +662,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           dirX: solveDirX,
           dirZ: solveDirZ,
           targetR,
-          minSpeed: 54,
+          minSpeed: 28,
           maxSpeed: 74,
           minElevDeg: 2,
           maxElevDeg: 20,
@@ -752,7 +752,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
           dirX: solveDirX,
           dirZ: solveDirZ,
           targetR: Math.max(targetR, 4.8),
-          minSpeed: 54,
+          minSpeed: 28,
           maxSpeed: Math.min(74, desiredSmashSpeed),
           minElevDeg: heightAboveNet < 0.05 ? 4 : -2,
           maxElevDeg: 22,
@@ -763,9 +763,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         });
         launchSpeed = drvSol.speed;
         elevDeg = drvSol.elevDeg;
+        solvedSim = drvSol.sim;
       }
     } else {
-      // Below smash height or behind body -> crisp flat drive (58–74 m/s)
+      // Below smash height or behind body -> crisp flat drive (28–74 m/s)
       shotCategory = 'drive';
       minNetClearance = Math.max(0.085, minNetClearanceOverride ?? 0);
       const drvSol = solveControlledBallistic({
@@ -773,7 +774,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         dirX: solveDirX,
         dirZ: solveDirZ,
         targetR,
-        minSpeed: 48,
+        minSpeed: 28,
         maxSpeed: clamp(74 * qualityPowerMult * (1 + bodyMomentumBonus * 0.35) * chargePowerMult, 52, 74),
         minElevDeg: heightAboveNet < 0.1 ? 2.5 : -0.5,
         maxElevDeg: 22,
@@ -784,6 +785,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       });
       launchSpeed = drvSol.speed;
       elevDeg = drvSol.elevDeg;
+      solvedSim = drvSol.sim;
     }
   } else if (isNetShotMode) {
     // Dedicated Net Shot System (4-band Universal Charge Curve)
@@ -894,6 +896,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       });
       launchSpeed = blkSol.speed;
       elevDeg = blkSol.elevDeg;
+      solvedSim = blkSol.sim;
     } else {
       shotCategory = 'slice_drop';
       baseSliceSpin = 28 + sliceMag * 10;
@@ -915,6 +918,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       });
       launchSpeed = dropSol.speed;
       elevDeg = dropSol.elevDeg;
+      solvedSim = dropSol.sim;
     }
   } else if (effectiveCtxType === 'JUMP_DROP') {
     shotCategory = 'jump_drop';
@@ -1013,14 +1017,19 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     launchSpeed = clamp(launchSpeed * 0.48, 12, 42);
     elevDeg = clamp(42 + Math.abs(localOffsetX) * 80, 32, 68);
   } else {
-    // Enforce hard landing boundary caps (<= +0.35 m beyond baseline, <= +0.35 m beyond sideline)
+    // Enforce hard landing boundary caps (strictly in-bounds for intended AI/sub-95% shots; <= +0.35 m on overcharge)
+    const aiStrictInBounds =
+      minNetClearanceOverride !== undefined &&
+      Math.abs(baseTargetZ) <= BWF_COURT.HALF_COURT_LENGTH - 0.15 &&
+      Math.abs(baseTargetX) <= courtHalfW - 0.15;
     const capZ =
-      ((effectiveCtxType === 'SMASH' && canOverheadSmash) || intent === 'serve') && chargeRatio <= 0.95
-        ? BWF_COURT.HALF_COURT_LENGTH - 0.05
+      aiStrictInBounds ||
+      (((effectiveCtxType === 'SMASH' && canOverheadSmash) || intent === 'serve') && chargeRatio <= 0.95)
+        ? BWF_COURT.HALF_COURT_LENGTH - 0.08
         : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
     const capX =
-      effectiveCtxType === 'SMASH' && canOverheadSmash && chargeRatio <= 0.95
-        ? courtHalfW - 0.05
+      aiStrictInBounds || (effectiveCtxType === 'SMASH' && canOverheadSmash && chargeRatio <= 0.95)
+        ? courtHalfW - 0.08
         : courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.06;
     const alreadyInsideCaps =
       solvedSim !== null &&

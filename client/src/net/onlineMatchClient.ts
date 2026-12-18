@@ -892,22 +892,35 @@ export class OnlineMatchClient {
       phase === 'INTERVAL' ||
       phase === 'MATCH_OVER'
     ) {
+      this.localPlayer.isHoldingSwing = false;
+      this.localPlayer.holdChargeTime = 0;
+      this.localHoldCategory = null;
+      this.localLiveChargeLevel = 0;
       this.updateInterpolatedRemotePlayers(nowMs);
       return;
     }
 
-    this.localPlayer.isHoldingSwing = frameInput.holdIntent !== null;
-    this.localPlayer.holdChargeTime = frameInput.holdIntent ? frameInput.holdDurationSec : 0;
-    this.localHoldCategory = frameInput.holdIntent
-      ? (frameInput.holdCategory ?? intentToTacticalCategory(frameInput.holdIntent))
-      : null;
-    this.localLiveChargeLevel = frameInput.holdIntent
-      ? normalizeChargeFromHold(frameInput.holdDurationSec, frameInput.chargeLevel)
-      : 0;
-    this.localLiveSlice = frameInput.sliceVelocity;
-
     const activeServerSlot = this.latestSnapshot?.activeServerSlot ?? 'playerA1';
     const isMyServe = phase === 'SERVE_READY' && activeServerSlot === this.mySlotId;
+    const allowHold = phase === 'IN_RALLY' || isMyServe;
+
+    if (allowHold && frameInput.holdIntent !== null) {
+      this.localPlayer.isHoldingSwing = true;
+      this.localPlayer.holdChargeTime = frameInput.holdDurationSec;
+      this.localHoldCategory =
+        frameInput.holdCategory ?? intentToTacticalCategory(frameInput.holdIntent);
+      this.localLiveChargeLevel = normalizeChargeFromHold(
+        frameInput.holdDurationSec,
+        frameInput.chargeLevel,
+      );
+      this.localLiveSlice = frameInput.sliceVelocity;
+    } else {
+      this.localPlayer.isHoldingSwing = false;
+      this.localPlayer.holdChargeTime = 0;
+      this.localHoldCategory = null;
+      this.localLiveChargeLevel = 0;
+    }
+
     if (frameInput.releaseIntent) {
       const intent: ShotIntent = frameInput.releaseIntent;
       const relCategory: TacticalShotCategory =

@@ -55,10 +55,14 @@ export type PointReasonCode =
   | 'DOUBLE_HIT'
   | 'BODY_HIT';
 
+export const HAWKEYE_MAX_LINE_DISTANCE_MM = 400; // 0.40 m max distance from line to trigger Hawk-Eye
+
 export interface PointEligibilityEvent {
   reason: PointReasonCode;
   winnerSide: 'playerA' | 'playerB';
   isGroundLineCall?: boolean;
+  /** Perpendicular distance from cork to nearest valid line (mm); > 400 mm skips challenge prompt */
+  absDistanceToLineMm?: number;
 }
 
 export interface LocalChallengeStateInput {
@@ -69,9 +73,11 @@ export interface LocalChallengeStateInput {
 }
 
 /**
- * BWF Hawk-Eye IRS Rule (Fix 2):
- * ONLY ground line boundary calls (LINE_IN / LINE_OUT) are eligible for Hawk-Eye review.
- * Net hits, net touches, service height/box faults, double hits, and body hits are strictly excluded.
+ * BWF Hawk-Eye IRS Rule (Fix 2 + M7.7 P0-6):
+ * ONLY ground line boundary calls (LINE_IN / LINE_OUT) within <= 0.40 m (400 mm)
+ * of the nearest valid line are eligible for Hawk-Eye review.
+ * Net hits, net touches, service height/box faults, double hits, body hits,
+ * and obvious midcourt landings (> 0.40 m) are strictly excluded.
  */
 export function isHawkEyeEligibleCall(
   pointEvent: PointEligibilityEvent | null | undefined,
@@ -82,7 +88,17 @@ export function isHawkEyeEligibleCall(
   if (pointEvent.reason !== 'LINE_IN' && pointEvent.reason !== 'LINE_OUT') {
     return false;
   }
-  return pointEvent.isGroundLineCall !== false;
+  if (pointEvent.isGroundLineCall === false) {
+    return false;
+  }
+  if (
+    typeof pointEvent.absDistanceToLineMm === 'number' &&
+    Number.isFinite(pointEvent.absDistanceToLineMm) &&
+    pointEvent.absDistanceToLineMm > HAWKEYE_MAX_LINE_DISTANCE_MM
+  ) {
+    return false;
+  }
+  return true;
 }
 
 /**

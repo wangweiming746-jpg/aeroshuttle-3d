@@ -458,8 +458,8 @@ export class SpatialAudioEngine {
     if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
-    const prof = computeHitAcousticProfile(quality, speedMs, shotCategory);
-    const outNode = this.createHrtfPanner(pos, prof.reverbSendGain);
+    // Route exclusively through BwfBlastAudioEngine (zero duplicate unfiltered SpatialAudioEngine reverb send)
+    const outNode = this.createHrtfPanner(pos, 0);
     if (!outNode) return;
     this.bwfEngine.playHit(outNode, quality, speedMs, shotCategory);
   }
@@ -602,19 +602,33 @@ export class SpatialAudioEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    const notes = winnerIsMe ? [523.25, 659.25] : [392.0, 329.63];
-    notes.forEach((freq, idx) => {
-      const start = now + idx * 0.075;
-      const osc = this.ctx!.createOscillator();
-      osc.type = 'sine';
-      osc.frequency.setValueAtTime(freq, start);
-      const gain = this.ctx!.createGain();
-      gain.gain.setValueAtTime(0.14, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.16);
-      osc.connect(gain).connect(this.masterGain!);
-      osc.start(start);
-      osc.stop(start + 0.18);
-    });
+    // Crisp broadcast scoreboard tick + understated filtered crowd applause burst (no cheap sine bubble jump)
+    const chime = this.ctx.createOscillator();
+    chime.type = 'triangle';
+    chime.frequency.setValueAtTime(winnerIsMe ? 740 : 415, now);
+    const chimeGain = this.ctx.createGain();
+    chimeGain.gain.setValueAtTime(0.001, now);
+    chimeGain.gain.linearRampToValueAtTime(winnerIsMe ? 0.08 : 0.055, now + 0.004);
+    chimeGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
+    chime.connect(chimeGain).connect(this.masterGain);
+    chime.start(now);
+    chime.stop(now + 0.095);
+
+    if (winnerIsMe && this.noiseBuffer) {
+      const crowd = this.ctx.createBufferSource();
+      crowd.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.value = 1150;
+      bp.Q.value = 0.85;
+      const cg = this.ctx.createGain();
+      cg.gain.setValueAtTime(0.001, now + 0.02);
+      cg.gain.linearRampToValueAtTime(0.045, now + 0.07);
+      cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
+      crowd.connect(bp).connect(cg).connect(this.masterGain);
+      crowd.start(now + 0.02);
+      crowd.stop(now + 0.245);
+    }
   }
 
   public playVerdictCue(inBounds: boolean): void {

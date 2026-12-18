@@ -34,6 +34,7 @@ export interface FirstPersonRacketUpdate {
   chargeLevel: number;
   swingTimer: number;
   isSweetFlash: boolean;
+  isDeadBallOrModal?: boolean;
 }
 
 /**
@@ -49,6 +50,7 @@ export class FirstPersonRacketViewmodel {
   private mode: FirstPersonRacketMode = loadFirstPersonRacketMode();
   private swayClock = 0;
   private stringFlashRemaining = 0;
+  private deadBallSink = 0;
   private lastPosition = new THREE.Vector3();
   private lastScale = 1.0;
 
@@ -157,20 +159,30 @@ export class FirstPersonRacketViewmodel {
   }
 
   public update(deltaSec: number, state: FirstPersonRacketUpdate): void {
-    const shouldShow = state.visible && this.mode === 'racket';
+    const dt = Math.max(0, Math.min(0.1, deltaSec));
+    const targetSink = state.isDeadBallOrModal ? 1 : 0;
+    this.deadBallSink += (targetSink - this.deadBallSink) * Math.min(1, dt * 16);
+    if (!state.isDeadBallOrModal && targetSink === 0 && this.deadBallSink < 0.02) {
+      this.deadBallSink = 0;
+    }
+
+    const shouldShow =
+      state.visible &&
+      this.mode === 'racket' &&
+      !(state.isDeadBallOrModal && this.deadBallSink >= 0.85);
     this.group.visible = shouldShow;
     if (!shouldShow) {
       return;
     }
 
-    this.swayClock += Math.max(0, deltaSec) * 2.2;
-    const breathX = Math.sin(this.swayClock) * 0.008;
-    const breathY = Math.cos(this.swayClock * 2) * 0.006;
+    this.swayClock += dt * 2.0;
+    const breathX = Math.sin(this.swayClock) * 0.006;
+    const breathY = Math.cos(this.swayClock * 2) * 0.005;
 
-    // Touch mode: scale down to 0.68x and shift toward lower-left-center away from bottom-right shot buttons
+    // P0-1: Standby racket tucked diagonally at bottom-right edge strictly outside central 60% viewport
     const scale = state.isTouchMode ? 0.68 : 1.0;
-    const baseX = state.isTouchMode ? 0.05 : 0.25;
-    const baseY = state.isTouchMode ? -0.34 : -0.3;
+    const baseX = state.isTouchMode ? 0.58 : 0.56;
+    const baseY = (state.isTouchMode ? -0.46 : -0.6) - this.deadBallSink * 0.45;
     const baseZ = -0.68;
 
     this.group.scale.setScalar(scale);
@@ -188,15 +200,17 @@ export class FirstPersonRacketViewmodel {
     this.stringMat.opacity = 0.4;
 
     if (state.swingTimer > 0) {
-      const progress = 1 - Math.min(1, state.swingTimer / 0.22);
-      this.racketPivot.rotation.set(-0.35 - progress * 1.15, 0.28 - progress * 0.72, 0.22 - progress * 0.45);
-      this.racketPivot.position.set(-progress * 0.1, progress * 0.08, -progress * 0.06);
+      // Quick diagonal strike sweep returning to bottom-right edge within <= 220 ms
+      const progress = Math.max(0, Math.min(1, 1 - state.swingTimer / 0.22));
+      const arc = Math.sin(progress * Math.PI);
+      this.racketPivot.rotation.set(-0.26 - arc * 0.92, 0.26 - arc * 0.58, 0.18 + arc * 0.34);
+      this.racketPivot.position.set(-arc * 0.22, arc * 0.14, -arc * 0.08);
     } else if (state.isCharging) {
       const pull = Math.min(1, Math.max(0, state.chargeLevel));
-      this.racketPivot.rotation.set(-0.2 + pull * 0.45, 0.35 + pull * 0.28, -0.25 - pull * 0.22);
-      this.racketPivot.position.set(0.03 * pull, 0.04 * pull, 0.05 * pull);
+      this.racketPivot.rotation.set(-0.18 + pull * 0.32, 0.28 + pull * 0.2, 0.16 - pull * 0.12);
+      this.racketPivot.position.set(0.02 * pull, 0.03 * pull, 0.04 * pull);
     } else {
-      this.racketPivot.rotation.set(-0.22, 0.24, -0.18);
+      this.racketPivot.rotation.set(-0.22, 0.24, 0.18);
       this.racketPivot.position.set(0, 0, 0);
     }
   }

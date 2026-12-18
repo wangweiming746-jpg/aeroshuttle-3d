@@ -13,14 +13,14 @@ export function computeFirstPersonNetOpacity(
   cameraDistToNetM: number,
   isFirstPerson: boolean,
 ): number {
-  if (!isFirstPerson || cameraDistToNetM >= 2.4) {
+  if (!isFirstPerson || cameraDistToNetM >= 2.5) {
     return 0.78;
   }
-  if (cameraDistToNetM <= 0.85) {
-    return 0.16;
+  if (cameraDistToNetM <= 1.25) {
+    return 0.15;
   }
-  const t = (cameraDistToNetM - 0.85) / (2.4 - 0.85);
-  return 0.16 + t * (0.78 - 0.16);
+  const t = (cameraDistToNetM - 1.25) / (2.5 - 1.25);
+  return 0.15 + t * (0.78 - 0.15);
 }
 
 export interface ArenaObjects {

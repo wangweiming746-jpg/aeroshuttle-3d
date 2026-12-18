@@ -1,7 +1,51 @@
-import { BWF_COURT, type HawkEyeChallengeOutcome } from '@aeroshuttle/shared';
+import { BWF_COURT, type HawkEyeChallengeOutcome, type Vec3 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
+import { lockCameraHorizonZeroRoll } from './cameraRig.js';
 
 const MAX_REPLAY_TRAIL_POINTS = 256;
+
+export interface HawkEyeMacroFraming {
+  macroPos: THREE.Vector3;
+  macroLook: THREE.Vector3;
+  lineRefPoint: Vec3;
+}
+
+/**
+ * Compute top-down Hawk-Eye macro framing centered strictly on the midpoint of P_ball
+ * and the closest foot on the real 40 mm white court line (P_line), dynamically scaling
+ * altitude so BOTH cork & white line remain safely inside the central viewport.
+ */
+export function computeHawkEyeMacroCamera(
+  outcome: Pick<HawkEyeChallengeOutcome, 'impactPosition' | 'closestLineAxis' | 'closestLineCoord'>,
+  fovDeg = 52,
+  aspect = 16 / 9,
+): HawkEyeMacroFraming {
+  const impact = outcome.impactPosition;
+  const sign = outcome.closestLineCoord >= 0 ? 1 : -1;
+  const lineCenterCoord = outcome.closestLineCoord - sign * BWF_COURT.LINE_WIDTH * 0.5;
+  const lineRefPoint: Vec3 =
+    outcome.closestLineAxis === 'x'
+      ? { x: lineCenterCoord, y: 0, z: impact.z }
+      : { x: impact.x, y: 0, z: lineCenterCoord };
+
+  const midX = (impact.x + lineRefPoint.x) * 0.5;
+  const midZ = (impact.z + lineRefPoint.z) * 0.5;
+  const spanM = Math.hypot(impact.x - lineRefPoint.x, impact.z - lineRefPoint.z);
+
+  const halfRadY = THREE.MathUtils.degToRad(Math.max(20, fovDeg) * 0.5);
+  const tanY = Math.tan(halfRadY);
+  const tanX = tanY * Math.max(0.5, aspect);
+  const halfNeed = Math.max(0.14, spanM * 0.5 + 0.14);
+  const reqHeightY = halfNeed / (tanY * 0.65);
+  const reqHeightX = halfNeed / (tanX * 0.65);
+  const macroH = Math.max(0.42, Math.min(2.6, Math.max(reqHeightY, reqHeightX)));
+
+  return {
+    macroPos: new THREE.Vector3(midX, macroH, midZ + 0.04),
+    macroLook: new THREE.Vector3(midX, 0.005, midZ),
+    lineRefPoint,
+  };
+}
 
 export class HawkEyeReplayVisuals {
   private readonly group = new THREE.Group();
@@ -61,17 +105,18 @@ export class HawkEyeReplayVisuals {
     this.corkRimRing.position.y = 0.006;
     this.group.add(this.corkRimRing);
 
-    // Highlight strip along the 40 mm white line outer edge near impact
+    // Ultra-subtle 2 mm outer-edge guide (never hides real 40 mm white court line with big cyan block)
     const stripGeo = new THREE.PlaneGeometry(1, 1);
     stripGeo.rotateX(-Math.PI / 2);
     this.lineEdgeMat = new THREE.MeshBasicMaterial({
-      color: 0x38bdf8,
+      color: 0xfacc15,
       transparent: true,
-      opacity: 0.72,
+      opacity: 0.85,
       side: THREE.DoubleSide,
     });
     this.lineEdgeStrip = new THREE.Mesh(stripGeo, this.lineEdgeMat);
     this.lineEdgeStrip.position.y = 0.004;
+    this.lineEdgeStrip.visible = false;
     this.group.add(this.lineEdgeStrip);
 
     scene.add(this.group);
@@ -90,16 +135,15 @@ export class HawkEyeReplayVisuals {
     this.corkRimRing.position.set(impact.x, 0.006, impact.z);
     this.corkRimRing.scale.setScalar(r);
 
-    // Position 40 mm white line highlight strip centered along closest white line
-    const lineW = BWF_COURT.LINE_WIDTH;
-    const sign = outcome.closestLineCoord >= 0 ? 1 : -1;
+    // Subtle thin 2 mm outer edge hairline tick along the real 40 mm white court line (zero cyan block)
     if (outcome.closestLineAxis === 'x') {
-      this.lineEdgeStrip.scale.set(lineW, 0.85, 1);
-      this.lineEdgeStrip.position.set(outcome.closestLineCoord - sign * lineW * 0.5, 0.004, impact.z);
+      this.lineEdgeStrip.scale.set(0.002, 0.36, 1);
+      this.lineEdgeStrip.position.set(outcome.closestLineCoord, 0.004, impact.z);
     } else {
-      this.lineEdgeStrip.scale.set(0.85, lineW, 1);
-      this.lineEdgeStrip.position.set(impact.x, 0.004, outcome.closestLineCoord - sign * lineW * 0.5);
+      this.lineEdgeStrip.scale.set(0.36, 0.002, 1);
+      this.lineEdgeStrip.position.set(impact.x, 0.004, outcome.closestLineCoord);
     }
+    this.lineEdgeStrip.visible = true;
   }
 
   public hide(): void {
@@ -168,7 +212,7 @@ export class HawkEyeReplayVisuals {
     this.corkShadowDisc.visible = showCork;
     this.corkRimRing.visible = showCork;
 
-    // Camera choreography
+    // Camera choreography (always locked with roll === 0 and framing midpoint of ball & white line)
     const lowAngleOffset = outcome.closestLineAxis === 'x' ? { x: 0.72, z: -0.95 } : { x: 0.95, z: -0.72 };
     const stage1Pos = new THREE.Vector3(
       impact.x + lowAngleOffset.x,
@@ -181,10 +225,9 @@ export class HawkEyeReplayVisuals {
       shuttleMesh.position.z * 0.5 + impact.z * 0.5,
     );
 
-    // Vertical top-down millimeter macro camera directly over impact & white line
-    const macroPos = new THREE.Vector3(impact.x, 0.34, impact.z + 0.02);
-    const macroLook = new THREE.Vector3(impact.x, 0, impact.z);
+    const { macroPos, macroLook } = computeHawkEyeMacroCamera(outcome, camera.fov, camera.aspect);
 
+    camera.up.set(0, 1, 0);
     if (elapsedSec < 1.5) {
       camera.position.lerp(stage1Pos, 0.16);
       camera.lookAt(stage1Look);
@@ -199,6 +242,7 @@ export class HawkEyeReplayVisuals {
       camera.position.copy(macroPos);
       camera.lookAt(macroLook);
     }
+    lockCameraHorizonZeroRoll(camera);
   }
 
   public dispose(): void {

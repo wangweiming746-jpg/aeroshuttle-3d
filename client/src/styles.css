@@ -1365,17 +1365,19 @@ body,
   width: 108px;
   height: 108px;
   border-radius: 999px;
-  border: 1.5px dashed rgba(148, 163, 184, 0.72);
-  background: rgba(15, 23, 42, 0.28);
-  opacity: 0.28;
+  border: 2px solid rgba(255, 255, 255, 0.62);
+  background: rgba(11, 17, 25, 0.36);
+  backdrop-filter: blur(4px);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.35), inset 0 0 12px rgba(255, 255, 255, 0.12);
+  opacity: 0.72;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   gap: 2px;
   font-size: 11px;
-  font-weight: 700;
-  color: rgba(226, 232, 240, 0.92);
+  font-weight: 800;
+  color: #f8fafc;
   pointer-events: none;
 }
 
@@ -1498,10 +1500,19 @@ body,
   }
 }
 
+.touch-overlay-locked {
+  opacity: 0.12;
+  pointer-events: none;
+}
+
+.touch-overlay-locked * {
+  pointer-events: none !important;
+}
+
 .touch-right-cluster {
   position: absolute;
-  right: max(16px, env(safe-area-inset-right));
-  bottom: max(16px, env(safe-area-inset-bottom));
+  right: max(18px, calc(16px + env(safe-area-inset-right)));
+  bottom: max(16px, calc(12px + env(safe-area-inset-bottom)));
   display: flex;
   flex-direction: column;
   align-items: flex-end;
@@ -1936,4 +1947,273 @@ body,
 @keyframes pulseGlow {
   0%, 100% { opacity: 0.72; }
   50% { opacity: 1; }
+}
+
+/* M7.7 P0/P1 UI, Sticky Settings, Frosted SVG Touch Buttons & Mobile Landscape 2-Col Lobby */
+.hud-scoreboard-row {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: nowrap;
+  gap: 8px;
+  max-width: 96vw;
+}
+
+.touch-cancel-chip {
+  width: 58px;
+  height: 30px;
+  border-radius: 999px;
+  border: 1px solid rgba(248, 113, 113, 0.72);
+  background: rgba(127, 29, 29, 0.62);
+  backdrop-filter: blur(6px);
+  color: #fee2e2;
+  font-size: 11px;
+  font-weight: 800;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.touch-btn-glass {
+  position: relative;
+  border-radius: 999px;
+  border: 1.5px solid rgba(255, 255, 255, 0.36);
+  background: rgba(15, 23, 42, 0.36);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  padding: 4px;
+}
+
+.touch-btn-svg {
+  width: 21px;
+  height: 21px;
+  color: #ffffff;
+  flex-shrink: 0;
+}
+
+.touch-btn-main {
+  font-size: 12px;
+  font-weight: 800;
+  color: #f8fafc;
+  line-height: 1.05;
+}
+
+.touch-btn-charging {
+  transform: scale(1.07);
+  border-color: #fde047;
+  box-shadow: 0 0 20px rgba(250, 204, 21, 0.52);
+}
+
+.touch-charge-ring {
+  position: absolute;
+  inset: -4px;
+  width: calc(100% + 8px);
+  height: calc(100% + 8px);
+  pointer-events: none;
+}
+
+.touch-right-grid-serve {
+  display: grid;
+  grid-template-areas:
+    '. top'
+    'left right';
+  grid-template-columns: 64px 64px;
+  gap: 10px;
+  align-items: center;
+  justify-items: center;
+}
+
+.touch-serve-slot-a {
+  grid-area: top;
+}
+
+.touch-serve-slot-b {
+  grid-area: left;
+}
+
+.touch-serve-slot-c {
+  grid-area: right;
+}
+
+.system-modal-card {
+  overflow: hidden;
+}
+
+.settings-modal-shell {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - env(safe-area-inset-top) - env(safe-area-inset-bottom) - 56px);
+  overflow: hidden;
+}
+
+.settings-modal-header {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.24);
+  background: rgba(11, 17, 25, 0.94);
+}
+
+.settings-modal-title {
+  font-size: 13px;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.settings-modal-header-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-modal-body {
+  flex: 1;
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+  padding: 10px 4px 18px 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.settings-modal-body::-webkit-scrollbar {
+  width: 6px;
+}
+
+.settings-modal-body::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.45);
+  border-radius: 999px;
+}
+
+.settings-scroll-fade {
+  position: sticky;
+  bottom: 0;
+  height: 18px;
+  margin-top: -18px;
+  pointer-events: none;
+  background: linear-gradient(to bottom, transparent, rgba(11, 17, 25, 0.88));
+}
+
+.app-splash-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 35%, #113026 0%, #0b1119 72%);
+  pointer-events: none;
+}
+
+.app-splash-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+.app-splash-logo {
+  font-size: 28px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #f8fafc;
+}
+
+.app-splash-sub {
+  font-size: 12px;
+  color: #94a3b8;
+  font-weight: 600;
+}
+
+.app-splash-bar {
+  width: 160px;
+  height: 4px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.22);
+  overflow: hidden;
+}
+
+.app-splash-fill {
+  width: 100%;
+  height: 100%;
+  background: linear-gradient(90deg, #10b981, #38bdf8);
+}
+
+@media (orientation: landscape) and (max-height: 540px) {
+  .lobby-root {
+    height: 100dvh;
+    max-height: 100dvh;
+    overflow: hidden;
+    padding: max(8px, env(safe-area-inset-top)) max(14px, env(safe-area-inset-right))
+      max(8px, env(safe-area-inset-bottom)) max(14px, env(safe-area-inset-left));
+    align-items: stretch;
+  }
+
+  .lobby-container {
+    gap: 8px;
+    max-width: 100%;
+    height: 100%;
+    justify-content: space-between;
+  }
+
+  .lobby-header {
+    gap: 4px;
+    flex-direction: row;
+    flex-wrap: wrap;
+    justify-content: space-between;
+    text-align: left;
+  }
+
+  .lobby-badge,
+  .lobby-subtitle {
+    display: none;
+  }
+
+  .lobby-title {
+    font-size: 18px;
+  }
+
+  .lobby-platform-bar {
+    margin-top: 0;
+    gap: 6px;
+  }
+
+  .lobby-platform-group {
+    padding: 3px 8px;
+  }
+
+  .lobby-landscape-2col {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 10px;
+    flex: 1;
+    min-height: 0;
+  }
+
+  .lobby-card {
+    padding: 10px 12px;
+    gap: 8px;
+    overflow-y: auto;
+  }
+
+  .lobby-card-header h2 {
+    font-size: 15px;
+  }
+
+  .lobby-card-desc,
+  .lobby-hide-short {
+    display: none;
+  }
+
+  .lobby-form {
+    gap: 7px;
+  }
 }

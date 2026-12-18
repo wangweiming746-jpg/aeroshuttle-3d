@@ -99,24 +99,24 @@ export const AI_DIFFICULTY_PROFILES_DEFAULT: Record<AiDifficulty, AiDifficultyPr
   PRO: {
     reactionDelayMs: 125,
     moveSpeedMult: 0.95,
-    sidelineInsetM: 0.28,
+    sidelineInsetM: 0.36,
     smashConvertRate: 0.7,
     minNetClearanceM: 0.1,
     netShotMinClearanceM: 0.06,
     unforcedNetFaultMaxRate: 0.015,
     recoveryDelaySec: 0.06,
-    sweetSpotJitter: 0.1,
+    sweetSpotJitter: 0.06,
   },
   MASTER: {
     reactionDelayMs: 65,
     moveSpeedMult: 1.0,
-    sidelineInsetM: 0.14,
+    sidelineInsetM: 0.28,
     smashConvertRate: 0.9,
     minNetClearanceM: 0.08,
     netShotMinClearanceM: 0.05,
     unforcedNetFaultMaxRate: 0.005,
     recoveryDelaySec: 0.0,
-    sweetSpotJitter: 0.04,
+    sweetSpotJitter: 0.025,
   },
 };
 

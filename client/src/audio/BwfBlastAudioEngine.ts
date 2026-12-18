@@ -4,6 +4,8 @@ export const BWF_BG65_PITCH_SCALE = 0.94;
 export const BWF_SUPER1000_REVERB_MIX = 0.18;
 export const BWF_SUPER1000_HPF_HZ = 250;
 export const BWF_SUPER1000_HPF_Q = 0.7;
+export const BWF_SMASH_LOW_DECAY_MS = 68;
+export const BWF_MAX_RESONANCE_Q = 1.8;
 
 export type BwfShotSoundKey =
   | 'jump_smash'
@@ -40,8 +42,8 @@ export const BWF_SHOT_PROFILES: Record<BwfShotSoundKey, BwfShotAudioProfile> = {
     pitchScale: BWF_BG65_PITCH_SCALE,
     wavUrl: '/audio/shots/BWF_jump_smash_30lbs_exbolt63.wav',
     bodyStartHz: 260 * BWF_BG65_PITCH_SCALE,
-    bodyEndHz: 82 * BWF_BG65_PITCH_SCALE,
-    decayMs: 75,
+    bodyEndHz: 115 * BWF_BG65_PITCH_SCALE,
+    decayMs: BWF_SMASH_LOW_DECAY_MS,
   },
   stick_smash: {
     key: 'stick_smash',
@@ -49,8 +51,8 @@ export const BWF_SHOT_PROFILES: Record<BwfShotSoundKey, BwfShotAudioProfile> = {
     pitchScale: BWF_BG65_PITCH_SCALE,
     wavUrl: '/audio/shots/BWF_stick_smash_30lbs_exbolt63.wav',
     bodyStartHz: 275 * BWF_BG65_PITCH_SCALE,
-    bodyEndHz: 92 * BWF_BG65_PITCH_SCALE,
-    decayMs: 65,
+    bodyEndHz: 120 * BWF_BG65_PITCH_SCALE,
+    decayMs: 62,
   },
   clear: {
     key: 'clear',
@@ -97,12 +99,12 @@ export const BWF_SHOT_PROFILES: Record<BwfShotSoundKey, BwfShotAudioProfile> = {
     pitchScale: BWF_BG65_PITCH_SCALE,
     wavUrl: '/audio/shots/BWF_defensive_lift_30lbs_exbolt63.wav',
     bodyStartHz: 220 * BWF_BG65_PITCH_SCALE,
-    bodyEndHz: 108 * BWF_BG65_PITCH_SCALE,
-    decayMs: 58,
+    bodyEndHz: 118 * BWF_BG65_PITCH_SCALE,
+    decayMs: 52,
     cutBandHz: 350,
     boostFreqHz: 1900 * BWF_BG65_PITCH_SCALE,
-    boostQ: 4.5,
-    boostGainDb: 9,
+    boostQ: 1.5,
+    boostGainDb: 2.5,
   },
   net_spin: {
     key: 'net_spin',
@@ -378,10 +380,21 @@ export class BwfBlastAudioEngine {
       const peak = this.ctx.createBiquadFilter();
       peak.type = 'peaking';
       peak.frequency.value = prof.boostFreqHz;
-      peak.Q.value = prof.boostQ ?? 4.5;
-      peak.gain.value = prof.boostGainDb ?? 9;
+      peak.Q.value = Math.min(BWF_MAX_RESONANCE_Q, prof.boostQ ?? 1.5);
+      peak.gain.value = Math.min(3.0, prof.boostGainDb ?? 2.5);
       chain.connect(peak);
       chain = peak;
+    }
+
+    // Tighten smash sub-220 Hz tail within <= 68 ms so heavy cannon rumble turns into crisp string crack
+    if (prof.key === 'jump_smash' || prof.key === 'stick_smash') {
+      const subTrim = this.ctx.createBiquadFilter();
+      subTrim.type = 'lowshelf';
+      subTrim.frequency.value = 220;
+      subTrim.gain.setValueAtTime(-1.5, now);
+      subTrim.gain.linearRampToValueAtTime(-11.0, now + BWF_SMASH_LOW_DECAY_MS / 1000);
+      chain.connect(subTrim);
+      chain = subTrim;
     }
 
     const outGain = this.ctx.createGain();
@@ -407,17 +420,22 @@ export class BwfBlastAudioEngine {
   ): void {
     if (!this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const decaySec = prof.decayMs / 1000;
+    const decaySec = Math.min(0.068, prof.decayMs / 1000);
 
-    // 1. Thick BG65 stringbed body thump
-    const bodyOsc = this.ctx.createOscillator();
-    bodyOsc.type = quality === 'frame_hit' ? 'square' : 'triangle';
-    bodyOsc.frequency.setValueAtTime(prof.bodyStartHz, now);
-    bodyOsc.frequency.exponentialRampToValueAtTime(Math.max(40, prof.bodyEndHz), now + decaySec);
+    // 1. Damped broadband cork/stringbed membrane impulse (NO resonant sine-sweep or sharp electronic whistle)
+    const bodyNoise = this.ctx.createBufferSource();
+    bodyNoise.buffer = this.noiseBuffer;
+    const bodyBp = this.ctx.createBiquadFilter();
+    bodyBp.type = 'bandpass';
+    bodyBp.frequency.setValueAtTime(
+      quality === 'frame_hit' ? 620 : Math.min(340, Math.max(195, prof.bodyStartHz)),
+      now,
+    );
+    bodyBp.Q.value = 1.25;
 
     const bodyGain = this.ctx.createGain();
     bodyGain.gain.setValueAtTime(0.001, now);
-    bodyGain.gain.linearRampToValueAtTime(Math.max(0.04, gainScale * 0.72), now + 0.0015);
+    bodyGain.gain.linearRampToValueAtTime(Math.max(0.04, gainScale * 0.52), now + 0.0012);
     bodyGain.gain.exponentialRampToValueAtTime(0.0008, now + decaySec);
 
     let bodyOut: AudioNode = bodyGain;
@@ -425,31 +443,31 @@ export class BwfBlastAudioEngine {
       const pk = this.ctx.createBiquadFilter();
       pk.type = 'peaking';
       pk.frequency.value = prof.boostFreqHz;
-      pk.Q.value = prof.boostQ ?? 4.5;
-      pk.gain.value = prof.boostGainDb ?? 9;
+      pk.Q.value = Math.min(BWF_MAX_RESONANCE_Q, prof.boostQ ?? 1.5);
+      pk.gain.value = Math.min(3.0, prof.boostGainDb ?? 2.5);
       bodyGain.connect(pk);
       bodyOut = pk;
     }
-    bodyOsc.connect(bodyGain);
+    bodyNoise.connect(bodyBp).connect(bodyGain);
     bodyOut.connect(targetBus);
-    bodyOsc.start(now);
-    bodyOsc.stop(now + decaySec + 0.012);
+    bodyNoise.start(now, Math.random() * 0.04);
+    bodyNoise.stop(now + decaySec + 0.01);
 
-    // 2. Crisp BG65 transient crack + optional brush noise
+    // 2. Crisp BG65 transient string crack + optional slice brush noise (Q <= 1.8, zero ping artifacts)
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
     const bp = this.ctx.createBiquadFilter();
     bp.type = prof.highpassHz ? 'highpass' : 'bandpass';
     bp.frequency.setValueAtTime(
-      prof.highpassHz ?? (quality === 'frame_hit' ? 2850 : 1850 * prof.pitchScale),
+      prof.highpassHz ?? (quality === 'frame_hit' ? 2650 : 1750 * prof.pitchScale),
       now,
     );
-    bp.Q.value = prof.highpassHz ? 0.8 : 2.8;
+    bp.Q.value = prof.highpassHz ? 0.75 : 1.6;
 
     const nGain = this.ctx.createGain();
-    const brushDur = prof.brushMs ? prof.brushMs / 1000 : Math.min(0.045, decaySec * 0.7);
+    const brushDur = prof.brushMs ? Math.min(0.055, prof.brushMs / 1000) : Math.min(0.042, decaySec * 0.65);
     nGain.gain.setValueAtTime(0.001, now);
-    nGain.gain.linearRampToValueAtTime(Math.max(0.03, gainScale * 0.56), now + 0.0008);
+    nGain.gain.linearRampToValueAtTime(Math.max(0.03, gainScale * 0.64), now + 0.0008);
     nGain.gain.exponentialRampToValueAtTime(0.0008, now + brushDur);
 
     noise.connect(bp).connect(nGain).connect(targetBus);

@@ -75,7 +75,21 @@ export type MatchPhase =
   | 'CHALLENGE_WINDOW'
   | 'HAWKEYE_REPLAY'
   | 'INTERVAL'
+  | 'GAME_END_SUMMARY'
   | 'MATCH_OVER';
+
+export interface GameEndSummary {
+  gameNumber: number;
+  winner: 'human' | 'ai';
+  humanScore: number;
+  aiScore: number;
+  humanGamesWon: number;
+  aiGamesWon: number;
+  humanWinners: number;
+  aiErrors: number;
+  longestRally: number;
+  sidesWillSwap: boolean;
+}
 
 export interface HitFeedbackInfo {
   quality: HitQuality;
@@ -126,6 +140,7 @@ export interface MatchHUDState {
   lastLineCall: LineJudgeCallResult | null;
   hawkEyeReplay: HawkEyeReplayState | null;
   intervalBanner: string | null;
+  gameEndSummary: GameEndSummary | null;
   matchWinner: 'human' | 'ai' | null;
   humanBurstStamina: number;
   humanFatigue: number;
@@ -189,6 +204,11 @@ export class OfflineMatchController {
   private pointBanner: string | null = '輪到你發球（右發球區）：左鍵偷發／中鍵高遠／右鍵短發';
   private lineJudgeAnnouncement: string | null = null;
   private intervalBanner: string | null = null;
+  private gameEndSummary: GameEndSummary | null = null;
+
+  private gameHumanWinners = 0;
+  private gameAiErrors = 0;
+  private gameLongestRally = 0;
 
   private hawkEyeReplay: HawkEyeReplayState | null = null;
   private verdictCuePlayed = false;
@@ -275,6 +295,10 @@ export class OfflineMatchController {
     );
     this.hawkEyeReplay = null;
     this.intervalBanner = null;
+    this.gameEndSummary = null;
+    this.gameHumanWinners = 0;
+    this.gameAiErrors = 0;
+    this.gameLongestRally = 0;
     this.lineJudgeAnnouncement = null;
     this.debugEdgeActive = false;
     this.debugForceError = false;
@@ -384,6 +408,10 @@ export class OfflineMatchController {
     this.ruleMachine.reset();
     this.hawkEyeReplay = null;
     this.intervalBanner = null;
+    this.gameEndSummary = null;
+    this.gameHumanWinners = 0;
+    this.gameAiErrors = 0;
+    this.gameLongestRally = 0;
     this.lineJudgeAnnouncement = null;
     this.debugEdgeActive = false;
     this.prepareNextPoint();
@@ -510,6 +538,7 @@ export class OfflineMatchController {
     this.nonChallengePauseTimer = 0;
     this.lineJudgeAnnouncement = null;
     this.debugEdgeActive = false;
+    this.clearHumanCharge();
     this.shuttle = this.makeServeReadyShuttle(serverSlot);
 
     const boxLabel = serviceCourt === 'right' ? '右發球區' : '左發球區';
@@ -565,7 +594,48 @@ export class OfflineMatchController {
       this.ruleMachine.acknowledgeBreak();
       this.intervalBanner = null;
       this.prepareNextPoint();
+    } else if (this.phase === 'GAME_END_SUMMARY') {
+      this.proceedFromGameSummary();
     }
+  }
+
+  public proceedFromGameSummary(): void {
+    if (this.phase !== 'GAME_END_SUMMARY') {
+      return;
+    }
+    this.ruleMachine.commitPendingTransitions();
+    this.ruleMachine.acknowledgeBreak();
+    this.gameEndSummary = null;
+    this.gameHumanWinners = 0;
+    this.gameAiErrors = 0;
+    this.gameLongestRally = 0;
+    this.prepareNextPoint();
+  }
+
+  /**
+   * M7.7 P0-5: Immediately force-zero active swing charge state on dead-ball/pause/opponent-serve.
+   */
+  public clearHumanCharge(): void {
+    const human = this.players.playerA1;
+    human.isHoldingSwing = false;
+    human.holdChargeTime = 0;
+    this.humanHoldCategory = null;
+    this.humanLiveChargeLevel = 0;
+    this.humanLiveSlice = { x: 0, y: 0, z: 0 };
+  }
+
+  /**
+   * Reset full match state cleanly to Game 1 0:0 and zero all per-game stats.
+   */
+  public restartMatchZero(): void {
+    this.ruleMachine.reset();
+    this.gameEndSummary = null;
+    this.intervalBanner = null;
+    this.hawkEyeReplay = null;
+    this.gameHumanWinners = 0;
+    this.gameAiErrors = 0;
+    this.gameLongestRally = 0;
+    this.prepareNextPoint();
   }
 
   public triggerDebugEdgeShot(): void {
@@ -686,21 +756,49 @@ export class OfflineMatchController {
   private finishChallengeWindow(): void {
     this.challengeWindowRemaining = 0;
     this.aiChallengeTimer = -1;
-    this.ruleMachine.commitPendingTransitions();
+    this.clearHumanCharge();
 
-    const rs = this.ruleMachine.getState();
-    if (rs.matchWinner) {
+    const preCommit = this.ruleMachine.getState();
+    if (preCommit.matchWinner) {
+      this.ruleMachine.commitPendingTransitions();
       this.phase = 'MATCH_OVER';
       this.pointBanner =
-        rs.matchWinner === 'playerA' ? '恭喜！你方贏得整場比賽！' : '比賽結束，對手贏得本場勝利';
+        preCommit.matchWinner === 'playerA' ? '恭喜！你方贏得整場比賽！' : '比賽結束，對手贏得本場勝利';
       return;
     }
+
+    // P0-7: Dedicated Game-End Summary card BEFORE resetting scoreboard to 0:0 (never mislabel as 技術暫停!)
+    if (preCommit.pendingNextGame) {
+      const prevGame = preCommit.gameHistory[preCommit.gameHistory.length - 1];
+      const winner = (prevGame?.winner ?? (preCommit.scores.playerA >= preCommit.scores.playerB ? 'playerA' : 'playerB')) === 'playerA'
+        ? 'human'
+        : 'ai';
+      this.gameEndSummary = {
+        gameNumber: prevGame?.game ?? preCommit.currentGame,
+        winner,
+        humanScore: prevGame?.playerA ?? preCommit.scores.playerA,
+        aiScore: prevGame?.playerB ?? preCommit.scores.playerB,
+        humanGamesWon: preCommit.gamesWon.playerA,
+        aiGamesWon: preCommit.gamesWon.playerB,
+        humanWinners: this.gameHumanWinners,
+        aiErrors: this.gameAiErrors,
+        longestRally: this.gameLongestRally,
+        sidesWillSwap: true,
+      };
+      this.phase = 'GAME_END_SUMMARY';
+      this.intervalBanner = null;
+      this.pointBanner = null;
+      return;
+    }
+
+    this.ruleMachine.commitPendingTransitions();
+    const rs = this.ruleMachine.getState();
 
     if (rs.pendingInterval || rs.pendingChangeOfEnds) {
       this.phase = 'INTERVAL';
       const parts: string[] = [];
       if (rs.pendingInterval) {
-        parts.push(`第 ${rs.currentGame} 局 ${rs.config.intervalPoints} 分技術暫停`);
+        parts.push(`第 ${rs.currentGame} 局 · 技術暫停（${rs.config.intervalPoints} 分）`);
       }
       if (rs.pendingChangeOfEnds) {
         parts.push('雙方換邊（場館風場反轉）');
@@ -718,6 +816,7 @@ export class OfflineMatchController {
     this.humanAimTarget = frameInput.aimTarget;
 
     if (this.phase === 'HAWKEYE_REPLAY' && this.hawkEyeReplay) {
+      this.clearHumanCharge();
       this.hawkEyeReplay.elapsedSec += Math.min(deltaSec, 0.08);
       const t = this.hawkEyeReplay.elapsedSec;
       this.hawkEyeReplay.stage = t < 1.5 ? 1 : t < 3.7 ? 2 : 3;
@@ -735,6 +834,7 @@ export class OfflineMatchController {
     }
 
     if (this.phase === 'POINT_SCORED') {
+      this.clearHumanCharge();
       const dt = Math.min(deltaSec, 0.08);
       this.challengeWindowRemaining = Math.max(0, this.challengeWindowRemaining - dt);
       if (this.challengeWindowRemaining <= 0) {
@@ -744,6 +844,7 @@ export class OfflineMatchController {
     }
 
     if (this.phase === 'CHALLENGE_WINDOW') {
+      this.clearHumanCharge();
       const dt = Math.min(deltaSec, 0.08);
       this.challengeWindowRemaining = Math.max(0, this.challengeWindowRemaining - dt);
       if (this.aiChallengeTimer > 0) {
@@ -761,23 +862,29 @@ export class OfflineMatchController {
       return 0;
     }
 
-    if (this.phase === 'INTERVAL' || this.phase === 'MATCH_OVER') {
+    if (this.phase === 'INTERVAL' || this.phase === 'GAME_END_SUMMARY' || this.phase === 'MATCH_OVER') {
+      this.clearHumanCharge();
       return 0;
     }
 
-    const human = this.players.playerA1;
-    human.isHoldingSwing = frameInput.holdIntent !== null;
-    human.holdChargeTime = frameInput.holdIntent ? frameInput.holdDurationSec : 0;
-    this.humanHoldCategory = frameInput.holdIntent
-      ? (frameInput.holdCategory ?? intentToTacticalCategory(frameInput.holdIntent))
-      : null;
-    this.humanLiveChargeLevel = frameInput.holdIntent
-      ? normalizeChargeFromHold(frameInput.holdDurationSec, frameInput.chargeLevel)
-      : 0;
-    this.humanLiveSlice = frameInput.sliceVelocity;
-
     const rs = this.ruleMachine.getState();
     const isHumanServer = rs.activeServerSlot === 'playerA1';
+    const allowHoldInput = this.phase === 'IN_RALLY' || (this.phase === 'SERVE_READY' && isHumanServer);
+
+    const human = this.players.playerA1;
+    if (allowHoldInput && frameInput.holdIntent !== null) {
+      human.isHoldingSwing = true;
+      human.holdChargeTime = frameInput.holdDurationSec;
+      this.humanHoldCategory =
+        frameInput.holdCategory ?? intentToTacticalCategory(frameInput.holdIntent);
+      this.humanLiveChargeLevel = normalizeChargeFromHold(
+        frameInput.holdDurationSec,
+        frameInput.chargeLevel,
+      );
+      this.humanLiveSlice = frameInput.sliceVelocity;
+    } else {
+      this.clearHumanCharge();
+    }
     const serveSpaceTrigger =
       this.phase === 'SERVE_READY' && isHumanServer && frameInput.jumpPressed;
 
@@ -1016,6 +1123,11 @@ export class OfflineMatchController {
     reasonCode?: PointReasonCode,
   ): void {
     this.trailPoints = [];
+    this.clearHumanCharge();
+    this.gameLongestRally = Math.max(this.gameLongestRally, this.rallyCount);
+    if (faultWho !== 'playerA') {
+      this.gameAiErrors += 1;
+    }
     this.ruleMachine.recordNonChallengeableFault(faultWho, reason, reasonCode);
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
     this.pointBanner = reason;
@@ -1306,6 +1418,8 @@ export class OfflineMatchController {
     // Ground impact -> Line Judge initial call + Challenge Window
     if (shuttleRes.groundImpact) {
       this.trailPoints = [];
+      this.clearHumanCharge();
+      this.gameLongestRally = Math.max(this.gameLongestRally, this.rallyCount);
       const impact = shuttleRes.groundImpact;
       const forceErr = this.debugEdgeActive && this.debugForceError;
       const forceBlunder = this.debugEdgeActive && this.debugForceBlunder;
@@ -1320,6 +1434,13 @@ export class OfflineMatchController {
         forceLineJudgeError: forceErr,
         forceEgregiousBlunder: forceBlunder,
       });
+      if (resolution.winner === 'playerA') {
+        if (resolution.lineCall?.calledInBounds) {
+          this.gameHumanWinners += 1;
+        } else {
+          this.gameAiErrors += 1;
+        }
+      }
 
       const updatedRs = this.ruleMachine.getState();
       const lineCall = resolution.lineCall;
@@ -1459,6 +1580,7 @@ export class OfflineMatchController {
       lastLineCall: rs.lastLineCall,
       hawkEyeReplay: this.hawkEyeReplay ? { ...this.hawkEyeReplay } : null,
       intervalBanner: this.intervalBanner,
+      gameEndSummary: this.gameEndSummary ? { ...this.gameEndSummary } : null,
       matchWinner: rs.matchWinner ? (rs.matchWinner === 'playerA' ? 'human' : 'ai') : null,
       humanBurstStamina: human.burstStamina,
       humanFatigue: human.fatigue,

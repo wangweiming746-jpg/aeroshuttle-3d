@@ -22,12 +22,18 @@ export function App() {
   const [reconnectHint] = useState(() => loadReconnectSession());
   const [onlineIntent, setOnlineIntent] = useState<OnlineLaunchIntent | null>(null);
   const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
+  const [splashVisible, setSplashVisible] = useState<boolean>(true);
 
   useEffect(() => {
     void enterFullscreenLandscape();
-    return onHardwareBackButton(() => {
+    const timer = setTimeout(() => setSplashVisible(false), 650);
+    const unsub = onHardwareBackButton(() => {
       setConfirmExitOpen((prev) => !prev);
     });
+    return () => {
+      clearTimeout(timer);
+      unsub();
+    };
   }, []);
 
   const exitOverlay = confirmExitOpen ? (
@@ -115,6 +121,17 @@ export function App() {
       {content}
       <OrientationGuard />
       {exitOverlay}
+      {splashVisible && (
+        <div className="app-splash-overlay" aria-hidden="true">
+          <div className="app-splash-card">
+            <div className="app-splash-logo">AEROSHUTTLE 3D</div>
+            <div className="app-splash-sub">240 Hz 擬真羽球物理引擎載入完成</div>
+            <div className="app-splash-bar">
+              <div className="app-splash-fill" />
+            </div>
+          </div>
+        </div>
+      )}
     </>
   );
 }

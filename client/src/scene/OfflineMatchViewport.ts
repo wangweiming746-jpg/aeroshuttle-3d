@@ -73,6 +73,7 @@ export class OfflineMatchViewport {
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
   private paused = false;
+  private uiModalActive = false;
   private needsDeltaReset = false;
   private isTouchMode = detectTouchDevice();
   private readonly fpvRacketViewmodel: FirstPersonRacketViewmodel;
@@ -316,6 +317,13 @@ export class OfflineMatchViewport {
     }
   }
 
+  public setUiModalActive(active: boolean): void {
+    this.uiModalActive = active;
+    if (active) {
+      this.inputManager.cancelActiveCharge();
+    }
+  }
+
   public isPaused(): boolean {
     return this.paused;
   }
@@ -475,6 +483,7 @@ export class OfflineMatchViewport {
         chargeLevel: 0,
         swingTimer: 0,
         isSweetFlash: false,
+        isDeadBallOrModal: true,
       });
       this.renderer.render(this.scene, this.cameraRig.camera);
       return;
@@ -560,6 +569,9 @@ export class OfflineMatchViewport {
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
       this.assistVisuals.hideAll();
+      for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
+        this.avatars[slot].setBadgeVisible?.(false);
+      }
       this.arena.setNetMeshOpacity(
         computeFirstPersonNetOpacity(Math.abs(this.cameraRig.camera.position.z), false),
       );
@@ -589,8 +601,15 @@ export class OfflineMatchViewport {
       const activeSet = new Set(roster.map((r) => r.slot));
 
       const isFpv = this.cameraRig.getMode() === 'first_person';
+      const showBadges =
+        !this.uiModalActive &&
+        hud.phase !== 'CHALLENGE_WINDOW' &&
+        hud.phase !== 'INTERVAL' &&
+        hud.phase !== 'GAME_END_SUMMARY' &&
+        hud.phase !== 'MATCH_OVER';
       for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         this.avatars[slot].setFirstPersonVisibility?.(isFpv && slot === 'playerA1');
+        this.avatars[slot].setBadgeVisible?.(showBadges);
         this.avatars[slot].root.visible = activeSet.has(slot) && !(isFpv && slot === 'playerA1');
       }
       for (const entry of roster) {
@@ -664,6 +683,8 @@ export class OfflineMatchViewport {
         chargeLevel: hud.holdChargeRatio,
         swingTimer: updatedHuman.swingTimer,
         isSweetFlash: false,
+        isDeadBallOrModal:
+          this.uiModalActive || hud.phase !== 'IN_RALLY' || shuttle.isGrounded,
       });
 
       this.cameraRig.updateSmart(deltaSec, {

@@ -44,6 +44,7 @@ export interface PlayerAvatar {
   root: THREE.Group;
   update: (player: PlayerState, deltaSec: number, context?: AvatarUpdateContext) => void;
   setFirstPersonVisibility?: (enabled: boolean) => void;
+  setBadgeVisible?: (visible: boolean) => void;
   isHeadAndTorsoVisible?: () => boolean;
   triggerStringFlash?: (isSweetSpot?: boolean) => void;
   getDiagnostics?: () => AvatarDiagnostics;
@@ -905,6 +906,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   // Overhead team & server/receiver badge
   let badgeCanvas: HTMLCanvasElement | null = null;
   let badgeTexture: THREE.CanvasTexture | null = null;
+  let badgeSpriteRef: THREE.Sprite | null = null;
   let lastBadgeKey = '';
   const teamHex = resolveColorHex(palette.accentColor);
   if (typeof document !== 'undefined' && palette.roleTag) {
@@ -917,6 +919,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     const badgeSprite = new THREE.Sprite(spriteMat);
     badgeSprite.position.set(0, 2.04, 0);
     badgeSprite.scale.set(1.08, 0.23, 1);
+    badgeSpriteRef = badgeSprite;
     root.add(badgeSprite);
     disposables.push(badgeTexture, spriteMat);
   }
@@ -933,6 +936,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
   let smoothedTorsoPitch = 0.1;
   let smoothedPronationRoll = 0;
   let firstPersonHidden = false;
+  let badgeAllowed = true;
   let lastDiag: AvatarDiagnostics = {
     heightM: 1.76,
     contactShadowOpacity: 0.42,
@@ -956,7 +960,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     root.visible = showBody;
     root.traverse((obj) => {
       if (obj !== root) {
-        obj.visible = showBody;
+        obj.visible = showBody && (obj !== badgeSpriteRef || badgeAllowed);
       }
     });
   };
@@ -966,6 +970,12 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
     setFirstPersonVisibility(enabled: boolean) {
       firstPersonHidden = enabled;
       applyFirstPersonVisibility();
+    },
+    setBadgeVisible(visible: boolean) {
+      badgeAllowed = visible;
+      if (badgeSpriteRef) {
+        badgeSpriteRef.visible = visible && !firstPersonHidden;
+      }
     },
     isHeadAndTorsoVisible() {
       return root.visible && headGroup.visible && jerseyGroup.visible;

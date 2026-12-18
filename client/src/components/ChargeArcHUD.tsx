@@ -55,7 +55,7 @@ export function ChargeArcHUD({
           {zoneText}
         </span>
       </div>
-      <div className="charge-bar-track">
+      <div className="charge-bar-track" style={{ height: 6 }}>
         <div
           className="charge-bar-sweet-band"
           style={{

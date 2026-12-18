@@ -517,6 +517,7 @@ export class BwfMatchStateMachine {
       reason: lineCall.calledInBounds ? 'LINE_IN' : 'LINE_OUT',
       winnerSide: preliminaryWinner,
       isGroundLineCall: true,
+      absDistanceToLineMm: lineCall.absDistanceToLineMm,
     };
 
     const reason = this.formatLandingReason(
@@ -623,6 +624,7 @@ export class BwfMatchStateMachine {
         reason: lineCall.trueInBounds ? 'LINE_IN' : 'LINE_OUT',
         winnerSide: trueWinner,
         isGroundLineCall: true,
+        absDistanceToLineMm: lineCall.absDistanceToLineMm,
       };
       const trueReason = lineCall.trueInBounds
         ? `鷹眼改判 IN (${lineCall.absDistanceToLineMm.toFixed(1)} mm)！挑戰成功`

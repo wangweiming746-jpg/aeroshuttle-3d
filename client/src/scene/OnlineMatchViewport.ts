@@ -64,6 +64,7 @@ export class OnlineMatchViewport {
   private readonly shuttleDropRing: THREE.Mesh;
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
+  private uiModalActive = false;
   private needsDeltaReset = false;
   private isTouchMode = detectTouchDevice();
   private readonly fpvRacketViewmodel: FirstPersonRacketViewmodel;
@@ -296,6 +297,13 @@ export class OnlineMatchViewport {
     return this.assistVisuals.getLandingIndicatorStyle();
   }
 
+  public setUiModalActive(active: boolean): void {
+    this.uiModalActive = active;
+    if (active) {
+      this.inputManager.cancelActiveCharge();
+    }
+  }
+
   public resetNextFrameDelta(): void {
     this.needsDeltaReset = true;
     this.lastFrameMs = performance.now();
@@ -462,6 +470,9 @@ export class OnlineMatchViewport {
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
       this.assistVisuals.hideAll();
+      for (const s of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
+        this.avatars[s].setBadgeVisible?.(false);
+      }
       this.arena.setNetMeshOpacity(
         computeFirstPersonNetOpacity(Math.abs(this.cameraRig.camera.position.z), false),
       );
@@ -491,9 +502,15 @@ export class OnlineMatchViewport {
       const activeSet = new Set(roster.map((r) => r.slot));
 
       const isFpv = this.cameraRig.getMode() === 'first_person';
+      const showBadges =
+        !this.uiModalActive &&
+        hud.phase !== 'CHALLENGE_WINDOW' &&
+        hud.phase !== 'INTERVAL' &&
+        hud.phase !== 'MATCH_OVER';
       for (const s of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         const hideForFpv = isFpv && s === hud.mySlotId;
         this.avatars[s].setFirstPersonVisibility?.(hideForFpv);
+        this.avatars[s].setBadgeVisible?.(showBadges);
         this.avatars[s].root.visible = activeSet.has(s) && !hideForFpv;
       }
       for (const entry of roster) {
@@ -565,6 +582,8 @@ export class OnlineMatchViewport {
         chargeLevel: hud.holdChargeRatio,
         swingTimer: updatedLocal.swingTimer,
         isSweetFlash: false,
+        isDeadBallOrModal:
+          this.uiModalActive || hud.phase !== 'IN_RALLY' || shuttle.isGrounded,
       });
 
       this.cameraRig.updateSmart(deltaSec, {

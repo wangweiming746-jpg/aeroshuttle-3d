@@ -277,6 +277,7 @@ export class SparringAI {
   private predictCacheTimer = 0;
   private cachedIntercept: Vec3 | null = null;
   private cachedInterceptTime = -1;
+  private hasCachedIntercept = false;
   private splitTriggeredForHitTime = -1;
   private swingCooldown = 0;
   private rallyCounter = 0;
@@ -309,6 +310,7 @@ export class SparringAI {
     this.predictCacheTimer = 0;
     this.cachedIntercept = null;
     this.cachedInterceptTime = -1;
+    this.hasCachedIntercept = false;
     this.splitTriggeredForHitTime = -1;
     this.swingCooldown = 0;
   }
@@ -323,6 +325,7 @@ export class SparringAI {
     this.predictCacheTimer = 0;
     this.cachedIntercept = null;
     this.cachedInterceptTime = -1;
+    this.hasCachedIntercept = false;
     if (this.splitTriggeredForHitTime !== hitTime) {
       this.state = 'SPLIT_STEP';
       this.splitTriggeredForHitTime = hitTime;
@@ -334,16 +337,18 @@ export class SparringAI {
     aiSide: 1 | -1,
     simOptions: ShuttleSimOptions | undefined,
     dt: number,
+    aiPos?: Vec3,
   ): Vec3 | null {
     this.predictCacheTimer -= dt;
     if (
       this.predictCacheTimer <= 0 ||
-      this.cachedIntercept === null ||
-      Math.abs(shuttle.time - this.cachedInterceptTime) > 0.06
+      !this.hasCachedIntercept ||
+      Math.abs(shuttle.time - this.cachedInterceptTime) > 0.12
     ) {
-      this.cachedIntercept = this.predictIncomingIntercept(shuttle, aiSide, simOptions);
+      this.cachedIntercept = this.predictIncomingIntercept(shuttle, aiSide, simOptions, aiPos);
       this.cachedInterceptTime = shuttle.time;
-      this.predictCacheTimer = 0.04;
+      this.hasCachedIntercept = true;
+      this.predictCacheTimer = 0.1;
     }
     return this.cachedIntercept;
   }
@@ -352,6 +357,7 @@ export class SparringAI {
     shuttle: ShuttleState,
     aiSide: 1 | -1,
     simOptions?: ShuttleSimOptions,
+    aiPos?: Vec3,
   ): Vec3 | null {
     // Only predict if shuttle is heading toward AI half or already inside AI half
     const headingTowardAi = shuttle.velocity.z * aiSide > 0.2 || shuttle.position.z * aiSide > 0.1;
@@ -360,31 +366,54 @@ export class SparringAI {
     }
 
     let sim = shuttle;
-    const stepDt = FIXED_DT * 3; // 80 Hz deterministic lookahead
-    let bestPoint: Vec3 | null = null;
+    const stepDt = FIXED_DT * 4; // 60 Hz deterministic lookahead
+    let highPoint: Vec3 | null = null;
+    let reachablePoint: Vec3 | null = null;
+    let frontcourtLowPoint: Vec3 | null = null;
+    let landPoint: Vec3 | null = null;
+    const profile = this.getProfile();
+    const sprintSpeed = 5.6 * Math.max(0.8, profile.moveSpeedMult);
 
-    for (let i = 0; i < 90; i++) {
+    for (let i = 0; i < 70; i++) {
       const res = stepShuttle(sim, simOptions, stepDt);
       sim = res.state;
+      const t = (i + 1) * stepDt;
       if (sim.isGrounded) {
-        if (!bestPoint && sim.position.z * aiSide > 0) {
-          bestPoint = { x: sim.position.x, y: 0.7, z: sim.position.z };
+        if (sim.position.z * aiSide > 0) {
+          landPoint = { x: sim.position.x, y: 0.72, z: sim.position.z };
         }
         break;
       }
 
-      if (sim.position.z * aiSide > 0.35) {
-        if (sim.position.y >= 0.42 && sim.position.y <= 2.35) {
-          // Prefer earliest reachable comfortable height (~1.15 - 1.95 m) or low frontcourt net-drop pocket
-          bestPoint = { ...sim.position };
-          if (sim.velocity.y < 0 && sim.position.y <= 1.85) {
-            break;
+      const depthInHalf = sim.position.z * aiSide;
+      if (depthInHalf > 0.45 && sim.position.y >= 0.4 && sim.position.y <= 2.35) {
+        if (!highPoint && sim.velocity.y < 0 && sim.position.y <= 1.85 && depthInHalf >= 1.35) {
+          highPoint = { ...sim.position };
+        }
+        if (sim.position.y >= 0.55 && sim.position.y <= 1.45) {
+          frontcourtLowPoint = { ...sim.position };
+        }
+        if (aiPos && !reachablePoint) {
+          const dist = Math.hypot(sim.position.x - aiPos.x, sim.position.z - aiPos.z);
+          if (dist <= sprintSpeed * t + 1.15 && sim.position.y <= 1.95) {
+            reachablePoint = { ...sim.position };
           }
+        }
+        // Early exit once clearly beyond frontcourt 2.85 m short-serve zone or descending low in frontcourt
+        if (depthInHalf >= 2.85 && sim.velocity.y < 0 && sim.position.y <= 1.85) {
+          return highPoint ?? reachablePoint ?? sim.position;
+        }
+        if (depthInHalf < 2.85 && sim.velocity.y < 0 && sim.position.y <= 0.72) {
+          return frontcourtLowPoint ?? reachablePoint ?? sim.position;
         }
       }
     }
 
-    return bestPoint;
+    if (landPoint && Math.abs(landPoint.z) <= 2.85) {
+      return frontcourtLowPoint ?? reachablePoint ?? landPoint;
+    }
+
+    return highPoint ?? reachablePoint ?? frontcourtLowPoint ?? landPoint;
   }
 
   /**
@@ -405,9 +434,9 @@ export class SparringAI {
     const oppSide = -aiPlayer.side;
     const targetSign = (serveFromRight ? 1 : -1) * oppSide;
     const isFlickServe = this.difficulty !== 'NOVICE' && this.rallyCounter % 4 === 0;
-    const flickDepth = matchMode === 'doubles' ? 5.35 : 5.85;
+    const flickDepth = matchMode === 'doubles' ? 5.25 : 5.75;
     const aimTarget: Vec3 = isFlickServe
-      ? { x: targetSign * Math.max(0.8, 1.85 - profile.sidelineInsetM * 0.5), y: 0, z: oppSide * flickDepth }
+      ? { x: targetSign * Math.max(0.8, 1.75 - profile.sidelineInsetM * 0.5), y: 0, z: oppSide * flickDepth }
       : { x: targetSign * 0.95, y: 0, z: oppSide * 2.45 };
 
     // Keep shuttle strictly below BWF 1.15 m service limit
@@ -494,6 +523,7 @@ export class SparringAI {
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      this.hasCachedIntercept = false;
       const cover = computeDoublesPartnerTarget(me, partner, shuttle, false, lastTeamShotWasHighDefense);
       return {
         moveInput: this.steerToward(me, cover.target, false, false, true, opponentLastHitTime, 1.0),
@@ -514,6 +544,7 @@ export class SparringAI {
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      this.hasCachedIntercept = false;
       if (this.recoveryDelayRemaining > 0) {
         return {
           moveInput: {
@@ -548,6 +579,14 @@ export class SparringAI {
       };
     }
 
+    const isLowFrontBall =
+      shuttle.velocity.z * me.side > 0.2 &&
+      shuttle.position.y < 1.95 &&
+      Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 22;
+    if (isLowFrontBall && this.difficulty !== 'NOVICE') {
+      this.reactionRemaining = Math.min(this.reactionRemaining, (profile.reactionDelayMs / 1000) * 0.35);
+    }
+
     if (this.reactionRemaining > 0) {
       this.reactionRemaining = Math.max(0, this.reactionRemaining - dt);
       return {
@@ -568,7 +607,7 @@ export class SparringAI {
     }
 
     const predicted =
-      this.getCachedIncomingIntercept(shuttle, me.side, simOptions, dt) ??
+      this.getCachedIncomingIntercept(shuttle, me.side, simOptions, dt, me.position) ??
       (shuttle.position.z * me.side > 0 ? shuttle.position : { x: 0, y: 1.5, z: me.side * 3.6 });
     this.predictedTarget = predicted;
 
@@ -609,9 +648,10 @@ export class SparringAI {
 
     const contact = computeContactSweetSpotOffset(me, shuttle.position, 0);
     const shuttleInHalf = shuttle.position.z * me.side > 0.2;
-    const hittableH = shuttle.position.y >= 0.28 && shuttle.position.y <= 2.95;
+    const hittableH = shuttle.position.y >= 0.25 && shuttle.position.y <= 3.05;
     const horizDist = Math.hypot(shuttle.position.x - me.position.x, shuttle.position.z - me.position.z);
-    const urgentContact = shuttle.position.y < 1.15 || shuttle.velocity.y < -3.5 || horizDist <= 0.9;
+    const isShortFrontBall = shuttleInHalf && Math.abs(shuttle.position.z) <= 2.85;
+    const urgentContact = shuttle.position.y < 1.3 || isShortFrontBall || shuttle.velocity.y < -3.5 || horizDist <= 0.95;
 
     if (
       this.swingCooldown === 0 &&
@@ -619,7 +659,7 @@ export class SparringAI {
       shuttleInHalf &&
       hittableH &&
       contact.reachable &&
-      (horizDist <= NORMAL_REACH * 0.95 || (urgentContact && horizDist <= LUNGE_REACH))
+      (horizDist <= NORMAL_REACH * 1.05 || (urgentContact && horizontalReachMargin(horizDist, isShortFrontBall)))
     ) {
       this.state = 'SWING';
       this.swingCooldown = 0.28;
@@ -660,8 +700,14 @@ export class SparringAI {
       };
     }
 
+    const isShortFrontThreat = Math.abs(predicted.z) <= 2.75 && this.difficulty !== 'NOVICE';
     const needLunge =
-      shuttleInHalf && shuttle.position.y < 1.05 && horizDist > NORMAL_REACH && horizDist <= LUNGE_REACH + 0.35;
+      shuttleInHalf &&
+      ((shuttle.position.y < 1.2 && horizDist > NORMAL_REACH * 0.85 && horizDist <= LUNGE_REACH + 0.55) ||
+        (isShortFrontThreat && horizDist > NORMAL_REACH * 0.85 && horizDist <= LUNGE_REACH + 0.55));
+    const rushSpeedMult = isShortFrontThreat
+      ? Math.max(profile.moveSpeedMult, 0.95)
+      : profile.moveSpeedMult;
 
     this.state = 'INTERCEPT';
     return {
@@ -672,7 +718,7 @@ export class SparringAI {
         needLunge,
         false,
         opponentLastHitTime,
-        profile.moveSpeedMult,
+        rushSpeedMult,
       ),
       hitResult: null,
       aiState: this.state,
@@ -716,6 +762,7 @@ export class SparringAI {
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      this.hasCachedIntercept = false;
       return {
         moveInput: this.steerToward(
           aiPlayer,
@@ -738,6 +785,7 @@ export class SparringAI {
       this.predictCacheTimer = 0;
       this.cachedIntercept = null;
       this.cachedInterceptTime = -1;
+      this.hasCachedIntercept = false;
       if (this.recoveryDelayRemaining > 0) {
         return {
           moveInput: {
@@ -779,6 +827,15 @@ export class SparringAI {
       this.state = 'INTERCEPT';
     }
 
+    // Fast-react to short serves & soft frontcourt drops so AI never watches short balls land untouched
+    const isShortFrontIncoming =
+      shuttle.velocity.z * aiPlayer.side > 0.2 &&
+      shuttle.position.y < 1.95 &&
+      Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 22;
+    if (isShortFrontIncoming && this.difficulty !== 'NOVICE') {
+      this.reactionRemaining = Math.min(this.reactionRemaining, (profile.reactionDelayMs / 1000) * 0.35);
+    }
+
     if (this.reactionRemaining > 0) {
       this.reactionRemaining = Math.max(0, this.reactionRemaining - dt);
       return {
@@ -798,9 +855,9 @@ export class SparringAI {
       };
     }
 
-    // Recompute trajectory prediction periodically (25 Hz cache)
+    // Recompute trajectory prediction periodically
     this.predictedTarget =
-      this.getCachedIncomingIntercept(shuttle, aiPlayer.side, simOptions, dt) ??
+      this.getCachedIncomingIntercept(shuttle, aiPlayer.side, simOptions, dt, aiPlayer.position) ??
       (shuttle.position.z * aiPlayer.side > 0 ? shuttle.position : { x: 0, y: 1.5, z: baseZ });
 
     const targetDepth = Math.max(
@@ -814,14 +871,16 @@ export class SparringAI {
     };
 
     const contact = computeContactSweetSpotOffset(aiPlayer, shuttle.position, 0);
-    const shuttleInAiHalf = shuttle.position.z * aiPlayer.side > 0.25;
-    const shuttleHittableHeight = shuttle.position.y >= 0.28 && shuttle.position.y <= 3.05;
+    const shuttleInAiHalf = shuttle.position.z * aiPlayer.side > 0.22;
+    const shuttleHittableHeight = shuttle.position.y >= 0.25 && shuttle.position.y <= 3.05;
     const horizontalDist = Math.hypot(
       shuttle.position.x - aiPlayer.position.x,
       shuttle.position.z - aiPlayer.position.z,
     );
 
-    const urgentContact = shuttle.position.y < 1.15 || shuttle.velocity.y < -3.5 || horizontalDist <= 0.85;
+    const isShortFrontBall = shuttleInAiHalf && Math.abs(shuttle.position.z) <= 2.85;
+    const urgentContact =
+      shuttle.position.y < 1.3 || isShortFrontBall || shuttle.velocity.y < -3.5 || horizontalDist <= 0.95;
 
     if (
       this.swingCooldown === 0 &&
@@ -829,7 +888,8 @@ export class SparringAI {
       shuttleInAiHalf &&
       shuttleHittableHeight &&
       contact.reachable &&
-      (horizontalDist <= NORMAL_REACH * 0.95 || (urgentContact && horizontalDist <= LUNGE_REACH))
+      (horizontalDist <= NORMAL_REACH * 1.05 ||
+        (urgentContact && horizontalReachMargin(horizontalDist, isShortFrontBall)))
     ) {
       this.state = 'SWING';
       this.swingCooldown = 0.28;
@@ -862,10 +922,14 @@ export class SparringAI {
       };
     }
 
+    const isShortFrontThreat = Math.abs(this.predictedTarget.z) <= 2.75 && this.difficulty !== 'NOVICE';
     const needLunge =
       shuttleInAiHalf &&
-      ((shuttle.position.y < 1.05 && horizontalDist > NORMAL_REACH && horizontalDist <= LUNGE_REACH + 0.35) ||
-        (Math.abs(this.predictedTarget.z) < 2.25 && horizontalDist > NORMAL_REACH));
+      ((shuttle.position.y < 1.2 && horizontalDist > NORMAL_REACH * 0.85 && horizontalDist <= LUNGE_REACH + 0.55) ||
+        (isShortFrontThreat && horizontalDist > NORMAL_REACH * 0.85 && horizontalDist <= LUNGE_REACH + 0.55));
+    const rushSpeedMult = isShortFrontThreat
+      ? Math.max(profile.moveSpeedMult, 0.95)
+      : profile.moveSpeedMult;
 
     this.state = 'INTERCEPT';
     return {
@@ -876,7 +940,7 @@ export class SparringAI {
         needLunge,
         false,
         opponentLastHitTime,
-        profile.moveSpeedMult,
+        rushSpeedMult,
       ),
       hitResult: null,
       aiState: this.state,
@@ -1089,6 +1153,15 @@ export class SparringAI {
           : profile.minNetClearanceM;
     }
 
+    // Keep high-tier AI strictly inside safe baseline buffer (<= 3% MASTER / <= 5% PRO unforced out-of-bounds)
+    const maxSafeDepth =
+      this.difficulty === 'MASTER'
+        ? BWF_COURT.HALF_COURT_LENGTH - 0.44
+        : this.difficulty === 'PRO'
+          ? BWF_COURT.HALF_COURT_LENGTH - 0.48
+          : BWF_COURT.HALF_COURT_LENGTH - 0.55;
+    targetDepth = Math.min(maxSafeDepth, Math.max(0.75, targetDepth));
+
     return {
       intent,
       tacticalCategory,
@@ -1142,14 +1215,18 @@ export class SparringAI {
 export function getAiClearDepthRange(difficulty: AiDifficulty): readonly [number, number] {
   switch (difficulty) {
     case 'NOVICE':
-      return [4.85, 5.65];
+      return [4.75, 5.55];
     case 'INTERMEDIATE':
-      return [5.4, 6.15];
+      return [5.25, 6.0];
     case 'PRO':
-      return [5.75, 6.4];
+      return [5.58, 6.18];
     case 'MASTER':
-      return [6.0, 6.55];
+      return [5.8, 6.26];
   }
+}
+
+function horizontalReachMargin(horizDist: number, isShortFrontBall: boolean): boolean {
+  return horizDist <= (isShortFrontBall ? LUNGE_REACH + 0.32 : LUNGE_REACH);
 }
 
 export function pickAiClearDepth(difficulty: AiDifficulty, t = 0.5): number {

@@ -4,6 +4,8 @@ export type ActiveModal =
   | 'ROOM_PANEL'
   | 'PAUSE'
   | 'SETTINGS'
+  | 'INTERVAL_BREAK'
+  | 'GAME_END_SUMMARY'
   | 'HAWKEYE_RESULT'
   | 'MATCH_END'
   | null;
@@ -25,21 +27,34 @@ export function deriveHudVisibility(activeModal: ActiveModal): HudVisibilityStat
   };
 }
 
+export function getRightTouchButtonMode(
+  matchPhase: string,
+  isLocalServing: boolean,
+): 'SERVE_SELF' | 'PLAY' {
+  if (matchPhase === 'SERVE_READY' && isLocalServing) {
+    return 'SERVE_SELF';
+  }
+  return 'PLAY';
+}
+
 export interface ChargeBarGateInput {
   isCharging: boolean;
   isPaused: boolean;
   activeModal: ActiveModal;
   matchPhase: string;
+  isLocalServing?: boolean;
 }
 
 export function deriveCanRenderChargeBar(params: ChargeBarGateInput): boolean {
   if (!params.isCharging || params.isPaused || params.activeModal !== null) {
     return false;
   }
+  if (params.matchPhase === 'SERVE_READY') {
+    return params.isLocalServing !== false;
+  }
   return (
     params.matchPhase === 'IN_RALLY' ||
-    params.matchPhase === 'RALLY_IN_PROGRESS' ||
-    params.matchPhase === 'SERVE_READY'
+    params.matchPhase === 'RALLY_IN_PROGRESS'
   );
 }
 
@@ -54,8 +69,8 @@ export interface OverheadIndicatorGateInput {
 }
 
 /**
- * M7.4 Fix 4: Strictly prevent overhead indicator ("▲ 來球 0.0m 0.0s") from lingering
- * during dead-ball, point scored, challenge window, change-of-ends, pause, or ground contact.
+ * M7.4 Fix 4 + M7.7 P0-5: Strictly prevent overhead indicator ("▲ 來球") from lingering
+ * during dead-ball, point scored, challenge window, change-of-ends, pause, modals, or <= 0.05 s before ground contact.
  */
 export function canShowOverheadIndicator(input: OverheadIndicatorGateInput): boolean {
   if (input.cameraMode !== 'first_person') {
@@ -70,7 +85,7 @@ export function canShowOverheadIndicator(input: OverheadIndicatorGateInput): boo
   if (!input.shuttleInFlight || !input.isProjectedAboveViewportTop) {
     return false;
   }
-  if (input.timeToLandSec === null || input.timeToLandSec <= 0.02) {
+  if (input.timeToLandSec === null || input.timeToLandSec <= 0.05) {
     return false;
   }
   return true;
