@@ -359,6 +359,37 @@ export class RallyTrajectoryRecorder {
 }
 
 /**
+ * M7.8 P0-3: Active outer boundary distance for Hawk-Eye eligibility (mm).
+ * Strictly measures distance ONLY to active outer lines:
+ * - Rally (non-serve): outer sidelines (|X| = halfW) and baselines (|Z| = 6.70 m).
+ *   Excludes interior center line (X = 0), short service line (1.98 m), and doubles back service line (5.94 m).
+ * - Serve: outer sidelines (|X| = halfW), active back service line (6.70 m singles / 5.94 m doubles),
+ *   and front short service line (1.98 m when on target half). Strictly excludes interior center line (X = 0).
+ */
+export function computeDistanceToActiveOuterLineMm(
+  impactPos: Vec3,
+  mode: MatchMode,
+  isServeShot: boolean,
+  corkRadius: number = BWF_SHUTTLE.CORK_RADIUS,
+  serviceContext?: { targetSide: CourtSide; serviceCourt: ServiceCourt },
+): number {
+  const halfW = mode === 'singles' ? BWF_COURT.SINGLES_HALF_WIDTH : BWF_COURT.DOUBLES_HALF_WIDTH;
+  const distOuterX = Math.abs(halfW + corkRadius - Math.abs(impactPos.x));
+
+  if (!isServeShot) {
+    const distOuterZ = Math.abs(BWF_COURT.HALF_COURT_LENGTH + corkRadius - Math.abs(impactPos.z));
+    return Math.min(distOuterX, distOuterZ) * 1000;
+  }
+
+  const ts = serviceContext?.targetSide ?? (impactPos.z >= 0 ? 1 : -1);
+  const zLocal = impactPos.z * ts;
+  const backZ = mode === 'singles' ? BWF_COURT.HALF_COURT_LENGTH : BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z;
+  const distBackZ = Math.abs(backZ + corkRadius - zLocal);
+  const distShortZ = Math.abs(zLocal - (BWF_COURT.SHORT_SERVICE_LINE_Z - corkRadius));
+  return Math.min(distOuterX, distBackZ, distShortZ) * 1000;
+}
+
+/**
  * Evaluate exact BWF ground landing call using the cork footprint projection radius (13.5 mm).
  * Under BWF Law 1.3, 40 mm white lines belong to the IN court area: even 0.1 mm overlap is IN.
  */

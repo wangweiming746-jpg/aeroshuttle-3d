@@ -91,6 +91,21 @@ export interface GameEndSummary {
   sidesWillSwap: boolean;
 }
 
+export interface MatchEndSummary {
+  winner: 'human' | 'ai';
+  humanGamesWon: number;
+  aiGamesWon: number;
+  gameScores: Array<{
+    game: number;
+    human: number;
+    ai: number;
+    winner: 'human' | 'ai';
+  }>;
+  totalHumanWinners: number;
+  totalAiErrors: number;
+  longestRally: number;
+}
+
 export interface HitFeedbackInfo {
   quality: HitQuality;
   shotCategory: ShotCategory;
@@ -132,6 +147,7 @@ export interface MatchHUDState {
   sidesSwapped: boolean;
   windZ: number;
   rallyCount: number;
+  gameLongestRally: number;
   pointBanner: string | null;
   lineJudgeAnnouncement: string | null;
   challengeWindowSecRemaining: number;
@@ -141,6 +157,7 @@ export interface MatchHUDState {
   hawkEyeReplay: HawkEyeReplayState | null;
   intervalBanner: string | null;
   gameEndSummary: GameEndSummary | null;
+  matchEndSummary: MatchEndSummary | null;
   matchWinner: 'human' | 'ai' | null;
   humanBurstStamina: number;
   humanFatigue: number;
@@ -196,6 +213,7 @@ export class OfflineMatchController {
   private lastAssistOutput: FootworkAssistOutput | null = null;
   private lastHumanShotTarget: Vec3 | null = null;
 
+  private rallyId = 0;
   private rallyCount = 0;
   private challengeWindowRemaining = 0;
   private aiChallengeTimer = -1;
@@ -205,10 +223,14 @@ export class OfflineMatchController {
   private lineJudgeAnnouncement: string | null = null;
   private intervalBanner: string | null = null;
   private gameEndSummary: GameEndSummary | null = null;
+  private matchEndSummary: MatchEndSummary | null = null;
 
   private gameHumanWinners = 0;
   private gameAiErrors = 0;
   private gameLongestRally = 0;
+  private matchHumanWinners = 0;
+  private matchAiErrors = 0;
+  private matchLongestRally = 0;
 
   private hawkEyeReplay: HawkEyeReplayState | null = null;
   private verdictCuePlayed = false;
@@ -296,9 +318,13 @@ export class OfflineMatchController {
     this.hawkEyeReplay = null;
     this.intervalBanner = null;
     this.gameEndSummary = null;
+    this.matchEndSummary = null;
     this.gameHumanWinners = 0;
     this.gameAiErrors = 0;
     this.gameLongestRally = 0;
+    this.matchHumanWinners = 0;
+    this.matchAiErrors = 0;
+    this.matchLongestRally = 0;
     this.lineJudgeAnnouncement = null;
     this.debugEdgeActive = false;
     this.debugForceError = false;
@@ -409,9 +435,13 @@ export class OfflineMatchController {
     this.hawkEyeReplay = null;
     this.intervalBanner = null;
     this.gameEndSummary = null;
+    this.matchEndSummary = null;
     this.gameHumanWinners = 0;
     this.gameAiErrors = 0;
     this.gameLongestRally = 0;
+    this.matchHumanWinners = 0;
+    this.matchAiErrors = 0;
+    this.matchLongestRally = 0;
     this.lineJudgeAnnouncement = null;
     this.debugEdgeActive = false;
     this.prepareNextPoint();
@@ -527,6 +557,7 @@ export class OfflineMatchController {
     this.lastHumanShotTarget = null;
     this.trajectoryRecorder.clear();
     this.phase = 'SERVE_READY';
+    this.rallyId += 1;
     this.rallyCount = 0;
     this.isServeFlight = false;
     this.lastTeamShotWasHighDefense = false;
@@ -630,11 +661,15 @@ export class OfflineMatchController {
   public restartMatchZero(): void {
     this.ruleMachine.reset();
     this.gameEndSummary = null;
+    this.matchEndSummary = null;
     this.intervalBanner = null;
     this.hawkEyeReplay = null;
     this.gameHumanWinners = 0;
     this.gameAiErrors = 0;
     this.gameLongestRally = 0;
+    this.matchHumanWinners = 0;
+    this.matchAiErrors = 0;
+    this.matchLongestRally = 0;
     this.prepareNextPoint();
   }
 
@@ -760,6 +795,21 @@ export class OfflineMatchController {
 
     const preCommit = this.ruleMachine.getState();
     if (preCommit.matchWinner) {
+      this.matchEndSummary = {
+        winner: preCommit.matchWinner === 'playerA' ? 'human' : 'ai',
+        humanGamesWon: preCommit.gamesWon.playerA,
+        aiGamesWon: preCommit.gamesWon.playerB,
+        gameScores: preCommit.gameHistory.map((g) => ({
+          game: g.game,
+          human: g.playerA,
+          ai: g.playerB,
+          winner: g.winner === 'playerA' ? 'human' : 'ai',
+        })),
+        totalHumanWinners: this.matchHumanWinners,
+        totalAiErrors: this.matchAiErrors,
+        longestRally: Math.max(this.matchLongestRally, this.gameLongestRally),
+      };
+      this.gameEndSummary = null;
       this.ruleMachine.commitPendingTransitions();
       this.phase = 'MATCH_OVER';
       this.pointBanner =
@@ -1066,6 +1116,8 @@ export class OfflineMatchController {
     this.lastTeamShotWasHighDefense =
       res.shotCategory === 'clear' || res.shotCategory === 'lift';
     this.rallyCount += 1;
+    this.gameLongestRally = Math.max(this.gameLongestRally, this.rallyCount);
+    this.matchLongestRally = Math.max(this.matchLongestRally, this.rallyCount);
     this.trailPoints = [
       {
         position: Vec3Math.clone(res.shuttle.position),
@@ -1081,6 +1133,7 @@ export class OfflineMatchController {
       quality: res.quality,
       speedMs: res.launchSpeedMs,
       shotCategory: res.shotCategory,
+      contactKey: `off:${this.rallyId}:${this.rallyCount}`,
     });
 
     this.lastHitFeedback = {
@@ -1125,8 +1178,10 @@ export class OfflineMatchController {
     this.trailPoints = [];
     this.clearHumanCharge();
     this.gameLongestRally = Math.max(this.gameLongestRally, this.rallyCount);
+    this.matchLongestRally = Math.max(this.matchLongestRally, this.rallyCount);
     if (faultWho !== 'playerA') {
       this.gameAiErrors += 1;
+      this.matchAiErrors += 1;
     }
     this.ruleMachine.recordNonChallengeableFault(faultWho, reason, reasonCode);
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
@@ -1349,6 +1404,7 @@ export class OfflineMatchController {
           false,
           simOpts,
           FIXED_DT,
+          this.isServeFlight,
         );
         this.stepSlotWithSqueakCheck('playerB1', aiOut.moveInput);
         if (aiOut.hitResult) {
@@ -1420,6 +1476,7 @@ export class OfflineMatchController {
       this.trailPoints = [];
       this.clearHumanCharge();
       this.gameLongestRally = Math.max(this.gameLongestRally, this.rallyCount);
+      this.matchLongestRally = Math.max(this.matchLongestRally, this.rallyCount);
       const impact = shuttleRes.groundImpact;
       const forceErr = this.debugEdgeActive && this.debugForceError;
       const forceBlunder = this.debugEdgeActive && this.debugForceBlunder;
@@ -1437,8 +1494,10 @@ export class OfflineMatchController {
       if (resolution.winner === 'playerA') {
         if (resolution.lineCall?.calledInBounds) {
           this.gameHumanWinners += 1;
+          this.matchHumanWinners += 1;
         } else {
           this.gameAiErrors += 1;
+          this.matchAiErrors += 1;
         }
       }
 
@@ -1572,6 +1631,7 @@ export class OfflineMatchController {
       sidesSwapped: rs.sidesSwapped,
       windZ: this.baseWind.z * rs.windMultiplier,
       rallyCount: this.rallyCount,
+      gameLongestRally: this.gameLongestRally,
       pointBanner: this.pointBanner,
       lineJudgeAnnouncement: this.lineJudgeAnnouncement,
       challengeWindowSecRemaining: this.challengeWindowRemaining,
@@ -1581,6 +1641,12 @@ export class OfflineMatchController {
       hawkEyeReplay: this.hawkEyeReplay ? { ...this.hawkEyeReplay } : null,
       intervalBanner: this.intervalBanner,
       gameEndSummary: this.gameEndSummary ? { ...this.gameEndSummary } : null,
+      matchEndSummary: this.matchEndSummary
+        ? {
+            ...this.matchEndSummary,
+            gameScores: this.matchEndSummary.gameScores.map((g) => ({ ...g })),
+          }
+        : null,
       matchWinner: rs.matchWinner ? (rs.matchWinner === 'playerA' ? 'human' : 'ai') : null,
       humanBurstStamina: human.burstStamina,
       humanFatigue: human.fatigue,

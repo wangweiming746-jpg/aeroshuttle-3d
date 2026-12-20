@@ -110,6 +110,13 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     loadFirstPersonRacketMode(),
   );
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const settingsBodyRef = useRef<HTMLDivElement | null>(null);
+  const [settingsHasMoreBelow, setSettingsHasMoreBelow] = useState<boolean>(true);
+  const updateSettingsScrollHint = () => {
+    const el = settingsBodyRef.current;
+    if (!el) return;
+    setSettingsHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+  };
   const toastController = useMemo(() => new ToastController(2000), []);
   const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
   const lastAnnouncementRef = useRef<string | null>(null);
@@ -1127,6 +1134,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             }
             isServePhase={hud.phase === 'SERVE_READY'}
             modalLocked={hud.phase === 'CHALLENGE_WINDOW' && Boolean(hud.canMyChallenge)}
+            canRenderChargeBar={canShowChargeBar}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);
@@ -1377,7 +1385,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     </button>
                   </div>
                 </div>
-                <div className="settings-modal-body">
+                <div
+                  className="settings-modal-body"
+                  ref={settingsBodyRef}
+                  onScroll={updateSettingsScrollHint}
+                >
 
                 {/* 1. 連線狀態與救援專區 */}
                 <div className="settings-section-box">
@@ -1575,7 +1587,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   </div>
                 )}
                 </div>
-                <div className="settings-scroll-fade" aria-hidden="true" />
+                {settingsHasMoreBelow && (
+                  <div className="settings-scroll-fade" aria-hidden="true">
+                    <span className="settings-scroll-cue">⌄ 下滑更多設定</span>
+                  </div>
+                )}
               </div>
             )}
 

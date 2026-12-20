@@ -82,6 +82,14 @@ export function LobbyView({
   );
   const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
   const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
+  const [isPureMobileTouch] = useState<boolean>(() => {
+    if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+      return false;
+    }
+    const coarse = window.matchMedia('(pointer: coarse)').matches;
+    const fineHover = window.matchMedia('(hover: hover) and (pointer: fine)').matches;
+    return coarse && !fineHover;
+  });
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -129,23 +137,25 @@ export function LobbyView({
             240 Hz RK4 氣動物理 · 1v1 / 2v2 BWF 雙打輪轉 · 3D 鷹眼系統 · 電腦鍵鼠與手機橫屏觸控跨平台連線
           </p>
           <div className="lobby-platform-bar">
-            <div className="lobby-platform-group">
-              <span className="lobby-platform-label">操作裝置</span>
-              {(['auto', 'desktop', 'touch'] as const).map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  className={`btn btn-compact ${inputPref === m ? 'btn-active' : ''}`}
-                  onClick={() => {
-                    setInputPref(m);
-                    saveInputModePreference(m);
-                  }}
-                >
-                  {m === 'auto' ? '自動偵測' : m === 'desktop' ? '電腦鍵鼠' : '手機觸控'}
-                </button>
-              ))}
-            </div>
-            <div className="lobby-platform-group">
+            {!isPureMobileTouch && (
+              <div className="lobby-platform-group lobby-input-group">
+                <span className="lobby-platform-label">操作裝置</span>
+                {(['auto', 'desktop', 'touch'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    className={`btn btn-compact ${inputPref === m ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      setInputPref(m);
+                      saveInputModePreference(m);
+                    }}
+                  >
+                    {m === 'auto' ? '自動偵測' : m === 'desktop' ? '電腦鍵鼠' : '手機觸控'}
+                  </button>
+                ))}
+              </div>
+            )}
+            <div className="lobby-platform-group lobby-quality-group">
               <span className="lobby-platform-label">畫質預設</span>
               {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
                 <button

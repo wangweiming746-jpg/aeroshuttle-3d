@@ -92,6 +92,7 @@ const INITIAL_HUD: MatchHUDState = {
   sidesSwapped: false,
   windZ: 1.2,
   rallyCount: 0,
+  gameLongestRally: 0,
   pointBanner: '輪到你發球（右發球區）：左鍵偷發／中鍵高遠／右鍵短發',
   lineJudgeAnnouncement: null,
   challengeWindowSecRemaining: 0,
@@ -101,6 +102,7 @@ const INITIAL_HUD: MatchHUDState = {
   hawkEyeReplay: null,
   intervalBanner: null,
   gameEndSummary: null,
+  matchEndSummary: null,
   matchWinner: null,
   humanBurstStamina: 100,
   humanFatigue: 0,
@@ -187,6 +189,13 @@ export function OfflineMatchView({
   const [draftLineJudgeMode, setDraftLineJudgeMode] = useState<LineJudgeMode>('realistic');
   const [draftEgregiousRate, setDraftEgregiousRate] = useState<number>(0.0005);
   const [showSettings, setShowSettings] = useState<boolean>(false);
+  const settingsBodyRef = useRef<HTMLDivElement | null>(null);
+  const [settingsHasMoreBelow, setSettingsHasMoreBelow] = useState<boolean>(true);
+  const updateSettingsScrollHint = () => {
+    const el = settingsBodyRef.current;
+    if (!el) return;
+    setSettingsHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
+  };
   const [initialDeviceIsTouch] = useState<boolean>(() => detectInitialInputDeviceMode() === 'TOUCH');
   const [runtimeDeviceMode, setRuntimeDeviceMode] = useState<InputDeviceMode>(() =>
     detectInitialInputDeviceMode(),
@@ -1022,6 +1031,7 @@ export function OfflineMatchView({
             isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
             isServePhase={hud.phase === 'SERVE_READY'}
             modalLocked={hud.phase === 'CHALLENGE_WINDOW' && hud.canHumanChallenge}
+            canRenderChargeBar={canShowChargeBar}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
               void triggerHaptic(style);
@@ -1109,7 +1119,11 @@ export function OfflineMatchView({
                     </button>
                   </div>
                 </div>
-                <div className="settings-modal-body">
+                <div
+                  className="settings-modal-body"
+                  ref={settingsBodyRef}
+                  onScroll={updateSettingsScrollHint}
+                >
                   <div className="cam-row">
                     <span className="bar-label">主音量：</span>
                     <input
@@ -1352,7 +1366,11 @@ export function OfflineMatchView({
                     </button>
                   </div>
                 </div>
-                <div className="settings-scroll-fade" aria-hidden="true" />
+                {settingsHasMoreBelow && (
+                  <div className="settings-scroll-fade" aria-hidden="true">
+                    <span className="settings-scroll-cue">⌄ 下滑更多設定</span>
+                  </div>
+                )}
               </div>
             )}
 
@@ -1365,8 +1383,8 @@ export function OfflineMatchView({
                   </span>
                 </div>
                 <div className="line-judge-call">{hud.intervalBanner ?? `第 ${hud.currentGame} 局 · 技術暫停`}</div>
-                <p className="lobby-hint-text">
-                  本局目前比分 {hud.humanScore} : {hud.aiScore}（連拍最長 {hud.rallyCount} 拍）
+                <p className="lobby-hint-text" data-testid="interval-longest-rally">
+                  本局目前比分 {hud.humanScore} : {hud.aiScore}（連拍最長 {hud.gameLongestRally} 拍）
                 </p>
                 <div className="cam-row">
                   <button
@@ -1444,11 +1462,47 @@ export function OfflineMatchView({
             )}
 
             {activeModal === 'MATCH_END' && (
-              <>
+              <div className="match-end-summary-shell" data-testid="match-end-summary">
+                <div className="panel-heading">
+                  <span>整場比賽結束</span>
+                  <span>
+                    總局數 {hud.humanGamesWon} : {hud.aiGamesWon}
+                  </span>
+                </div>
                 <div className="line-judge-call">
                   {hud.matchWinner === 'human' ? '恭喜獲勝！' : '對手獲勝'} ({hud.humanGamesWon} :{' '}
                   {hud.aiGamesWon})
                 </div>
+                {hud.matchEndSummary && (
+                  <div
+                    className="hawkeye-verdict-banner verdict-in"
+                    style={{
+                      background: 'rgba(15, 23, 42, 0.85)',
+                      borderColor:
+                        hud.matchWinner === 'human'
+                          ? 'rgba(52, 211, 153, 0.65)'
+                          : 'rgba(248, 113, 113, 0.6)',
+                    }}
+                  >
+                    <div className="match-end-game-chips">
+                      {hud.matchEndSummary.gameScores.map((gs) => (
+                        <span
+                          key={gs.game}
+                          className={`match-end-game-chip ${
+                            gs.winner === 'human' ? 'chip-win' : 'chip-loss'
+                          }`}
+                        >
+                          G{gs.game} {gs.human} : {gs.ai}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="verdict-detail">
+                      <span>總致勝分 {hud.matchEndSummary.totalHumanWinners}</span>
+                      <span>對手總失誤 {hud.matchEndSummary.totalAiErrors}</span>
+                      <span>整場最長多拍 {hud.matchEndSummary.longestRally} 拍</span>
+                    </div>
+                  </div>
+                )}
                 <div className="cam-row">
                   <button
                     type="button"
@@ -1465,7 +1519,7 @@ export function OfflineMatchView({
                     返回大廳
                   </button>
                 </div>
-              </>
+              </div>
             )}
           </div>
         </div>

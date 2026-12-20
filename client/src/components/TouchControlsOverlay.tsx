@@ -9,6 +9,7 @@ export interface TouchControlsOverlayProps {
   isServeTurn: boolean;
   isServePhase?: boolean;
   modalLocked?: boolean;
+  canRenderChargeBar?: boolean;
   onUnlockAudio: () => void;
   onTriggerHaptic?: (style: HapticStyle) => void;
 }
@@ -79,28 +80,28 @@ function ShotGlyphSvg({ kind }: { kind: 'jump' | 'attack' | 'clear' | 'net' | 'f
     case 'jump':
       return (
         <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 4l-4 4h2.5v7h3V8H16l-4-4zM6 19h12" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M12 4l-4 4h2.5v7h3V8H16l-4-4zM6 19h12" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case 'attack':
     case 'flick':
       return (
         <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M5 5l13 13M18 11v7h-7M8 4l2 2" stroke="currentColor" strokeWidth="2.1" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M5 5l13 13M18 11v7h-7M8 4l2 2" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case 'clear':
     case 'high_serve':
       return (
         <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M4 17c4-9 10-11 16-6M16 7l4 4-4.5 1" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M4 17c4-9 10-11 16-6M16 7l4 4-4.5 1" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
     case 'net':
     case 'short_serve':
       return (
         <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M3 16h18M7 11c3-4 7-4 10 0M15 9l2 2-2.5 1" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M3 16h18M7 11c3-4 7-4 10 0M15 9l2 2-2.5 1" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
         </svg>
       );
   }
@@ -136,6 +137,7 @@ export function TouchControlsOverlay({
   isServeTurn,
   isServePhase = false,
   modalLocked = false,
+  canRenderChargeBar = true,
   onUnlockAudio,
   onTriggerHaptic,
 }: TouchControlsOverlayProps) {
@@ -148,12 +150,25 @@ export function TouchControlsOverlay({
   const isServeSelf = isServePhase && isServeTurn;
 
   useEffect(() => {
-    if (modalLocked) {
+    if (modalLocked || !canRenderChargeBar) {
       controller.resetAll();
       setVis(INITIAL_VISUAL);
       prevVisRef.current = INITIAL_VISUAL;
-      return;
+      if (modalLocked) {
+        return;
+      }
     }
+    const forceClearShot = () => {
+      controller.resetAll();
+      setVis(INITIAL_VISUAL);
+      prevVisRef.current = INITIAL_VISUAL;
+    };
+    const onVisChange = () => {
+      if (document.hidden) forceClearShot();
+    };
+    window.addEventListener('blur', forceClearShot);
+    document.addEventListener('visibilitychange', onVisChange);
+
     let raf = 0;
     const sync = () => {
       const next = controller.getVisualState();
@@ -164,8 +179,12 @@ export function TouchControlsOverlay({
       raf = requestAnimationFrame(sync);
     };
     raf = requestAnimationFrame(sync);
-    return () => cancelAnimationFrame(raf);
-  }, [controller, modalLocked]);
+    return () => {
+      cancelAnimationFrame(raf);
+      window.removeEventListener('blur', forceClearShot);
+      document.removeEventListener('visibilitychange', onVisChange);
+    };
+  }, [controller, modalLocked, canRenderChargeBar]);
 
   const checkCancelZoneHit = (clientX: number, clientY: number): boolean | undefined => {
     const el = cancelZoneRef.current;
@@ -211,6 +230,10 @@ export function TouchControlsOverlay({
   };
 
   const showOnboardingText = dragHintCount <= 3;
+  // M7.8 P1-1: Bind cancel chip strictly to single source of truth (never orphan when not charging / dead-ball)
+  const showCancelChip = Boolean(
+    canRenderChargeBar && !modalLocked && vis.activeShotCategory !== null,
+  );
 
   return (
     <div
@@ -227,9 +250,10 @@ export function TouchControlsOverlay({
 
       {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Airborne Jump */}
       <div className="touch-right-cluster">
-        {vis.activeShotCategory !== null && (
+        {showCancelChip && (
           <div
             ref={cancelZoneRef}
+            data-testid="touch-cancel-chip"
             className={`${
               showOnboardingText ? 'touch-cancel-zone' : 'touch-cancel-chip'
             } ${vis.inCancelZone ? 'touch-cancel-zone-active' : ''}`}

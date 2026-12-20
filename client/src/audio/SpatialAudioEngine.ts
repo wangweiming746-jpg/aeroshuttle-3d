@@ -2,7 +2,7 @@ import type { HitQuality, ShotCategory, Vec3 } from '@aeroshuttle/shared';
 import { BwfBlastAudioEngine } from './BwfBlastAudioEngine.js';
 
 export type SpatialAudioEvent =
-  | { type: 'hit'; pos: Vec3; quality: HitQuality; speedMs: number; shotCategory?: ShotCategory }
+  | { type: 'hit'; pos: Vec3; quality: HitQuality; speedMs: number; shotCategory?: ShotCategory; contactKey?: string }
   | { type: 'squeak'; pos: Vec3; intensity: number }
   | { type: 'net'; pos: Vec3; kind: 'mesh' | 'net_cord' | 'post' }
   | { type: 'floor_drop'; pos: Vec3 }
@@ -420,7 +420,7 @@ export class SpatialAudioEngine {
   public dispatchEvent(evt: SpatialAudioEvent): void {
     switch (evt.type) {
       case 'hit':
-        this.playRacketHit(evt.pos, evt.quality, evt.speedMs, evt.shotCategory);
+        this.playRacketHit(evt.pos, evt.quality, evt.speedMs, evt.shotCategory, evt.contactKey);
         break;
       case 'squeak':
         this.playShoeSqueak(evt.pos, evt.intensity);
@@ -454,14 +454,15 @@ export class SpatialAudioEngine {
     quality: HitQuality,
     speedMs: number,
     shotCategory?: ShotCategory,
+    contactKey?: string,
   ): void {
     if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
-    // Route exclusively through BwfBlastAudioEngine (zero duplicate unfiltered SpatialAudioEngine reverb send)
+    // Route exclusively through BwfBlastAudioEngine with contact debounce (zero duplicate reverb send)
     const outNode = this.createHrtfPanner(pos, 0);
     if (!outNode) return;
-    this.bwfEngine.playHit(outNode, quality, speedMs, shotCategory);
+    this.bwfEngine.playHit(outNode, quality, speedMs, shotCategory, contactKey);
   }
 
   public playFloorDrop(pos: Vec3): void {
@@ -490,40 +491,37 @@ export class SpatialAudioEngine {
    * High-frequency PU court shoe friction squeak (2.2 - 4.2 kHz narrowband) on sharp deceleration.
    */
   public playShoeSqueak(pos: Vec3, intensity = 0.7): void {
-    if (!this.ctx || this.ctx.state !== 'running' || this.muted) {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
     const nowMs = performance.now();
-    if (nowMs - this.lastSqueakTimeMs < 180) {
+    if (nowMs - this.lastSqueakTimeMs < 220) {
       return;
     }
     this.lastSqueakTimeMs = nowMs;
 
-    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z }, 0.08);
+    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z }, 0.06);
     if (!panner) return;
 
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    const baseFreq = 2350 + Math.random() * 850;
-    osc.frequency.setValueAtTime(baseFreq, now);
-    osc.frequency.linearRampToValueAtTime(Math.min(4150, baseFreq * 1.24), now + 0.032);
-    osc.frequency.linearRampToValueAtTime(Math.max(2200, baseFreq * 0.94), now + 0.082);
+    // Short damped filtered-noise PU sole chirp (no piercing sine oscillator / high-Q whistle)
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
 
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.value = Math.min(4100, baseFreq * 1.1);
-    bp.Q.value = 7.5;
+    bp.frequency.setValueAtTime(2300, now);
+    bp.Q.value = 2.2;
 
     const gain = this.ctx.createGain();
-    const peak = Math.max(0.07, Math.min(0.26, intensity * 0.24));
+    const peak = Math.max(0.03, Math.min(0.1, intensity * 0.095));
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(peak, now + 0.012);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.088);
+    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.045);
 
-    osc.connect(bp).connect(gain).connect(panner);
-    osc.start(now);
-    osc.stop(now + 0.095);
+    noise.connect(bp).connect(gain).connect(panner);
+    noise.start(now, Math.random() * 0.08);
+    noise.stop(now + 0.052);
   }
 
   /**
@@ -555,7 +553,7 @@ export class SpatialAudioEngine {
     const cordBp = this.ctx.createBiquadFilter();
     cordBp.type = 'bandpass';
     cordBp.frequency.value = kind === 'net_cord' ? 320 : 195;
-    cordBp.Q.value = 6.5;
+    cordBp.Q.value = 2.2;
     const og = this.ctx.createGain();
     og.gain.setValueAtTime(0.001, now);
     og.gain.linearRampToValueAtTime(0.32, now + 0.001);
@@ -602,32 +600,40 @@ export class SpatialAudioEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    // Crisp broadcast scoreboard tick + understated filtered crowd applause burst (no cheap sine bubble jump)
-    const chime = this.ctx.createOscillator();
-    chime.type = 'triangle';
-    chime.frequency.setValueAtTime(winnerIsMe ? 740 : 415, now);
-    const chimeGain = this.ctx.createGain();
-    chimeGain.gain.setValueAtTime(0.001, now);
-    chimeGain.gain.linearRampToValueAtTime(winnerIsMe ? 0.08 : 0.055, now + 0.004);
-    chimeGain.gain.exponentialRampToValueAtTime(0.0008, now + 0.085);
-    chime.connect(chimeGain).connect(this.masterGain);
-    chime.start(now);
-    chime.stop(now + 0.095);
+    // Understated broadcast two-note scoreboard confirmation (lowpass damped triangle, zero chat-bubble tone)
+    const freqs = winnerIsMe ? [480, 620] : [350, 285];
+    freqs.forEach((freq, idx) => {
+      const start = now + idx * 0.056;
+      const osc = this.ctx!.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(freq, start);
+      const lpf = this.ctx!.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 1800;
+      lpf.Q.value = 0.7;
+      const g = this.ctx!.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(winnerIsMe ? 0.075 : 0.055, start + 0.004);
+      g.gain.exponentialRampToValueAtTime(0.0008, start + 0.042);
+      osc.connect(lpf).connect(g).connect(this.masterGain!);
+      osc.start(start);
+      osc.stop(start + 0.048);
+    });
 
     if (winnerIsMe && this.noiseBuffer) {
       const crowd = this.ctx.createBufferSource();
       crowd.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 1150;
+      bp.frequency.value = 1050;
       bp.Q.value = 0.85;
       const cg = this.ctx.createGain();
-      cg.gain.setValueAtTime(0.001, now + 0.02);
-      cg.gain.linearRampToValueAtTime(0.045, now + 0.07);
+      cg.gain.setValueAtTime(0.001, now + 0.04);
+      cg.gain.linearRampToValueAtTime(0.036, now + 0.09);
       cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
       crowd.connect(bp).connect(cg).connect(this.masterGain);
-      crowd.start(now + 0.02);
-      crowd.stop(now + 0.245);
+      crowd.start(now + 0.04);
+      crowd.stop(now + 0.25);
     }
   }
 

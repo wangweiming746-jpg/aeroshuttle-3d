@@ -4,8 +4,9 @@ export const BWF_BG65_PITCH_SCALE = 0.94;
 export const BWF_SUPER1000_REVERB_MIX = 0.18;
 export const BWF_SUPER1000_HPF_HZ = 250;
 export const BWF_SUPER1000_HPF_Q = 0.7;
-export const BWF_SMASH_LOW_DECAY_MS = 68;
+export const BWF_SMASH_LOW_DECAY_MS = 65;
 export const BWF_MAX_RESONANCE_Q = 1.8;
+export const BWF_HIT_DEBOUNCE_MS = 100;
 
 export type BwfShotSoundKey =
   | 'jump_smash'
@@ -52,7 +53,7 @@ export const BWF_SHOT_PROFILES: Record<BwfShotSoundKey, BwfShotAudioProfile> = {
     wavUrl: '/audio/shots/BWF_stick_smash_30lbs_exbolt63.wav',
     bodyStartHz: 275 * BWF_BG65_PITCH_SCALE,
     bodyEndHz: 120 * BWF_BG65_PITCH_SCALE,
-    decayMs: 62,
+    decayMs: 60,
   },
   clear: {
     key: 'clear',
@@ -103,8 +104,8 @@ export const BWF_SHOT_PROFILES: Record<BwfShotSoundKey, BwfShotAudioProfile> = {
     decayMs: 52,
     cutBandHz: 350,
     boostFreqHz: 1900 * BWF_BG65_PITCH_SCALE,
-    boostQ: 1.5,
-    boostGainDb: 2.5,
+    boostQ: 1.4,
+    boostGainDb: 2.0,
   },
   net_spin: {
     key: 'net_spin',
@@ -205,6 +206,8 @@ export class BwfBlastAudioEngine {
   private readonly sampleCache = new Map<string, AudioBuffer>();
   private preloadPromise: Promise<BwfSampleLoadStats> | null = null;
   private unlockedSilentBuffer = false;
+  private lastHitTriggerMs = -Infinity;
+  private lastContactKey: string | null = null;
 
   public bindContext(ctx: AudioContext, destination: AudioNode): AudioNode {
     if (this.ctx === ctx && this.masterGain) {
@@ -311,6 +314,31 @@ export class BwfBlastAudioEngine {
     return this.sampleCache.size;
   }
 
+  public resetDebounce(): void {
+    this.lastHitTriggerMs = -Infinity;
+    this.lastContactKey = null;
+  }
+
+  public getAudioPathDiagnostics(): {
+    loadedCount: number;
+    expectedCount: number;
+    usingSamples: boolean;
+    reverbMix: number;
+    reverbHpfHz: number;
+    reverbHpfQ: number;
+    pitchScale: number;
+  } {
+    return {
+      loadedCount: this.sampleCache.size,
+      expectedCount: BWF_ALL_WAV_URLS.length,
+      usingSamples: this.sampleCache.size > 0,
+      reverbMix: this.reverbMix,
+      reverbHpfHz: this.reverbHpfHz,
+      reverbHpfQ: this.reverbHpfQ,
+      pitchScale: this.pitchScale,
+    };
+  }
+
   public getInputBus(): AudioNode | null {
     return this.masterGain;
   }
@@ -324,11 +352,27 @@ export class BwfBlastAudioEngine {
     quality: HitQuality,
     speedMs: number,
     shotCategory?: ShotCategory,
-  ): { soundKey: BwfShotSoundKey; usedSample: boolean } {
+    contactKey?: string,
+    nowMs?: number,
+  ): { soundKey: BwfShotSoundKey; usedSample: boolean; debounced?: boolean } {
     const soundKey = mapShotToBwfSoundKey(shotCategory);
+    const ts =
+      nowMs ??
+      (typeof performance !== 'undefined' && typeof performance.now === 'function'
+        ? performance.now()
+        : Date.now());
+    if (
+      (contactKey && contactKey === this.lastContactKey) ||
+      ts - this.lastHitTriggerMs < BWF_HIT_DEBOUNCE_MS
+    ) {
+      return { soundKey, usedSample: false, debounced: true };
+    }
     if (!this.ctx || this.ctx.state !== 'running') {
       return { soundKey, usedSample: false };
     }
+
+    this.lastHitTriggerMs = ts;
+    this.lastContactKey = contactKey ?? null;
 
     const prof = BWF_SHOT_PROFILES[soundKey];
     const speedEnergy = Math.max(0.45, Math.min(1.18, speedMs / 82));
@@ -380,19 +424,22 @@ export class BwfBlastAudioEngine {
       const peak = this.ctx.createBiquadFilter();
       peak.type = 'peaking';
       peak.frequency.value = prof.boostFreqHz;
-      peak.Q.value = Math.min(BWF_MAX_RESONANCE_Q, prof.boostQ ?? 1.5);
-      peak.gain.value = Math.min(3.0, prof.boostGainDb ?? 2.5);
+      peak.Q.value = Math.min(
+        prof.key === 'defensive_lift' ? 1.6 : BWF_MAX_RESONANCE_Q,
+        prof.boostQ ?? 1.4,
+      );
+      peak.gain.value = Math.min(2.5, prof.boostGainDb ?? 2.0);
       chain.connect(peak);
       chain = peak;
     }
 
-    // Tighten smash sub-220 Hz tail within <= 68 ms so heavy cannon rumble turns into crisp string crack
+    // Tighten smash sub-220 Hz tail within <= 65 ms so heavy cannon rumble turns into crisp string crack
     if (prof.key === 'jump_smash' || prof.key === 'stick_smash') {
       const subTrim = this.ctx.createBiquadFilter();
       subTrim.type = 'lowshelf';
       subTrim.frequency.value = 220;
-      subTrim.gain.setValueAtTime(-1.5, now);
-      subTrim.gain.linearRampToValueAtTime(-11.0, now + BWF_SMASH_LOW_DECAY_MS / 1000);
+      subTrim.gain.setValueAtTime(-2.5, now);
+      subTrim.gain.linearRampToValueAtTime(-14.0, now + BWF_SMASH_LOW_DECAY_MS / 1000);
       chain.connect(subTrim);
       chain = subTrim;
     }
@@ -420,7 +467,7 @@ export class BwfBlastAudioEngine {
   ): void {
     if (!this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const decaySec = Math.min(0.068, prof.decayMs / 1000);
+    const decaySec = Math.min(BWF_SMASH_LOW_DECAY_MS / 1000, prof.decayMs / 1000);
 
     // 1. Damped broadband cork/stringbed membrane impulse (NO resonant sine-sweep or sharp electronic whistle)
     const bodyNoise = this.ctx.createBufferSource();
@@ -443,8 +490,11 @@ export class BwfBlastAudioEngine {
       const pk = this.ctx.createBiquadFilter();
       pk.type = 'peaking';
       pk.frequency.value = prof.boostFreqHz;
-      pk.Q.value = Math.min(BWF_MAX_RESONANCE_Q, prof.boostQ ?? 1.5);
-      pk.gain.value = Math.min(3.0, prof.boostGainDb ?? 2.5);
+      pk.Q.value = Math.min(
+        prof.key === 'defensive_lift' ? 1.6 : BWF_MAX_RESONANCE_Q,
+        prof.boostQ ?? 1.4,
+      );
+      pk.gain.value = Math.min(2.5, prof.boostGainDb ?? 2.0);
       bodyGain.connect(pk);
       bodyOut = pk;
     }
@@ -509,6 +559,7 @@ export class BwfBlastAudioEngine {
 
   public dispose(): void {
     this.sampleCache.clear();
+    this.resetDebounce();
     this.ctx = null;
     this.compressor = null;
     this.masterGain = null;

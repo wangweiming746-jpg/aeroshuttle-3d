@@ -506,12 +506,12 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
   });
 
   it('Test 6 (P1-1..4): 915x412 broadcast court width >= 65%, modal lock & badge hide, sticky settings, 2-col landscape lobby & PWA v4', () => {
-    // P1-1: 915x412 broadcast camera frames doubles court >= 65% of screen width with all 4 corners visible
+    // P1-1: 915x412 new CHASE camera (inherited M7.7 broadcast) frames doubles court >= 65% of screen width with all 4 corners visible
     const rig = new CameraRig(null, 915 / 412);
     rig.resize(915, 412);
     rig.setMobileMode(true);
     rig.setFacingSign(1);
-    rig.setMode('broadcast');
+    rig.setMode('chase');
     for (let i = 0; i < 60; i++) {
       rig.updateSmart(1 / 60, {
         shuttlePos: { x: 0, y: 1.5, z: 0 },
@@ -588,6 +588,6 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     expect(offlineSrc).toContain('!isPureMobileTouch');
 
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v4');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v5');
   });
 });

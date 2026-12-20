@@ -374,7 +374,7 @@ export class SparringAI {
     const profile = this.getProfile();
     const sprintSpeed = 5.6 * Math.max(0.8, profile.moveSpeedMult);
 
-    for (let i = 0; i < 70; i++) {
+    for (let i = 0; i < 84; i++) {
       const res = stepShuttle(sim, simOptions, stepDt);
       sim = res.state;
       const t = (i + 1) * stepDt;
@@ -581,10 +581,13 @@ export class SparringAI {
 
     const isLowFrontBall =
       shuttle.velocity.z * me.side > 0.2 &&
-      shuttle.position.y < 1.95 &&
-      Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 22;
+      (isServeFlight ||
+        (shuttle.position.y < 2.25 && Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 52));
     if (isLowFrontBall && this.difficulty !== 'NOVICE') {
-      this.reactionRemaining = Math.min(this.reactionRemaining, (profile.reactionDelayMs / 1000) * 0.35);
+      this.reactionRemaining = Math.min(
+        this.reactionRemaining,
+        Math.min(0.065, (profile.reactionDelayMs / 1000) * 0.35),
+      );
     }
 
     if (this.reactionRemaining > 0) {
@@ -700,13 +703,15 @@ export class SparringAI {
       };
     }
 
-    const isShortFrontThreat = Math.abs(predicted.z) <= 2.75 && this.difficulty !== 'NOVICE';
+    const isShortFrontThreat =
+      (isServeFlight || Math.abs(predicted.z) <= 2.85 || Math.abs(predicted.z) >= 4.95) &&
+      this.difficulty !== 'NOVICE';
     const needLunge =
       shuttleInHalf &&
       ((shuttle.position.y < 1.2 && horizDist > NORMAL_REACH * 0.85 && horizDist <= LUNGE_REACH + 0.55) ||
-        (isShortFrontThreat && horizDist > NORMAL_REACH * 0.85 && horizDist <= LUNGE_REACH + 0.55));
+        (isShortFrontThreat && horizDist > NORMAL_REACH * 0.82 && horizDist <= LUNGE_REACH + 0.55));
     const rushSpeedMult = isShortFrontThreat
-      ? Math.max(profile.moveSpeedMult, 0.95)
+      ? Math.max(profile.moveSpeedMult, 0.96)
       : profile.moveSpeedMult;
 
     this.state = 'INTERCEPT';
@@ -738,6 +743,7 @@ export class SparringAI {
     isDeadBall: boolean,
     simOptions?: ShuttleSimOptions,
     dt: number = FIXED_DT,
+    isServeFlight = false,
   ): AIUpdateOutput {
     const profile = this.getProfile();
     if (this.swingCooldown > 0) {
@@ -827,13 +833,16 @@ export class SparringAI {
       this.state = 'INTERCEPT';
     }
 
-    // Fast-react to short serves & soft frontcourt drops so AI never watches short balls land untouched
+    // Fast-react to short serves, flick serves & soft frontcourt drops so AI never watches serves land untouched
     const isShortFrontIncoming =
       shuttle.velocity.z * aiPlayer.side > 0.2 &&
-      shuttle.position.y < 1.95 &&
-      Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 22;
+      (isServeFlight ||
+        (shuttle.position.y < 2.25 && Math.hypot(shuttle.velocity.x, shuttle.velocity.z) < 52));
     if (isShortFrontIncoming && this.difficulty !== 'NOVICE') {
-      this.reactionRemaining = Math.min(this.reactionRemaining, (profile.reactionDelayMs / 1000) * 0.35);
+      this.reactionRemaining = Math.min(
+        this.reactionRemaining,
+        Math.min(0.065, (profile.reactionDelayMs / 1000) * 0.35),
+      );
     }
 
     if (this.reactionRemaining > 0) {
@@ -922,13 +931,15 @@ export class SparringAI {
       };
     }
 
-    const isShortFrontThreat = Math.abs(this.predictedTarget.z) <= 2.75 && this.difficulty !== 'NOVICE';
+    const isShortFrontThreat =
+      (isServeFlight || Math.abs(this.predictedTarget.z) <= 2.85 || Math.abs(this.predictedTarget.z) >= 4.95) &&
+      this.difficulty !== 'NOVICE';
     const needLunge =
       shuttleInAiHalf &&
       ((shuttle.position.y < 1.2 && horizontalDist > NORMAL_REACH * 0.85 && horizontalDist <= LUNGE_REACH + 0.55) ||
-        (isShortFrontThreat && horizontalDist > NORMAL_REACH * 0.85 && horizontalDist <= LUNGE_REACH + 0.55));
+        (isShortFrontThreat && horizontalDist > NORMAL_REACH * 0.82 && horizontalDist <= LUNGE_REACH + 0.55));
     const rushSpeedMult = isShortFrontThreat
-      ? Math.max(profile.moveSpeedMult, 0.95)
+      ? Math.max(profile.moveSpeedMult, 0.96)
       : profile.moveSpeedMult;
 
     this.state = 'INTERCEPT';
@@ -1043,7 +1054,10 @@ export class SparringAI {
     const oppDepth = humanPlayer.position.z * oppSide;
     const courtHalfW =
       matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
-    const safeMaxX = Math.max(0.5, courtHalfW - profile.sidelineInsetM);
+    const safeMaxX = Math.max(
+      0.5,
+      courtHalfW - Math.max(this.difficulty === 'INTERMEDIATE' ? 0.5 : 0.28, profile.sidelineInsetM),
+    );
 
     // NOVICE widens gentle placement to avoid endless identical center-lob loops while keeping safe sidelines; PRO/MASTER push corners
     const rawSideSign =

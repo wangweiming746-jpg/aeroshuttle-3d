@@ -8,6 +8,7 @@ import {
 } from './courtGeometry.js';
 import {
   canLocalPlayerChallenge,
+  computeDistanceToActiveOuterLineMm,
   evaluateLineJudgeCall,
   evaluateTrueGroundCall,
   isHawkEyeEligibleCall,
@@ -513,11 +514,19 @@ export class BwfMatchStateMachine {
       params.isServeShot,
     );
 
+    const activeOuterLineDistMm = computeDistanceToActiveOuterLineMm(
+      params.impactPos,
+      cfg.matchMode,
+      params.isServeShot,
+      cfg.corkProjectionRadiusMeters,
+      serviceCtx,
+    );
+
     this.state.lastPoint = {
       reason: lineCall.calledInBounds ? 'LINE_IN' : 'LINE_OUT',
       winnerSide: preliminaryWinner,
       isGroundLineCall: true,
-      absDistanceToLineMm: lineCall.absDistanceToLineMm,
+      absDistanceToLineMm: activeOuterLineDistMm,
     };
 
     const reason = this.formatLandingReason(

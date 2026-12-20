@@ -1064,8 +1064,16 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
 
   // Final guard for non-frame off-center lateral deflection cap
   if (quality === 'off_center') {
-    const capZ = BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.01;
-    const capX = courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.01;
+    const aiStrictOffCenter =
+      minNetClearanceOverride !== undefined &&
+      Math.abs(baseTargetZ) <= BWF_COURT.HALF_COURT_LENGTH - 0.15 &&
+      Math.abs(baseTargetX) <= courtHalfW - 0.15;
+    const capZ = aiStrictOffCenter
+      ? BWF_COURT.HALF_COURT_LENGTH - 0.12
+      : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.01;
+    const capX = aiStrictOffCenter
+      ? courtHalfW - 0.12
+      : courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.01;
     const offSim = simulateBallistic3D(
       contactPos,
       deflectedHoriz.x,

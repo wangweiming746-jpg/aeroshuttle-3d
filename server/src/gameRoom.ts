@@ -1663,6 +1663,7 @@ export class GameRoom {
             false,
             simOpts,
             FIXED_DT,
+            this.isServeFlight,
           );
           this.players[s] = stepPlayerFootwork(this.players[s], out.moveInput, this.simTime, FIXED_DT);
           if (out.hitResult) {

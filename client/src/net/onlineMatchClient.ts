@@ -650,6 +650,7 @@ export class OnlineMatchClient {
               quality: msg.feedback.quality,
               speedMs: msg.feedback.launchSpeedMs,
               shotCategory: msg.feedback.shotCategory,
+              contactKey: `on:${this.latestSnapshot?.rallyCount ?? 0}:${msg.claimSequence}`,
             });
           }
         }
@@ -1201,6 +1202,7 @@ export class OnlineMatchClient {
       quality: hitRes.quality,
       speedMs: hitRes.launchSpeedMs,
       shotCategory: hitRes.shotCategory,
+      contactKey: `on:serve:${this.serveSeq}`,
     });
     this.optimisticHitFeedback = {
       quality: hitRes.quality,
@@ -1310,6 +1312,7 @@ export class OnlineMatchClient {
       quality: hitRes.quality,
       speedMs: hitRes.launchSpeedMs,
       shotCategory: hitRes.shotCategory,
+      contactKey: `on:opt:${this.claimSeq + 1}`,
     });
     this.optimisticHitFeedback = {
       quality: hitRes.quality,

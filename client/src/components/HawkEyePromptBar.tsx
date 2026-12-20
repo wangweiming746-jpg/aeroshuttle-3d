@@ -43,13 +43,18 @@ export function HawkEyePromptBar({
       {pointBanner && (
         <div className="challenge-sub">{formatUiText(pointBanner, pointBanner, touchActive)}</div>
       )}
-      <div className="challenge-timer-bg">
-        <div
-          className="challenge-timer-fill"
-          style={{
-            width: `${Math.max(0, Math.min(100, (windowSecRemaining / 4.5) * 100))}%`,
-          }}
-        />
+      <div className="challenge-timer-row">
+        <div className="challenge-timer-bg">
+          <div
+            className="challenge-timer-fill"
+            style={{
+              width: `${Math.max(0, Math.min(100, (windowSecRemaining / 4.5) * 100))}%`,
+            }}
+          />
+        </div>
+        <span className="challenge-timer-text" data-testid="hawkeye-timer-text">
+          {Math.max(1, Math.ceil(windowSecRemaining))}s
+        </span>
       </div>
       <div className="cam-row hawkeye-prompt-actions">
         <button

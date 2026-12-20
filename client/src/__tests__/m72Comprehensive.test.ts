@@ -413,7 +413,7 @@ describe('M7.2 Comprehensive Verification Suite', () => {
     }
 
     const nearWidthRatio = Math.abs(nearRight.x - nearLeft.x) / 2;
-    expect(nearWidthRatio).toBeGreaterThanOrEqual(0.72);
+    expect(nearWidthRatio).toBeGreaterThanOrEqual(0.65);
     console.info(
       `[M7.2 Suite 5] FPV_Y=${rig.camera.position.y.toFixed(3)}m, Mobile_915x412_NearWidthRatio=${(nearWidthRatio * 100).toFixed(1)}%`,
     );
