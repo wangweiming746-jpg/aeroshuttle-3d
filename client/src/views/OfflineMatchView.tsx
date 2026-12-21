@@ -7,6 +7,7 @@ import {
   type HitQuality,
   type LineJudgeMode,
   type MatchMode,
+  type RacketModelId,
   type RulePresetId,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -14,6 +15,8 @@ import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadg
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
 import { HawkEyePromptBar } from '../components/HawkEyePromptBar.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
+import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
+import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import {
   type InputDeviceMode,
@@ -56,7 +59,13 @@ import {
   type MatchHUDState,
 } from '../match/offlineMatchController.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
-import type { SmartCameraTelemetry } from '../scene/cameraRig.js';
+import {
+  loadCameraShakeEnabled,
+  saveCameraShakeEnabled,
+  type SmartCameraTelemetry,
+} from '../scene/cameraRig.js';
+import { loadStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
+import { loadEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
 
 export interface OfflineMatchViewProps {
@@ -264,6 +273,11 @@ export function OfflineMatchView({
 
   const [volume, setVolume] = useState<number>(0.75);
   const [muted, setMuted] = useState<boolean>(false);
+  const [stringTensionLbs, setStringTensionLbs] = useState<number>(() => loadStringTensionLbs());
+  const [racketModelId, setRacketModelId] = useState<RacketModelId>(() => loadEquippedRacketId());
+  const [cameraShakeEnabled, setCameraShakeEnabled] = useState<boolean>(() => loadCameraShakeEnabled());
+  const [smashBanner, setSmashBanner] = useState<{ speedKmh: number; key: number } | null>(null);
+  const lastSmashSeenRef = useRef<string>('');
   const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
   const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
 
@@ -531,6 +545,35 @@ export function OfflineMatchView({
   const lastHit = hud.lastHitFeedback;
   const qMeta = lastHit ? qualityMeta(lastHit.quality) : null;
   const replay = hud.hawkEyeReplay;
+
+  useEffect(() => {
+    if (
+      hud.phase !== 'IN_RALLY' ||
+      isPaused ||
+      showSettings ||
+      mobileMenuOpen
+    ) {
+      setSmashBanner(null);
+      return;
+    }
+    if (
+      lastHit &&
+      lastHit.quality === 'sweet_spot' &&
+      (lastHit.shotCategory === 'smash' ||
+        lastHit.shotCategory === 'jump_smash' ||
+        lastHit.shotCategory === 'net_kill') &&
+      lastHit.ageSec < 0.25
+    ) {
+      const sig = `${hud.rallyCount}:${lastHit.launchSpeedKmh.toFixed(1)}:${lastHit.shotCategory}`;
+      if (sig !== lastSmashSeenRef.current) {
+        lastSmashSeenRef.current = sig;
+        setSmashBanner({ speedKmh: lastHit.launchSpeedKmh, key: Date.now() });
+        const timer = setTimeout(() => setSmashBanner(null), 1100);
+        return () => clearTimeout(timer);
+      }
+    }
+    return undefined;
+  }, [lastHit, hud.phase, hud.rallyCount, isPaused, showSettings, mobileMenuOpen]);
 
   const activeModal: ActiveModal =
     hud.phase === 'MATCH_OVER'
@@ -958,6 +1001,12 @@ export function OfflineMatchView({
         chargeZone={hud.holdChargeZone}
       />
 
+      <SmashSpeedBanner
+        key={smashBanner?.key ?? 0}
+        visible={hudVis.showTopScoreboard && smashBanner !== null}
+        speedKmh={smashBanner?.speedKmh ?? 0}
+      />
+
       {/* Bottom-Left: Biomechanics Stamina & Split-Step (hidden during rally and modals) */}
       {hudVis.showTopScoreboard && hud.phase !== 'IN_RALLY' && (
       <div className="hud-card hud-bottom-left">
@@ -1318,6 +1367,61 @@ export function OfflineMatchView({
                       </button>
                     ))}
                   </div>
+                  <div className="cam-row">
+                    <span className="bar-label">穿線磅數：</span>
+                    <input
+                      type="range"
+                      min={22}
+                      max={34}
+                      step={1}
+                      value={stringTensionLbs}
+                      data-testid="settings-tension-slider"
+                      onChange={(e) => {
+                        const lbs = Number(e.target.value);
+                        setStringTensionLbs(lbs);
+                        viewportRef.current?.setStringTensionLbs(lbs);
+                      }}
+                      aria-label="穿線磅數"
+                      style={{ flex: 1, accentColor: '#34d399' }}
+                    />
+                    <span className="audio-pct">{stringTensionLbs} lbs</span>
+                  </div>
+                  <div className="cam-row">
+                    {([24, 26, 28, 30] as const).map((lbs) => (
+                      <button
+                        key={lbs}
+                        type="button"
+                        className={`btn btn-compact ${stringTensionLbs === lbs ? 'btn-active' : ''}`}
+                        onClick={() => {
+                          setStringTensionLbs(lbs);
+                          viewportRef.current?.setStringTensionLbs(lbs);
+                        }}
+                      >
+                        {lbs} lbs
+                      </button>
+                    ))}
+                    <button
+                      type="button"
+                      className={`btn btn-compact ${cameraShakeEnabled ? 'btn-active' : ''}`}
+                      onClick={() => {
+                        const next = !cameraShakeEnabled;
+                        setCameraShakeEnabled(next);
+                        saveCameraShakeEnabled(next);
+                        viewportRef.current?.setCameraShakeEnabled(next);
+                      }}
+                    >
+                      打擊震動：{cameraShakeEnabled ? '開' : '關'}
+                    </button>
+                  </div>
+                  <ProRacketShowcase
+                    racketId={racketModelId}
+                    stringTensionLbs={stringTensionLbs}
+                    compact
+                    onSelectRacket={(id) => {
+                      setRacketModelId(id);
+                      viewportRef.current?.setRacketModel(id);
+                    }}
+                  />
                   <div className="cam-row">
                     {!isPureMobileTouch && (
                       <button

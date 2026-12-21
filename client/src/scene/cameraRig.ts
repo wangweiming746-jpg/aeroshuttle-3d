@@ -3,6 +3,32 @@ import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
 
+const CAMERA_SHAKE_STORAGE_KEY = 'aeroshuttle.cameraShake.v1';
+
+export function loadCameraShakeEnabled(): boolean {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return true;
+  }
+  try {
+    const raw = window.localStorage.getItem(CAMERA_SHAKE_STORAGE_KEY);
+    if (raw === '0' || raw === 'false') return false;
+  } catch {
+    // ignore storage errors
+  }
+  return true;
+}
+
+export function saveCameraShakeEnabled(enabled: boolean): boolean {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(CAMERA_SHAKE_STORAGE_KEY, enabled ? '1' : '0');
+    } catch {
+      // ignore storage errors
+    }
+  }
+  return enabled;
+}
+
 export interface SmartCameraUpdateInput {
   shuttlePos: Vec3;
   shuttleVelY?: number;
@@ -61,7 +87,7 @@ export const CAMERA_PRESET_SUMMARY = {
   broadcast: {
     source: 'M7.6 (118a5f5) broadcast',
     desktop: { position: [0, 8.1, -13.0], lookAt: [0, 1.0, 0.4], fov: 52 },
-    mobileLandscape: { position: [0, 8.0, -13.0], lookAt: [0, 1.0, 0.35], fov: 40 },
+    mobileLandscape: { position: [0, 3.1, -11.4], lookAt: [0, 0.35, 0], fov: 42 },
     portrait: { position: [0, 8.0, -13.0], lookAt: [0, 1.0, 0.35], fov: 62 },
   },
 } as const;
@@ -207,6 +233,7 @@ export class CameraRig {
   private inspectInitialized = false;
   private mobileMode = false;
   private viewportWidth = 1280;
+  private cameraShakeEnabled = loadCameraShakeEnabled();
   private impactPunchFovDeg = 0;
   private impactShakeAmpM = 0;
   private impactShakePhase = 0;
@@ -260,10 +287,28 @@ export class CameraRig {
     this.mobileMode = enabled;
   }
 
-  public triggerImpactPunch(_intensity = 1.0): void {
-    // M7.6 Realism: Zero camera shake or arcade FOV punch on impacts
-    this.impactPunchFovDeg = 0;
-    this.impactShakeAmpM = 0;
+  public setCameraShakeEnabled(enabled: boolean): void {
+    this.cameraShakeEnabled = enabled;
+    if (!enabled) {
+      this.impactPunchFovDeg = 0;
+      this.impactShakeAmpM = 0;
+    }
+  }
+
+  public isCameraShakeEnabled(): boolean {
+    return this.cameraShakeEnabled;
+  }
+
+  public triggerImpactPunch(intensity = 1.0): void {
+    // M8 Pro-Tour Kinetic Realism: subtle roll-safe micro-shake (<=0.055 m, 140 ms) + -2.2 deg FOV punch
+    if (!this.cameraShakeEnabled || (this.mode !== 'chase' && this.mode !== 'broadcast')) {
+      this.impactPunchFovDeg = 0;
+      this.impactShakeAmpM = 0;
+      return;
+    }
+    const clamped = Math.max(0.2, Math.min(1.0, intensity));
+    this.impactShakeAmpM = Math.min(0.055, 0.048 * clamped);
+    this.impactPunchFovDeg = -2.2 * clamped;
   }
 
   public setMode(mode: CameraMode): void {
@@ -312,11 +357,18 @@ export class CameraRig {
         this.controls.enabled = false;
       }
     } else if (mode === 'broadcast') {
-      // M7.8 CAM-SWAP: New BROADCAST restores M7.6 (118a5f5) high-vantage panoramic broadcast preset
-      this.camera.fov = BASE_FOV_DEG;
-      this.camera.updateProjectionMatrix();
-      this.camera.position.set(0, 8.1, -13.0 * s);
-      this.lookAtTarget.set(0, 1.0, 0.4 * s);
+      // M7.8 + M8: Desktop keeps panoramic M7.6 broadcast; mobile landscape zooms to fill 65%–75% court width
+      if (this.isMobileLandscapeFraming()) {
+        this.camera.fov = 42;
+        this.camera.updateProjectionMatrix();
+        this.camera.position.set(0, 3.1, -11.4 * s);
+        this.lookAtTarget.set(0, 0.35, 0);
+      } else {
+        this.camera.fov = BASE_FOV_DEG;
+        this.camera.updateProjectionMatrix();
+        this.camera.position.set(0, 8.1, -13.0 * s);
+        this.lookAtTarget.set(0, 1.0, 0.4 * s);
+      }
       clampCameraToArenaSafeBounds(this.camera.position);
       if (this.controls) {
         this.controls.enabled = false;
@@ -476,7 +528,7 @@ export class CameraRig {
       : mobileLand
         ? this.mode === 'chase'
           ? 42
-          : 40.0
+          : 42.0
         : this.mode === 'chase'
           ? 46
           : BASE_FOV_DEG;
@@ -524,22 +576,32 @@ export class CameraRig {
         );
       }
     } else {
-      // M7.8 CAM-SWAP: New BROADCAST restores M7.6 (118a5f5) high-vantage panoramic broadcast framing
-      const camZ = -13.0 * s - s * (this.smoothedPullBack * 1.05);
-      const camY = 8.0 + heightRatio * 0.95;
-      const camX = tracked.x * 0.28;
-      this.targetPos.set(camX, camY, camZ);
+      // M7.8 + M8 BROADCAST: desktop high-vantage vs mobile landscape court-filling broadcast (65%–75% width)
+      if (mobileLand) {
+        const camZ = -11.4 * s - s * Math.min(1.0, this.smoothedPullBack * 0.65);
+        const camY = 3.1 + heightRatio * 0.65;
+        const camX = tracked.x * 0.16;
+        this.targetPos.set(camX, camY, camZ);
 
-      const weightShuttleY = 0.16 + 0.38 * heightRatio;
-      const desiredLookY = Math.max(
-        1.0,
-        1.0 * (1 - weightShuttleY) + tracked.y * weightShuttleY,
-      );
-      this.targetLookAt.set(
-        tracked.x * 0.35,
-        desiredLookY,
-        0.35 * s + tracked.z * 0.22,
-      );
+        const desiredLookY = 0.35 + heightRatio * 1.15;
+        this.targetLookAt.set(tracked.x * 0.22, desiredLookY, tracked.z * 0.14);
+      } else {
+        const camZ = -13.0 * s - s * (this.smoothedPullBack * 1.05);
+        const camY = 8.0 + heightRatio * 0.95;
+        const camX = tracked.x * 0.28;
+        this.targetPos.set(camX, camY, camZ);
+
+        const weightShuttleY = 0.16 + 0.38 * heightRatio;
+        const desiredLookY = Math.max(
+          1.0,
+          1.0 * (1 - weightShuttleY) + tracked.y * weightShuttleY,
+        );
+        this.targetLookAt.set(
+          tracked.x * 0.35,
+          desiredLookY,
+          0.35 * s + tracked.z * 0.22,
+        );
+      }
     }
 
     clampCameraToArenaSafeBounds(this.targetPos);
@@ -552,8 +614,8 @@ export class CameraRig {
     const SAFE_SIDE = 0.81;
     const SAFE_FEET = -0.86;
 
-    const enforceFullCourt = (portrait || mobileLand) && this.mode === 'chase';
-    const maxPullCap = this.mode === 'chase' && mobileLand && tracked.y <= 9.2 ? 1.4 : 12.0;
+    const enforceFullCourt = portrait || mobileLand;
+    const maxPullCap = mobileLand && tracked.y <= 9.2 ? 1.4 : 12.0;
     for (let iter = 0; iter < (enforceFullCourt ? 4 : 3); iter++) {
       clampCameraToArenaSafeBounds(this.targetPos);
       this.solverCam.position.copy(this.targetPos);
@@ -794,24 +856,25 @@ export class CameraRig {
     _prevDir.normalize();
     const prevPitch = Math.asin(clamp(_prevDir.y, -0.999, 0.999));
 
-    // Decay impact punch FOV kick & micro-shake exponentially (~120 ms recovery)
-    if (this.impactPunchFovDeg > 0.01) {
-      this.impactPunchFovDeg *= Math.exp(-dt / 0.065);
+    // Decay impact punch FOV kick & micro-shake exponentially (~140 ms recovery)
+    if (Math.abs(this.impactPunchFovDeg) > 0.01) {
+      this.impactPunchFovDeg *= Math.exp(-dt / 0.048);
     } else {
       this.impactPunchFovDeg = 0;
     }
     if (this.impactShakeAmpM > 0.0005) {
-      this.impactShakeAmpM *= Math.exp(-dt / 0.055);
-      this.impactShakePhase += dt * 52;
+      this.impactShakeAmpM *= Math.exp(-dt / 0.045);
+      this.impactShakePhase += dt * 56;
     } else {
       this.impactShakeAmpM = 0;
     }
 
-    const minAllowedFov = this.isMobileLandscapeFraming()
+    const baseMinFov = this.isMobileLandscapeFraming()
       ? 38
       : this.mode === 'chase'
         ? 46
         : BASE_FOV_DEG;
+    const minAllowedFov = Math.max(35, baseMinFov - (this.impactPunchFovDeg < -0.01 ? 2.5 : 0));
     const desiredFovWithPunch = clamp(targetFov + this.impactPunchFovDeg, minAllowedFov, MAX_FOV_DEG);
 
     // Unified single-pass SmoothDamp on position, lookAtTarget, and FOV

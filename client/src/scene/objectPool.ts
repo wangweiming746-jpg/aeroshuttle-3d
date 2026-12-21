@@ -102,24 +102,48 @@ interface SparkVfxSlot {
   durationSec: number;
 }
 
+interface StarburstSlot {
+  group: THREE.Group;
+  barA: THREE.Mesh;
+  barB: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  ageSec: number;
+  durationSec: number;
+}
+
+interface DustSlot {
+  mesh: THREE.Mesh;
+  mat: THREE.MeshBasicMaterial;
+  vel: THREE.Vector3;
+  ageSec: number;
+  durationSec: number;
+}
+
 const IMPACT_POOL_CAP = 16;
 const SCUFF_POOL_CAP = 16;
 const SPARK_POOL_CAP = 32;
 const RIPPLE_POOL_CAP = 8;
+const STARBURST_POOL_CAP = 8;
+const DUST_POOL_CAP = 48;
 
 /**
- * Fixed-capacity pre-allocated Three.js pool for racket hit shockwaves, golden sparks,
- * court ground landing ripples, and shoe scuff marks (Zero-GC runtime).
+ * Fixed-capacity pre-allocated Three.js pool for Pro-Tour sweet-spot smash shockwaves,
+ * starburst flashes, directional streaks, court landing ripples, shoe scuff marks,
+ * and zero-GC floor friction dust puffs.
  */
 export class ImpactVfxPool {
   private readonly root = new THREE.Group();
   private readonly sharedRingGeo = new THREE.RingGeometry(0.12, 0.2, 24);
   private readonly sharedScuffGeo = new THREE.CircleGeometry(0.14, 16);
   private readonly sharedSparkGeo = new THREE.SphereGeometry(0.022, 6, 6);
+  private readonly sharedBurstBarGeo = new THREE.PlaneGeometry(0.46, 0.036);
+  private readonly sharedDustGeo = new THREE.SphereGeometry(0.048, 6, 6);
   private readonly impactPool: ObjectPool<RingVfxSlot>;
   private readonly scuffPool: ObjectPool<RingVfxSlot>;
   private readonly sparkPool: ObjectPool<SparkVfxSlot>;
   private readonly ripplePool: ObjectPool<RingVfxSlot>;
+  private readonly starburstPool: ObjectPool<StarburstSlot>;
+  private readonly dustPool: ObjectPool<DustSlot>;
 
   constructor(scene: THREE.Scene) {
     this.impactPool = new ObjectPool<RingVfxSlot>(IMPACT_POOL_CAP, () => {
@@ -179,16 +203,140 @@ export class ImpactVfxPool {
       return { mesh, mat, ageSec: 0, durationSec: 0.42, startScale: 0.35, endScale: 2.6, alignedToSwing: false };
     });
 
+    this.starburstPool = new ObjectPool<StarburstSlot>(STARBURST_POOL_CAP, () => {
+      const group = new THREE.Group();
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xfffbeb,
+        transparent: true,
+        opacity: 0,
+        side: THREE.DoubleSide,
+        depthWrite: false,
+      });
+      const barA = new THREE.Mesh(this.sharedBurstBarGeo, mat);
+      barA.rotation.z = Math.PI / 4;
+      barA.visible = false;
+      const barB = new THREE.Mesh(this.sharedBurstBarGeo, mat);
+      barB.rotation.z = -Math.PI / 4;
+      barB.visible = false;
+      group.add(barA, barB);
+      group.visible = false;
+      this.root.add(group);
+      return { group, barA, barB, mat, ageSec: 0, durationSec: 0.11 };
+    });
+
+    this.dustPool = new ObjectPool<DustSlot>(DUST_POOL_CAP, () => {
+      const mat = new THREE.MeshBasicMaterial({
+        color: 0xe2e8f0,
+        transparent: true,
+        opacity: 0,
+        depthWrite: false,
+      });
+      const mesh = new THREE.Mesh(this.sharedDustGeo, mat);
+      mesh.visible = false;
+      this.root.add(mesh);
+      return { mesh, mat, vel: new THREE.Vector3(), ageSec: 0, durationSec: 0.38 };
+    });
+
     scene.add(this.root);
   }
 
   public spawnHitPulse(
-    _pos: Vec3,
-    _isSweetSpot: boolean,
+    pos: Vec3,
+    isSweetSpot: boolean,
     _isFrame: boolean,
     _swingNormal?: Vec3,
+    isHeavySmash = false,
   ): void {
-    // M7.6 Realism: No anime shockwave rings or golden starburst sparks on racket impact
+    // M8 Pro-Tour Kinetic Realism: calm rallies stay clean; sweet-spot heavy smashes fire crisp ring + starburst + streaks
+    if (!isSweetSpot || !isHeavySmash) {
+      return;
+    }
+    const { item: ring } = this.impactPool.acquire();
+    ring.ageSec = 0;
+    ring.durationSec = 0.16;
+    ring.startScale = 0.45;
+    ring.endScale = 2.0;
+    ring.mat.color.setHex(0xfde68a);
+    ring.mat.opacity = 0.8;
+    ring.mesh.position.set(pos.x, pos.y, pos.z);
+    ring.mesh.scale.setScalar(ring.startScale);
+    ring.mesh.visible = true;
+
+    const { item: burst } = this.starburstPool.acquire();
+    burst.ageSec = 0;
+    burst.durationSec = 0.11;
+    burst.mat.opacity = 0.92;
+    burst.group.position.set(pos.x, pos.y, pos.z);
+    burst.group.scale.setScalar(0.8);
+    burst.barA.visible = true;
+    burst.barB.visible = true;
+    burst.group.visible = true;
+
+    for (let i = 0; i < 6; i++) {
+      const { item: sp } = this.sparkPool.acquire();
+      const angle = (i / 6) * Math.PI * 2 + 0.3;
+      sp.ageSec = 0;
+      sp.durationSec = 0.2;
+      sp.mat.color.setHex(i % 2 === 0 ? 0xfef08a : 0x7dd3fc);
+      sp.mat.opacity = 0.92;
+      sp.mesh.position.set(pos.x, pos.y, pos.z);
+      sp.mesh.scale.setScalar(0.95);
+      sp.vel.set(Math.cos(angle) * 2.6, Math.sin(angle) * 2.2 + 0.8, (i % 2 === 0 ? 1 : -1) * 0.9);
+      sp.mesh.visible = true;
+    }
+  }
+
+  public spawnFloorDust(pos: Vec3, count = 6, moveDir?: Vec3): void {
+    const n = Math.max(4, Math.min(8, count));
+    const dx = moveDir?.x ?? 0;
+    const dz = moveDir?.z ?? 0;
+    for (let i = 0; i < n; i++) {
+      const { item: d } = this.dustPool.acquire();
+      const ang = (i / n) * Math.PI * 2 + 0.25;
+      d.ageSec = 0;
+      d.durationSec = 0.34 + (i % 3) * 0.06;
+      d.mat.opacity = 0.34;
+      d.mesh.position.set(pos.x + Math.cos(ang) * 0.09, 0.04, pos.z + Math.sin(ang) * 0.09);
+      d.mesh.scale.setScalar(0.75 + (i % 3) * 0.2);
+      d.vel.set(Math.cos(ang) * 0.55 - dx * 0.25, 0.45 + (i % 2) * 0.2, Math.sin(ang) * 0.55 - dz * 0.25);
+      d.mesh.visible = true;
+    }
+  }
+
+  public getPoolDiagnostics(): {
+    capacities: Record<string, number>;
+    activeCounts: Record<string, number>;
+  } {
+    let activeImpact = 0;
+    let activeStarburst = 0;
+    let activeSpark = 0;
+    let activeDust = 0;
+    let activeScuff = 0;
+    let activeRipple = 0;
+    this.impactPool.forEachActive(() => { activeImpact += 1; });
+    this.starburstPool.forEachActive(() => { activeStarburst += 1; });
+    this.sparkPool.forEachActive(() => { activeSpark += 1; });
+    this.dustPool.forEachActive(() => { activeDust += 1; });
+    this.scuffPool.forEachActive(() => { activeScuff += 1; });
+    this.ripplePool.forEachActive(() => { activeRipple += 1; });
+    return {
+      capacities: {
+        impact: IMPACT_POOL_CAP,
+        starburst: STARBURST_POOL_CAP,
+        spark: SPARK_POOL_CAP,
+        dust: DUST_POOL_CAP,
+        scuff: SCUFF_POOL_CAP,
+        ripple: RIPPLE_POOL_CAP,
+      },
+      activeCounts: {
+        impact: activeImpact,
+        starburst: activeStarburst,
+        spark: activeSpark,
+        dust: activeDust,
+        scuff: activeScuff,
+        ripple: activeRipple,
+      },
+    };
   }
 
   public spawnGroundRipple(pos: Vec3, inBounds: boolean): void {
@@ -272,16 +420,51 @@ export class ImpactVfxPool {
       item.mesh.scale.setScalar(scale);
       item.mat.opacity = (1 - t) * 0.82;
     });
+
+    this.starburstPool.forEachActive((b, slot) => {
+      b.ageSec += deltaSec;
+      const t = b.ageSec / b.durationSec;
+      if (t >= 1) {
+        b.barA.visible = false;
+        b.barB.visible = false;
+        b.group.visible = false;
+        this.starburstPool.release(slot);
+        return;
+      }
+      b.group.scale.setScalar(0.8 + t * 0.9);
+      b.mat.opacity = (1 - t) * 0.92;
+      if (billboardCamera) {
+        b.group.quaternion.copy(billboardCamera.quaternion);
+      }
+    });
+
+    this.dustPool.forEachActive((d, slot) => {
+      d.ageSec += deltaSec;
+      const t = d.ageSec / d.durationSec;
+      if (t >= 1) {
+        d.mesh.visible = false;
+        this.dustPool.release(slot);
+        return;
+      }
+      d.mesh.position.addScaledVector(d.vel, deltaSec);
+      d.vel.multiplyScalar(Math.max(0, 1 - deltaSec * 4.5));
+      d.mesh.scale.setScalar(0.75 + t * 1.15);
+      d.mat.opacity = (1 - t) * 0.34;
+    });
   }
 
   public dispose(): void {
     this.sharedRingGeo.dispose();
     this.sharedScuffGeo.dispose();
     this.sharedSparkGeo.dispose();
+    this.sharedBurstBarGeo.dispose();
+    this.sharedDustGeo.dispose();
     this.impactPool.forAll((item) => item.mat.dispose());
     this.scuffPool.forAll((item) => item.mat.dispose());
     this.sparkPool.forAll((item) => item.mat.dispose());
     this.ripplePool.forAll((item) => item.mat.dispose());
+    this.starburstPool.forAll((item) => item.mat.dispose());
+    this.dustPool.forAll((item) => item.mat.dispose());
     this.root.parent?.remove(this.root);
   }
 }

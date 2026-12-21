@@ -1,4 +1,46 @@
-import type { HitQuality, ShotCategory } from '@aeroshuttle/shared';
+import {
+  computeStringTensionModifiers,
+  setActiveStringTensionLbs,
+  type HitQuality,
+  type ShotCategory,
+} from '@aeroshuttle/shared';
+
+const STRING_TENSION_STORAGE_KEY = 'aeroshuttle.stringTensionLbs.v1';
+
+export function loadStringTensionLbs(): number {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return 26;
+  }
+  try {
+    const raw = Number(window.localStorage.getItem(STRING_TENSION_STORAGE_KEY));
+    if (Number.isFinite(raw) && raw >= 22 && raw <= 34) {
+      return raw;
+    }
+  } catch {
+    // ignore storage restriction
+  }
+  return 26;
+}
+
+export function saveStringTensionLbs(lbs: number): number {
+  const clamped = Number.isFinite(lbs) ? Math.max(22, Math.min(34, lbs)) : 26;
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      window.localStorage.setItem(STRING_TENSION_STORAGE_KEY, String(clamped));
+    } catch {
+      // ignore storage restriction
+    }
+  }
+  return clamped;
+}
+
+export interface StringTensionAudioProfile {
+  tensionLbs: number;
+  effectivePitchScale: number;
+  bodyShelfDb: number;
+  crispHighDb: number;
+  decayScale: number;
+}
 
 export const BWF_BG65_PITCH_SCALE = 0.94;
 export const BWF_SUPER1000_REVERB_MIX = 0.18;
@@ -208,6 +250,33 @@ export class BwfBlastAudioEngine {
   private unlockedSilentBuffer = false;
   private lastHitTriggerMs = -Infinity;
   private lastContactKey: string | null = null;
+  private stringTensionLbs = loadStringTensionLbs();
+
+  constructor() {
+    setActiveStringTensionLbs(this.stringTensionLbs);
+  }
+
+  public setStringTensionLbs(lbs: number): StringTensionAudioProfile {
+    const saved = saveStringTensionLbs(lbs);
+    this.stringTensionLbs = saved;
+    setActiveStringTensionLbs(saved);
+    return this.getStringTensionAudioProfile();
+  }
+
+  public getStringTensionLbs(): number {
+    return this.stringTensionLbs;
+  }
+
+  public getStringTensionAudioProfile(): StringTensionAudioProfile {
+    const mod = computeStringTensionModifiers(this.stringTensionLbs);
+    return {
+      tensionLbs: mod.tensionLbs,
+      effectivePitchScale: this.pitchScale * mod.acousticPitchMult,
+      bodyShelfDb: mod.acousticBodyShelfDb,
+      crispHighDb: mod.acousticCrispHighDb,
+      decayScale: mod.acousticDecayScale,
+    };
+  }
 
   public bindContext(ctx: AudioContext, destination: AudioNode): AudioNode {
     if (this.ctx === ctx && this.masterGain) {
@@ -397,12 +466,30 @@ export class BwfBlastAudioEngine {
   ): void {
     if (!this.ctx) return;
     const now = this.ctx.currentTime;
+    const tensionMod = computeStringTensionModifiers(this.stringTensionLbs);
     const src = this.ctx.createBufferSource();
     src.buffer = sample;
-    // Lock BG65 pitch character (0.94x) with subtle +-2% human micro-variation
-    src.playbackRate.value = prof.pitchScale * (0.985 + Math.random() * 0.03);
+    // Lock BG65 pitch character (0.94x) coupled with live 24-30 lbs string tension & subtle +-2% variation
+    src.playbackRate.value =
+      prof.pitchScale * tensionMod.acousticPitchMult * (0.985 + Math.random() * 0.03);
 
     let chain: AudioNode = src;
+    if (Math.abs(tensionMod.acousticBodyShelfDb) > 0.05) {
+      const bodyShelf = this.ctx.createBiquadFilter();
+      bodyShelf.type = 'lowshelf';
+      bodyShelf.frequency.value = 300;
+      bodyShelf.gain.value = tensionMod.acousticBodyShelfDb;
+      chain.connect(bodyShelf);
+      chain = bodyShelf;
+    }
+    if (Math.abs(tensionMod.acousticCrispHighDb) > 0.05) {
+      const crispShelf = this.ctx.createBiquadFilter();
+      crispShelf.type = 'highshelf';
+      crispShelf.frequency.value = 3200;
+      crispShelf.gain.value = tensionMod.acousticCrispHighDb;
+      chain.connect(crispShelf);
+      chain = crispShelf;
+    }
     if (prof.highpassHz) {
       const hpf = this.ctx.createBiquadFilter();
       hpf.type = 'highpass';
@@ -467,7 +554,11 @@ export class BwfBlastAudioEngine {
   ): void {
     if (!this.ctx || !this.noiseBuffer) return;
     const now = this.ctx.currentTime;
-    const decaySec = Math.min(BWF_SMASH_LOW_DECAY_MS / 1000, prof.decayMs / 1000);
+    const tensionMod = computeStringTensionModifiers(this.stringTensionLbs);
+    const decaySec = Math.min(
+      BWF_SMASH_LOW_DECAY_MS / 1000,
+      (prof.decayMs / 1000) * tensionMod.acousticDecayScale,
+    );
 
     // 1. Damped broadband cork/stringbed membrane impulse (NO resonant sine-sweep or sharp electronic whistle)
     const bodyNoise = this.ctx.createBufferSource();
@@ -475,7 +566,9 @@ export class BwfBlastAudioEngine {
     const bodyBp = this.ctx.createBiquadFilter();
     bodyBp.type = 'bandpass';
     bodyBp.frequency.setValueAtTime(
-      quality === 'frame_hit' ? 620 : Math.min(340, Math.max(195, prof.bodyStartHz)),
+      quality === 'frame_hit'
+        ? 620 * tensionMod.acousticPitchMult
+        : Math.min(360, Math.max(185, prof.bodyStartHz * tensionMod.acousticPitchMult)),
       now,
     );
     bodyBp.Q.value = 1.25;
@@ -489,7 +582,7 @@ export class BwfBlastAudioEngine {
     if (prof.boostFreqHz) {
       const pk = this.ctx.createBiquadFilter();
       pk.type = 'peaking';
-      pk.frequency.value = prof.boostFreqHz;
+      pk.frequency.value = prof.boostFreqHz * tensionMod.acousticPitchMult;
       pk.Q.value = Math.min(
         prof.key === 'defensive_lift' ? 1.6 : BWF_MAX_RESONANCE_Q,
         prof.boostQ ?? 1.4,
@@ -509,7 +602,8 @@ export class BwfBlastAudioEngine {
     const bp = this.ctx.createBiquadFilter();
     bp.type = prof.highpassHz ? 'highpass' : 'bandpass';
     bp.frequency.setValueAtTime(
-      prof.highpassHz ?? (quality === 'frame_hit' ? 2650 : 1750 * prof.pitchScale),
+      prof.highpassHz ??
+        (quality === 'frame_hit' ? 2650 : 1750 * prof.pitchScale) * tensionMod.acousticPitchMult,
       now,
     );
     bp.Q.value = prof.highpassHz ? 0.75 : 1.6;
@@ -520,11 +614,30 @@ export class BwfBlastAudioEngine {
     nGain.gain.linearRampToValueAtTime(Math.max(0.03, gainScale * 0.64), now + 0.0008);
     nGain.gain.exponentialRampToValueAtTime(0.0008, now + brushDur);
 
-    noise.connect(bp).connect(nGain).connect(targetBus);
+    let noiseOut: AudioNode = nGain;
+    if (Math.abs(tensionMod.acousticBodyShelfDb) > 0.05) {
+      const lowShelf = this.ctx.createBiquadFilter();
+      lowShelf.type = 'lowshelf';
+      lowShelf.frequency.value = 300;
+      lowShelf.gain.value = tensionMod.acousticBodyShelfDb;
+      noiseOut.connect(lowShelf);
+      noiseOut = lowShelf;
+    }
+    if (Math.abs(tensionMod.acousticCrispHighDb) > 0.05) {
+      const highShelf = this.ctx.createBiquadFilter();
+      highShelf.type = 'highshelf';
+      highShelf.frequency.value = 3200;
+      highShelf.gain.value = tensionMod.acousticCrispHighDb;
+      noiseOut.connect(highShelf);
+      noiseOut = highShelf;
+    }
+
+    noise.connect(bp).connect(nGain);
+    noiseOut.connect(targetBus);
     if (this.reverbHpf) {
       const send = this.ctx.createGain();
       send.gain.value = BWF_SUPER1000_REVERB_MIX;
-      nGain.connect(send);
+      noiseOut.connect(send);
       send.connect(this.reverbHpf);
     }
     noise.start(now, Math.random() * 0.04);

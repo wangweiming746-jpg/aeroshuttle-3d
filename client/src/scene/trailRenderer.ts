@@ -5,10 +5,11 @@ import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMe
 
 const MAX_RIBBON_SAMPLES = 28;
 const MAX_RIBBON_VERTS = MAX_RIBBON_SAMPLES * 2;
-const RIBBON_WINDOW_SEC = 0.28;
+const RIBBON_WINDOW_SEC = 0.24;
 const MAX_GHOSTS = 40;
 const MAX_HISTORY_LINES = 3;
 const MAX_SANDBOX_POINTS = 1200;
+const SPEED_LINE_COUNT = 4;
 
 export type TrailShotTint = 'smash' | 'clear' | 'net' | 'default';
 
@@ -20,11 +21,15 @@ export interface TrailRenderOptions {
   maxGhosts?: number;
   trailDensity?: number;
   shotTint?: TrailShotTint;
+  isSweetSmash?: boolean;
 }
 
-function resolveTrailRgb(_speed: number, _tint: TrailShotTint): [number, number, number] {
-  // M7.6 Realism: clean translucent white aerodynamic wake across all shots (zero anime energy ribbons)
-  return [0.96, 0.98, 1.0];
+function resolveTrailRgb(_speed: number, tint: TrailShotTint, isSweetSmash: boolean): [number, number, number] {
+  if (isSweetSmash && tint === 'smash') {
+    // Crisp restrained Pro-Tour warm-gold outer edge tint (white inner core computed in fragment shader)
+    return [1.0, 0.72, 0.28];
+  }
+  return [0.9, 0.97, 1.0];
 }
 
 const _segTangent = new THREE.Vector3();
@@ -37,10 +42,20 @@ export class TrailRenderer {
   // Single pre-allocated fading ribbon mesh (<= 28 samples, Zero-GC, depthWrite: false)
   private readonly ribbonPositions = new Float32Array(MAX_RIBBON_VERTS * 3);
   private readonly ribbonColors = new Float32Array(MAX_RIBBON_VERTS * 4);
+  private readonly ribbonAcross = new Float32Array(MAX_RIBBON_VERTS);
   private readonly ribbonIndices = new Uint16Array((MAX_RIBBON_SAMPLES - 1) * 6);
   private readonly ribbonGeo = new THREE.BufferGeometry();
   private readonly ribbonMat: THREE.ShaderMaterial;
   private readonly ribbonMesh: THREE.Mesh;
+
+  // Pre-allocated pooled 4 airflow speed lines for sweet-spot heavy smashes (fade within 180 ms)
+  private readonly speedLinePositions = new Float32Array(SPEED_LINE_COUNT * 2 * 3);
+  private readonly speedLineGeo = new THREE.BufferGeometry();
+  private readonly speedLineMat: THREE.LineBasicMaterial;
+  private readonly speedLines: THREE.LineSegments;
+  private speedLineFadeSec = 0;
+  private activeSpeedLineCount = 0;
+  private dualLayerSmashActive = false;
 
   // Sandbox optional archival & ghost poses (strictly hidden in match mode)
   private readonly historyLines: THREE.Line[] = [];
@@ -65,6 +80,11 @@ export class TrailRenderer {
       this.ribbonIndices[base + 5] = v3;
     }
 
+    for (let i = 0; i < MAX_RIBBON_SAMPLES; i++) {
+      this.ribbonAcross[i * 2] = -1.0;
+      this.ribbonAcross[i * 2 + 1] = 1.0;
+    }
+
     const posAttr = new THREE.BufferAttribute(this.ribbonPositions, 3);
     posAttr.setUsage(THREE.DynamicDrawUsage);
     const colAttr = new THREE.BufferAttribute(this.ribbonColors, 4);
@@ -72,26 +92,43 @@ export class TrailRenderer {
 
     this.ribbonGeo.setAttribute('position', posAttr);
     this.ribbonGeo.setAttribute('color', colAttr);
+    this.ribbonGeo.setAttribute('aAcross', new THREE.BufferAttribute(this.ribbonAcross, 1));
     this.ribbonGeo.setIndex(new THREE.BufferAttribute(this.ribbonIndices, 1));
     this.ribbonGeo.setDrawRange(0, 0);
 
     this.ribbonMat = new THREE.ShaderMaterial({
       uniforms: {
         uFade: { value: 1.0 },
+        uDualLayer: { value: 0.0 },
       },
       vertexShader: `
         attribute vec4 color;
+        attribute float aAcross;
         varying vec4 vColor;
+        varying float vAcross;
         void main() {
           vColor = color;
+          vAcross = aAcross;
           gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
         }
       `,
       fragmentShader: `
         uniform float uFade;
+        uniform float uDualLayer;
         varying vec4 vColor;
+        varying float vAcross;
         void main() {
-          gl_FragColor = vec4(vColor.rgb, vColor.a * uFade);
+          float dist = abs(vAcross);
+          if (uDualLayer > 0.5) {
+            // Dual-layer kinetic smash ribbon: bright crisp white inner core + restrained gold-amber outer edge
+            float coreMask = smoothstep(0.46, 0.16, dist);
+            vec3 finalRgb = mix(vColor.rgb, vec3(1.0, 1.0, 1.0), coreMask);
+            float edgeAlpha = mix(0.68, 1.0, coreMask);
+            gl_FragColor = vec4(finalRgb, vColor.a * edgeAlpha * uFade);
+          } else {
+            float softEdge = smoothstep(1.0, 0.25, dist);
+            gl_FragColor = vec4(vColor.rgb, vColor.a * mix(0.45, 1.0, softEdge) * uFade);
+          }
         }
       `,
       transparent: true,
@@ -103,6 +140,21 @@ export class TrailRenderer {
     this.ribbonMesh.frustumCulled = false;
     this.ribbonMesh.visible = false;
     this.group.add(this.ribbonMesh);
+
+    const slPosAttr = new THREE.BufferAttribute(this.speedLinePositions, 3);
+    slPosAttr.setUsage(THREE.DynamicDrawUsage);
+    this.speedLineGeo.setAttribute('position', slPosAttr);
+    this.speedLineGeo.setDrawRange(0, 0);
+    this.speedLineMat = new THREE.LineBasicMaterial({
+      color: 0xe0f2fe,
+      transparent: true,
+      opacity: 0.45,
+      depthWrite: false,
+    });
+    this.speedLines = new THREE.LineSegments(this.speedLineGeo, this.speedLineMat);
+    this.speedLines.frustumCulled = false;
+    this.speedLines.visible = false;
+    this.group.add(this.speedLines);
 
     for (let i = 0; i < MAX_HISTORY_LINES; i++) {
       const geo = new THREE.BufferGeometry();
@@ -140,8 +192,12 @@ export class TrailRenderer {
     this.activeSampleCount = 0;
     this.lastSampleCountSeen = 0;
     this.strikeFadeTimerSec = 0.18;
+    this.speedLineFadeSec = 0.18;
+    this.activeSpeedLineCount = 0;
     this.ribbonGeo.setDrawRange(0, 0);
     this.ribbonMesh.visible = false;
+    this.speedLineGeo.setDrawRange(0, 0);
+    this.speedLines.visible = false;
   }
 
   /**
@@ -151,8 +207,13 @@ export class TrailRenderer {
     this.activeSampleCount = 0;
     this.lastSampleCountSeen = 0;
     this.strikeFadeTimerSec = 0;
+    this.speedLineFadeSec = 0;
+    this.activeSpeedLineCount = 0;
+    this.dualLayerSmashActive = false;
     this.ribbonGeo.setDrawRange(0, 0);
     this.ribbonMesh.visible = false;
+    this.speedLineGeo.setDrawRange(0, 0);
+    this.speedLines.visible = false;
   }
 
   public getActiveTrailMetrics(): { activeTrailCount: number; vertexSampleCount: number } {
@@ -160,6 +221,14 @@ export class TrailRenderer {
       activeTrailCount: 1,
       vertexSampleCount: this.activeSampleCount,
     };
+  }
+
+  public isDualLayerSmashActive(): boolean {
+    return this.dualLayerSmashActive;
+  }
+
+  public getActiveSpeedLineCount(): number {
+    return this.activeSpeedLineCount;
   }
 
   public sync(
@@ -190,6 +259,9 @@ export class TrailRenderer {
       const spanCount = trailPoints.length - startIdx;
       const stride = spanCount > MAX_RIBBON_SAMPLES ? Math.ceil(spanCount / MAX_RIBBON_SAMPLES) : 1;
       const tint = opts.shotTint ?? 'default';
+      const isSweetSmash = Boolean(opts.isSweetSmash && tint === 'smash');
+      this.dualLayerSmashActive = isSweetSmash;
+      this.ribbonMat.uniforms.uDualLayer.value = isSweetSmash ? 1.0 : 0.0;
 
       let count = 0;
       for (let i = startIdx; i < trailPoints.length && count < MAX_RIBBON_SAMPLES; i += stride) {
@@ -215,9 +287,10 @@ export class TrailRenderer {
         }
 
         const tHead = count / Math.max(1, Math.min(spanCount, MAX_RIBBON_SAMPLES) - 1);
-        const halfWidth = (0.0018 + (0.014 - 0.0018) * tHead) * 0.5;
-        const alpha = 0.36 * tHead;
-        const [r, g, b] = resolveTrailRgb(pt.speed, tint);
+        const maxWidth = isSweetSmash ? 0.044 : 0.015;
+        const halfWidth = (0.002 + (maxWidth - 0.002) * tHead) * 0.5;
+        const alpha = (isSweetSmash ? 0.68 : 0.36) * tHead;
+        const [r, g, b] = resolveTrailRgb(pt.speed, tint, isSweetSmash);
 
         const vBasePos = count * 6;
         const vBaseCol = count * 8;
@@ -258,6 +331,54 @@ export class TrailRenderer {
       } else {
         this.ribbonGeo.setDrawRange(0, 0);
         this.ribbonMesh.visible = false;
+      }
+
+      // Pooled 3–4 slim airflow speed lines during sweet-spot smash (fade within 180 ms)
+      if (isSweetSmash && count >= 2) {
+        const latest = trailPoints[trailPoints.length - 1];
+        const prev = trailPoints[Math.max(startIdx, trailPoints.length - 3)];
+        _segTangent.set(
+          latest.position.x - prev.position.x,
+          latest.position.y - prev.position.y,
+          latest.position.z - prev.position.z,
+        );
+        if (_segTangent.lengthSq() < 1e-6) _segTangent.set(0, -0.2, 1);
+        _segTangent.normalize();
+        _segSide.crossVectors(_segTangent, _fallbackUp);
+        if (_segSide.lengthSq() < 1e-6) _segSide.set(1, 0, 0);
+        _segSide.normalize();
+
+        const offsets: Array<[number, number, number]> = [
+          [-0.12, 0.09, 0.55],
+          [0.12, 0.07, 0.62],
+          [-0.1, -0.09, 0.48],
+          [0.11, -0.08, 0.52],
+        ];
+        for (let l = 0; l < SPEED_LINE_COUNT; l++) {
+          const [ox, oy, len] = offsets[l];
+          const hx = latest.position.x + _segSide.x * ox;
+          const hy = latest.position.y + oy;
+          const hz = latest.position.z + _segSide.z * ox;
+          const base = l * 6;
+          this.speedLinePositions[base] = hx;
+          this.speedLinePositions[base + 1] = hy;
+          this.speedLinePositions[base + 2] = hz;
+          this.speedLinePositions[base + 3] = hx - _segTangent.x * len;
+          this.speedLinePositions[base + 4] = hy - _segTangent.y * len;
+          this.speedLinePositions[base + 5] = hz - _segTangent.z * len;
+        }
+        (this.speedLineGeo.getAttribute('position') as THREE.BufferAttribute).needsUpdate = true;
+        this.speedLineGeo.setDrawRange(0, SPEED_LINE_COUNT * 2);
+        this.speedLineMat.opacity = 0.44 * (this.speedLineFadeSec > 0 ? Math.max(0.2, this.speedLineFadeSec / 0.18) : 1.0);
+        this.speedLines.visible = true;
+        this.activeSpeedLineCount = SPEED_LINE_COUNT;
+      } else {
+        this.speedLineGeo.setDrawRange(0, 0);
+        this.speedLines.visible = false;
+        this.activeSpeedLineCount = 0;
+      }
+      if (this.speedLineFadeSec > 0) {
+        this.speedLineFadeSec = Math.max(0, this.speedLineFadeSec - deltaSec);
       }
     }
 
@@ -302,6 +423,8 @@ export class TrailRenderer {
   public dispose(): void {
     this.ribbonGeo.dispose();
     this.ribbonMat.dispose();
+    this.speedLineGeo.dispose();
+    this.speedLineMat.dispose();
     for (const line of this.historyLines) {
       line.geometry.dispose();
       (line.material as THREE.Material).dispose();

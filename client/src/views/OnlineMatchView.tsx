@@ -4,6 +4,7 @@ import {
   normalizeAiDifficulty,
   type FootworkAssistMode,
   type HitQuality,
+  type RacketModelId,
   type RulePresetId,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -11,6 +12,8 @@ import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadg
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
 import { HawkEyePromptBar } from '../components/HawkEyePromptBar.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
+import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
+import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import {
   type InputDeviceMode,
@@ -55,7 +58,13 @@ import {
 } from '../net/networkTransport.js';
 import { OnlineMatchClient, type OnlineHUDState } from '../net/onlineMatchClient.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
-import type { SmartCameraTelemetry } from '../scene/cameraRig.js';
+import {
+  loadCameraShakeEnabled,
+  saveCameraShakeEnabled,
+  type SmartCameraTelemetry,
+} from '../scene/cameraRig.js';
+import { loadStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
+import { loadEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import { OnlineMatchViewport } from '../scene/OnlineMatchViewport.js';
 import type { OnlineLaunchIntent } from './LobbyView.js';
 
@@ -195,6 +204,11 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const [copiedInviteUrl, setCopiedInviteUrl] = useState<boolean>(false);
   const [volume, setVolume] = useState<number>(0.75);
   const [muted, setMuted] = useState<boolean>(false);
+  const [stringTensionLbs, setStringTensionLbs] = useState<number>(() => loadStringTensionLbs());
+  const [racketModelId, setRacketModelId] = useState<RacketModelId>(() => loadEquippedRacketId());
+  const [cameraShakeEnabled, setCameraShakeEnabled] = useState<boolean>(() => loadCameraShakeEnabled());
+  const [smashBanner, setSmashBanner] = useState<{ speedKmh: number; key: number } | null>(null);
+  const lastSmashSeenRef = useRef<string>('');
   const [showPerfPanel, setShowPerfPanel] = useState<boolean>(false);
   const [perfMetrics, setPerfMetrics] = useState<PerfMetrics | null>(null);
 
@@ -420,6 +434,29 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
   const replay = hud?.hawkEyeReplay ?? null;
   const lastHit = hud?.lastHitFeedback ?? null;
   const qMeta = lastHit ? qualityMeta(lastHit.quality) : null;
+
+  useEffect(() => {
+    if (!hud || hud.phase !== 'IN_RALLY' || showSettings || mobileMenuOpen) {
+      setSmashBanner(null);
+      return;
+    }
+    if (
+      lastHit &&
+      lastHit.quality === 'sweet_spot' &&
+      (lastHit.shotCategory === 'smash' ||
+        lastHit.shotCategory === 'jump_smash' ||
+        lastHit.shotCategory === 'net_kill')
+    ) {
+      const sig = `${hud.scores.playerA}:${hud.scores.playerB}:${lastHit.launchSpeedKmh.toFixed(1)}:${lastHit.shotCategory}`;
+      if (sig !== lastSmashSeenRef.current) {
+        lastSmashSeenRef.current = sig;
+        setSmashBanner({ speedKmh: lastHit.launchSpeedKmh, key: Date.now() });
+        const timer = setTimeout(() => setSmashBanner(null), 1100);
+        return () => clearTimeout(timer);
+      }
+    }
+    return undefined;
+  }, [lastHit, hud?.phase, hud?.scores.playerA, hud?.scores.playerB, showSettings, mobileMenuOpen]);
   const splitBadge =
     hud?.splitStepStatus === 'boost'
       ? { text: `⚡ SPLIT-STEP 加速中 (${hud.splitStepBoostMs} ms)`, cls: 'split-boost' }
@@ -1056,6 +1093,12 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
         chargeZone={hud?.holdChargeZone ?? 'controllable'}
       />
 
+      <SmashSpeedBanner
+        key={smashBanner?.key ?? 0}
+        visible={hudVis.showTopScoreboard && smashBanner !== null}
+        speedKmh={smashBanner?.speedKmh ?? 0}
+      />
+
       {/* Bottom-Left: Biomechanics Stamina & Split-Step (hidden during rally & modals) */}
       {hudVis.showTopScoreboard && hud?.phase !== 'IN_RALLY' && (
       <div className="hud-card hud-bottom-left">
@@ -1552,6 +1595,60 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                     </button>
                   ))}
                 </div>
+                <div className="cam-row">
+                  <span className="bar-label">穿線磅數：</span>
+                  <input
+                    type="range"
+                    min={22}
+                    max={34}
+                    step={1}
+                    value={stringTensionLbs}
+                    onChange={(e) => {
+                      const lbs = Number(e.target.value);
+                      setStringTensionLbs(lbs);
+                      viewportRef.current?.setStringTensionLbs(lbs);
+                    }}
+                    aria-label="穿線磅數"
+                    style={{ flex: 1, accentColor: '#34d399' }}
+                  />
+                  <span className="audio-pct">{stringTensionLbs} lbs</span>
+                </div>
+                <div className="cam-row">
+                  {([24, 26, 28, 30] as const).map((lbs) => (
+                    <button
+                      key={lbs}
+                      type="button"
+                      className={`btn btn-compact ${stringTensionLbs === lbs ? 'btn-active' : ''}`}
+                      onClick={() => {
+                        setStringTensionLbs(lbs);
+                        viewportRef.current?.setStringTensionLbs(lbs);
+                      }}
+                    >
+                      {lbs} lbs
+                    </button>
+                  ))}
+                  <button
+                    type="button"
+                    className={`btn btn-compact ${cameraShakeEnabled ? 'btn-active' : ''}`}
+                    onClick={() => {
+                      const next = !cameraShakeEnabled;
+                      setCameraShakeEnabled(next);
+                      saveCameraShakeEnabled(next);
+                      viewportRef.current?.setCameraShakeEnabled(next);
+                    }}
+                  >
+                    打擊震動：{cameraShakeEnabled ? '開' : '關'}
+                  </button>
+                </div>
+                <ProRacketShowcase
+                  racketId={racketModelId}
+                  stringTensionLbs={stringTensionLbs}
+                  compact
+                  onSelectRacket={(id) => {
+                    setRacketModelId(id);
+                    viewportRef.current?.setRacketModel(id);
+                  }}
+                />
                 <div className="cam-row">
                   <span className="bar-label">步伐輔助：</span>
                   <button

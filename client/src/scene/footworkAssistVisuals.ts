@@ -232,7 +232,7 @@ export class FootworkAssistVisuals {
     const heightClamped = Math.max(0, shuttlePos.y);
     const shadowScale = Math.max(0.45, Math.min(1.65, 0.55 + heightClamped * 0.18));
     this.groundShadowMesh.scale.setScalar(shadowScale);
-    this.groundShadowMat.opacity = Math.max(0.14, Math.min(0.68, 0.68 - heightClamped * 0.085));
+    this.groundShadowMat.opacity = Math.max(0.16, Math.min(0.76, 0.76 - heightClamped * 0.088));
 
     // Delayed Soft Landing Glow: ONLY visible within t_remaining <= 0.60 s before landing & inside my half
     const showSoftGlow = this.landingStyle === 'soft_realistic';

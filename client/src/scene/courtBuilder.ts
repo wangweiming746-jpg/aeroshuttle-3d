@@ -3,6 +3,7 @@ import {
   BWF_RULES,
   BWF_SHUTTLE,
   getCourtLines,
+  type Vec3,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
@@ -23,6 +24,11 @@ export function computeFirstPersonNetOpacity(
   return 0.15 + t * (0.78 - 0.15);
 }
 
+export interface ArenaQualityOptions {
+  volumetricLightsEnabled?: boolean;
+  cameraFlashesEnabled?: boolean;
+}
+
 export interface ArenaObjects {
   root: THREE.Group;
   keyLight: THREE.DirectionalLight;
@@ -32,7 +38,18 @@ export interface ArenaObjects {
   setLauncherVisible: (visible: boolean) => void;
   setNetMeshOpacity: (opacity: number) => void;
   getNetMeshOpacity: () => number;
-  applyQualityPreset: (anisotropy: number, shadowRadius: number, maxAnisotropy?: number) => void;
+  updateAtmosphere: (deltaSec: number, windVec?: Vec3) => void;
+  triggerCrowdWave: () => void;
+  getSpectatorCount: () => number;
+  getCrowdWaveState: () => { active: boolean; elapsedSec: number; durationSec: number };
+  getWindBannerState: () => { count: number; swayAngleRad: number; windDirectionSign: number };
+  setAdBoardMessages: (messages: string[], clubBadge?: string) => void;
+  applyQualityPreset: (
+    anisotropy: number,
+    shadowRadius: number,
+    maxAnisotropy?: number,
+    opts?: ArenaQualityOptions,
+  ) => void;
   dispose: () => void;
 }
 
@@ -211,6 +228,74 @@ function createAcousticWallTexture(): THREE.CanvasTexture | null {
   return tex;
 }
 
+function createTournamentBannerTexture(title: string, subtitle: string, accentHex: string): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 160;
+  canvas.height = 512;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#0f172a';
+  ctx.fillRect(0, 0, 160, 512);
+  ctx.fillStyle = accentHex;
+  ctx.fillRect(0, 0, 160, 26);
+  ctx.fillRect(0, 486, 160, 26);
+  ctx.fillRect(14, 42, 6, 428);
+  ctx.fillRect(140, 42, 6, 428);
+
+  ctx.save();
+  ctx.translate(80, 256);
+  ctx.rotate(-Math.PI / 2);
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 30px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(title, 0, -10);
+  ctx.fillStyle = accentHex;
+  ctx.font = 'bold 20px "Segoe UI", system-ui, sans-serif';
+  ctx.fillText(subtitle, 0, 22);
+  ctx.restore();
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
+function drawElectronicAdBoard(
+  canvas: HTMLCanvasElement,
+  messages: string[],
+  clubBadge?: string,
+): void {
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return;
+  ctx.fillStyle = '#0c1628';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle LED horizontal scanline glow
+  ctx.fillStyle = '#0ea5e9';
+  ctx.fillRect(0, 0, canvas.width, 6);
+  ctx.fillStyle = '#f97316';
+  ctx.fillRect(0, canvas.height - 6, canvas.width, 6);
+
+  const items = messages.length > 0 ? messages : ['AEROSHUTTLE OPEN', 'PRO TOUR · 240Hz'];
+  const slotW = canvas.width / items.length;
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  for (let i = 0; i < items.length; i++) {
+    const cx = slotW * i + slotW * 0.5;
+    if (clubBadge && i === 0) {
+      ctx.fillStyle = '#facc15';
+      ctx.font = 'bold 22px system-ui, sans-serif';
+      ctx.fillText(clubBadge, cx - slotW * 0.3, canvas.height * 0.5);
+    }
+    ctx.fillStyle = i % 2 === 0 ? '#f8fafc' : '#38bdf8';
+    ctx.font = 'bold 26px "Segoe UI", system-ui, sans-serif';
+    ctx.fillText(items[i], cx, canvas.height * 0.52);
+  }
+}
+
 function buildContouredStadiumSeatGeometry(): THREE.BufferGeometry {
   // Single contoured seat pan + tilted backrest extruded laterally (remains 1 InstancedMesh draw call)
   const sideShape = new THREE.Shape();
@@ -243,10 +328,10 @@ export function buildBwfArena(
   const disposables: Array<{ dispose: () => void }> = [];
   const anisotropicTextures: THREE.Texture[] = [];
 
-  // 0. Non-black tournament atmosphere background + light natural indoor haze + RoomEnvironment IBL
+  // 0. Bright Pro-Tour Open atmosphere background + subtle indoor haze + RoomEnvironment IBL
   const arenaBgColor = 0x162033;
   scene.background = new THREE.Color(arenaBgColor);
-  scene.fog = new THREE.FogExp2(arenaBgColor, 0.0085);
+  scene.fog = new THREE.FogExp2(arenaBgColor, 0.0075);
 
   if (renderer) {
     try {
@@ -254,7 +339,7 @@ export function buildBwfArena(
       const envScene = new RoomEnvironment();
       const envRt = pmrem.fromScene(envScene, 0.04);
       scene.environment = envRt.texture;
-      (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.72;
+      (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = 0.85;
       envScene.dispose();
       pmrem.dispose();
       disposables.push(envRt);
@@ -263,11 +348,11 @@ export function buildBwfArena(
     }
   }
 
-  // 1. Realistic Broadcast Three-Point Indoor Lighting
-  const hemi = new THREE.HemisphereLight(0xeef5ff, 0x2a3b34, 0.9);
+  // 1. Bright Broadcast Pro-Tour Three-Point Indoor Lighting
+  const hemi = new THREE.HemisphereLight(0xf3f7ff, 0x364a42, 1.08);
   root.add(hemi);
 
-  const keyLight = new THREE.DirectionalLight(0xfffcf5, 1.55);
+  const keyLight = new THREE.DirectionalLight(0xfffcf5, 1.68);
   keyLight.position.set(5.2, 11.4, 4.4);
   keyLight.castShadow = true;
   keyLight.shadow.mapSize.set(2048, 2048);
@@ -282,7 +367,7 @@ export function buildBwfArena(
   keyLight.shadow.radius = 2.8;
   root.add(keyLight);
 
-  const rimLight = new THREE.DirectionalLight(0xd4e6ff, 0.62);
+  const rimLight = new THREE.DirectionalLight(0xdcebff, 0.72);
   rimLight.position.set(-6.5, 9.8, -5.5);
   root.add(rimLight);
 
@@ -377,22 +462,37 @@ export function buildBwfArena(
     disposables.push(lineGeo);
   }
 
-  // 4. Courtside Perimeter A-Boards (0.85 m high) casting realistic soft floor shadows
+  // 4. Courtside Perimeter Electronic LED A-Boards (modular text texture API for VIP club badges)
   const aBoardsGroup = new THREE.Group();
   aBoardsGroup.name = 'arena_a_boards';
   const boardH = 0.85;
   const boardDepth = 0.16;
   const boardXSpan = matW + 3.2; // 11.3 m
   const boardZSpan = matL + 3.4; // 18.8 m
+  let adCanvas: HTMLCanvasElement | null = null;
+  let adTexture: THREE.CanvasTexture | null = null;
+  if (typeof document !== 'undefined') {
+    adCanvas = document.createElement('canvas');
+    adCanvas.width = 1024;
+    adCanvas.height = 96;
+    drawElectronicAdBoard(adCanvas, ['AEROSHUTTLE OPEN', 'PRO TOUR · 240Hz', 'KINETIC · VORTEX']);
+    adTexture = new THREE.CanvasTexture(adCanvas);
+    adTexture.colorSpace = THREE.SRGBColorSpace;
+    adTexture.wrapS = THREE.RepeatWrapping;
+    adTexture.needsUpdate = true;
+    disposables.push(adTexture);
+    anisotropicTextures.push(adTexture);
+  }
   const boardBodyMat = new THREE.MeshStandardMaterial({
-    color: 0x13223b,
-    roughness: 0.56,
-    metalness: 0.12,
+    color: adTexture ? 0xffffff : 0x13223b,
+    roughness: 0.42,
+    metalness: 0.18,
+    ...(adTexture ? { map: adTexture } : {}),
   });
   const boardTrimMat = new THREE.MeshStandardMaterial({
-    color: 0x0f766e,
-    roughness: 0.48,
-    metalness: 0.18,
+    color: 0x0ea5e9,
+    roughness: 0.4,
+    metalness: 0.25,
   });
   const endBoardGeo = new THREE.BoxGeometry(boardXSpan, boardH, boardDepth);
   const sideBoardGeo = new THREE.BoxGeometry(boardDepth, boardH, boardZSpan);
@@ -474,56 +574,73 @@ export function buildBwfArena(
   wallsGroup.add(wallWest);
   root.add(wallsGroup);
 
-  // 6. Stepped Bleachers + Contoured Instanced Spectator Seats (Single InstancedMesh Draw Call)
+  // 6. Dual-Tier Color-Coded Bleachers (Warm-Orange VIP Lower Tier + Deep-Blue/Indigo Upper Grandstand)
+  //    + >= 260 Dynamic Spectators (2 InstancedMeshes total: torso & head) + Camera Flashes
   const bleachersGroup = new THREE.Group();
   bleachersGroup.name = 'arena_bleachers';
   const riserMat = new THREE.MeshStandardMaterial({
-    color: 0x1e2b42,
+    color: 0x1f2e47,
     roughness: 0.78,
     metalness: 0.08,
   });
-  const tierCount = 4;
-  const seatPositions: Array<{ x: number; y: number; z: number; rotY: number; color: number }> = [];
+  const tierCount = 5;
+  const seatPositions: Array<{ x: number; y: number; z: number; rotY: number; color: number; waveNorm: number }> = [];
 
-  const sideStepGeo = new THREE.BoxGeometry(1.1, 0.55, 22);
+  const sideStepGeo = new THREE.BoxGeometry(1.05, 0.52, 22.8);
   disposables.push(riserMat, sideStepGeo);
   for (const side of [-1, 1] as const) {
     for (let t = 0; t < tierCount; t++) {
       const step = new THREE.Mesh(sideStepGeo, riserMat);
-      const sx = side * (7.3 + t * 1.1);
-      const sy = 0.275 + t * 0.55;
+      const sx = side * (7.3 + t * 1.05);
+      const sy = 0.26 + t * 0.52;
       step.position.set(sx, sy, 0);
       bleachersGroup.add(step);
 
-      for (let z = -9.5; z <= 9.5; z += 1.0) {
+      const isVip = t < 2;
+      for (let z = -10.5; z <= 10.5; z += 1.0) {
         seatPositions.push({
           x: sx - side * 0.1,
-          y: sy + 0.31,
+          y: sy + 0.3,
           z,
           rotY: side > 0 ? -Math.PI / 2 : Math.PI / 2,
-          color: (Math.round(z) + t) % 3 === 0 ? 0x29487a : 0x3f4c61,
+          color: isVip
+            ? (Math.round(z) + t) % 2 === 0
+              ? 0xea580c
+              : 0xf97316
+            : (Math.round(z) + t) % 2 === 0
+              ? 0x1d4ed8
+              : 0x312e81,
+          waveNorm: (z + 10.5) / 21.0,
         });
       }
     }
   }
 
-  const endStepGeo = new THREE.BoxGeometry(13.6, 0.55, 1.1);
+  const endStepGeo = new THREE.BoxGeometry(13.8, 0.52, 1.05);
   disposables.push(endStepGeo);
   for (const endSign of [-1, 1] as const) {
     for (let t = 0; t < tierCount; t++) {
       const step = new THREE.Mesh(endStepGeo, riserMat);
-      const sz = endSign * (11.6 + t * 1.1);
-      const sy = 0.275 + t * 0.55;
+      const sz = endSign * (11.6 + t * 1.05);
+      const sy = 0.26 + t * 0.52;
       step.position.set(0, sy, sz);
       bleachersGroup.add(step);
 
+      const isVip = t < 2;
       for (let x = -6.0; x <= 6.0; x += 1.0) {
         seatPositions.push({
           x,
-          y: sy + 0.31,
+          y: sy + 0.3,
           z: sz - endSign * 0.1,
           rotY: endSign > 0 ? Math.PI : 0,
-          color: (Math.round(x) + t) % 3 === 0 ? 0x243f6b : 0x4b586e,
+          color: isVip
+            ? (Math.round(x) + t) % 2 === 0
+              ? 0xea580c
+              : 0xc2410c
+            : (Math.round(x) + t) % 2 === 0
+              ? 0x1e40af
+              : 0x312e81,
+          waveNorm: (x + 6.0) / 12.0,
         });
       }
     }
@@ -532,7 +649,7 @@ export function buildBwfArena(
   const seatGeo = buildContouredStadiumSeatGeometry();
   const seatMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
-    roughness: 0.64,
+    roughness: 0.62,
     metalness: 0.06,
   });
   const seatsInstanced = new THREE.InstancedMesh(seatGeo, seatMat, seatPositions.length);
@@ -553,6 +670,102 @@ export function buildBwfArena(
   }
   bleachersGroup.add(seatsInstanced);
   disposables.push(seatGeo, seatMat);
+
+  // Dynamic Spectators (>= 280 multi-color adult proportions, 2 InstancedMesh draw calls)
+  const spectatorShirtColors = [
+    0xf8fafc, 0x38bdf8, 0xfb923c, 0x34d399, 0xe11d48, 0x818cf8, 0xfacc15, 0x94a3b8, 0x1d4ed8, 0xec4899,
+  ];
+  const spectatorSkinColors = [0xe8bc98, 0xd9a17a, 0xc88d68, 0xf1ccb0];
+  const activeSpectators: Array<{
+    x: number;
+    y: number;
+    z: number;
+    rotY: number;
+    phase: number;
+    waveNorm: number;
+    shirtColor: number;
+    skinColor: number;
+  }> = [];
+  for (let i = 0; i < seatPositions.length; i++) {
+    // Deterministic 88% full-house occupancy (>= 300 spectators on 350 seats)
+    if ((i * 17 + 3) % 100 < 88) {
+      const sp = seatPositions[i];
+      activeSpectators.push({
+        x: sp.x,
+        y: sp.y + 0.08,
+        z: sp.z,
+        rotY: sp.rotY,
+        phase: (i * 0.67) % (Math.PI * 2),
+        waveNorm: sp.waveNorm,
+        shirtColor: spectatorShirtColors[(i * 7 + 3) % spectatorShirtColors.length],
+        skinColor: spectatorSkinColors[i % spectatorSkinColors.length],
+      });
+    }
+  }
+  const spectatorCount = activeSpectators.length;
+  const specTorsoGeo = new THREE.CapsuleGeometry(0.16, 0.34, 4, 8);
+  specTorsoGeo.scale(1.18, 1.0, 0.72);
+  const specTorsoMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.78,
+    metalness: 0.0,
+  });
+  const specHeadGeo = new THREE.SphereGeometry(0.105, 8, 8);
+  specHeadGeo.scale(0.92, 1.06, 0.98);
+  const specHeadMat = new THREE.MeshStandardMaterial({
+    color: 0xffffff,
+    roughness: 0.68,
+    metalness: 0.0,
+  });
+  const spectatorsTorso = new THREE.InstancedMesh(specTorsoGeo, specTorsoMat, spectatorCount);
+  spectatorsTorso.name = 'arena_spectators_torso';
+  const spectatorsHead = new THREE.InstancedMesh(specHeadGeo, specHeadMat, spectatorCount);
+  spectatorsHead.name = 'arena_spectators_head';
+
+  for (let i = 0; i < spectatorCount; i++) {
+    const s = activeSpectators[i];
+    dummy.position.set(s.x, s.y + 0.25, s.z);
+    dummy.rotation.set(0, s.rotY, 0);
+    dummy.scale.set(1, 1, 1);
+    dummy.updateMatrix();
+    spectatorsTorso.setMatrixAt(i, dummy.matrix);
+    spectatorsTorso.setColorAt(i, tmpColor.setHex(s.shirtColor));
+
+    dummy.position.set(s.x, s.y + 0.64, s.z);
+    dummy.updateMatrix();
+    spectatorsHead.setMatrixAt(i, dummy.matrix);
+    spectatorsHead.setColorAt(i, tmpColor.setHex(s.skinColor));
+  }
+  spectatorsTorso.instanceMatrix.needsUpdate = true;
+  spectatorsHead.instanceMatrix.needsUpdate = true;
+  if (spectatorsTorso.instanceColor) spectatorsTorso.instanceColor.needsUpdate = true;
+  if (spectatorsHead.instanceColor) spectatorsHead.instanceColor.needsUpdate = true;
+  bleachersGroup.add(spectatorsTorso, spectatorsHead);
+  disposables.push(specTorsoGeo, specTorsoMat, specHeadGeo, specHeadMat);
+
+  // Subtle camera flash sprites across upper stands
+  const flashGroup = new THREE.Group();
+  flashGroup.name = 'arena_camera_flashes';
+  const flashSprites: Array<{ sprite: THREE.Sprite; timer: number; cooldown: number }> = [];
+  const flashMatProto = new THREE.SpriteMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: 0,
+    depthWrite: false,
+  });
+  disposables.push(flashMatProto);
+  for (let i = 0; i < 12; i++) {
+    const sp = activeSpectators[(i * 23 + 7) % spectatorCount];
+    const m = flashMatProto.clone();
+    disposables.push(m);
+    const sprite = new THREE.Sprite(m);
+    sprite.position.set(sp.x, sp.y + 0.72, sp.z);
+    sprite.scale.setScalar(0.32);
+    sprite.visible = false;
+    flashGroup.add(sprite);
+    flashSprites.push({ sprite, timer: 0, cooldown: 1.5 + (i % 7) * 1.1 });
+  }
+  bleachersGroup.add(flashGroup);
   root.add(bleachersGroup);
 
   // 7. Ceiling Steel Roof Trusses & 8 Stadium LED Light Banks (y = 11.05 - 11.5 m)
@@ -606,6 +819,20 @@ export function buildBwfArena(
   });
   disposables.push(ledHousingGeo, ledHousingMat, ledPanelGeo, ledPanelMat);
 
+  // Soft low-opacity volumetric light cones under roof LED banks (never obscure high clears)
+  const volumetricGroup = new THREE.Group();
+  volumetricGroup.name = 'arena_volumetric_cones';
+  const coneGeo = new THREE.ConeGeometry(2.35, 4.7, 16, 1, true);
+  const coneMat = new THREE.MeshBasicMaterial({
+    color: 0xf8fafc,
+    transparent: true,
+    opacity: 0.042,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+    blending: THREE.AdditiveBlending,
+  });
+  disposables.push(coneGeo, coneMat);
+
   for (const xPos of [-3.6, 3.6]) {
     for (const zPos of [-8.0, -2.7, 2.7, 8.0]) {
       const bank = new THREE.Group();
@@ -617,9 +844,54 @@ export function buildBwfArena(
       bank.add(panel);
       bank.position.set(xPos, 11.05, zPos);
       ledGroup.add(bank);
+
+      const beam = new THREE.Mesh(coneGeo, coneMat);
+      beam.position.set(xPos, 8.65, zPos);
+      volumetricGroup.add(beam);
     }
   }
   root.add(ledGroup);
+  root.add(volumetricGroup);
+
+  // Wind-synced Tournament Banners hanging high on upper walls (sway direction directly follows v_wind)
+  const bannersGroup = new THREE.Group();
+  bannersGroup.name = 'arena_wind_banners';
+  const bannerPivots: THREE.Group[] = [];
+  const bannerGeo = new THREE.PlaneGeometry(1.15, 3.1);
+  bannerGeo.translate(0, -1.55, 0);
+  const bannerTexOpen = createTournamentBannerTexture('AEROSHUTTLE OPEN', 'PRO TOUR', '#f97316');
+  const bannerTexTour = createTournamentBannerTexture('PRO TOUR 2026', 'WORLD SERIES', '#38bdf8');
+  if (bannerTexOpen) disposables.push(bannerTexOpen);
+  if (bannerTexTour) disposables.push(bannerTexTour);
+  const bannerMatOpen = new THREE.MeshStandardMaterial({
+    color: bannerTexOpen ? 0xffffff : 0x0f172a,
+    roughness: 0.78,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    ...(bannerTexOpen ? { map: bannerTexOpen } : {}),
+  });
+  const bannerMatTour = new THREE.MeshStandardMaterial({
+    color: bannerTexTour ? 0xffffff : 0x1e293b,
+    roughness: 0.78,
+    metalness: 0.04,
+    side: THREE.DoubleSide,
+    ...(bannerTexTour ? { map: bannerTexTour } : {}),
+  });
+  disposables.push(bannerGeo, bannerMatOpen, bannerMatTour);
+
+  for (const side of [-1, 1] as const) {
+    for (let bIdx = 0; bIdx < 3; bIdx++) {
+      const zPos = -7.5 + bIdx * 7.5;
+      const pivot = new THREE.Group();
+      pivot.position.set(side * 10.6, 10.65, zPos);
+      const mesh = new THREE.Mesh(bannerGeo, bIdx % 2 === 0 ? bannerMatOpen : bannerMatTour);
+      mesh.rotation.y = Math.PI / 2;
+      pivot.add(mesh);
+      bannersGroup.add(pivot);
+      bannerPivots.push(pivot);
+    }
+  }
+  root.add(bannersGroup);
 
   // 8. Parabolic BWF Net + Folded White Top Tape
   const netData = computeParabolicNetMeshData(64);
@@ -758,6 +1030,14 @@ export function buildBwfArena(
 
   scene.add(root);
 
+  const CROWD_WAVE_DURATION_SEC = 1.2;
+  let crowdClock = 0;
+  let crowdWaveActive = false;
+  let crowdWaveElapsed = 0;
+  let currentWindSwayRad = 0;
+  let currentWindSign = 1;
+  let flashesEnabled = true;
+
   return {
     root,
     keyLight,
@@ -794,7 +1074,107 @@ export function buildBwfArena(
     getNetMeshOpacity() {
       return netMeshMat.opacity;
     },
-    applyQualityPreset(anisotropy: number, shadowRadius: number, maxAnisotropy = 8) {
+    triggerCrowdWave() {
+      crowdWaveActive = true;
+      crowdWaveElapsed = 0;
+    },
+    getSpectatorCount() {
+      return spectatorCount;
+    },
+    getCrowdWaveState() {
+      return {
+        active: crowdWaveActive,
+        elapsedSec: crowdWaveElapsed,
+        durationSec: CROWD_WAVE_DURATION_SEC,
+      };
+    },
+    getWindBannerState() {
+      return {
+        count: bannerPivots.length,
+        swayAngleRad: currentWindSwayRad,
+        windDirectionSign: currentWindSign,
+      };
+    },
+    setAdBoardMessages(messages: string[], clubBadge?: string) {
+      if (adCanvas && adTexture) {
+        drawElectronicAdBoard(adCanvas, messages, clubBadge);
+        adTexture.needsUpdate = true;
+      }
+    },
+    updateAtmosphere(deltaSec: number, windVec: Vec3 = { x: 0, y: 0, z: 0 }) {
+      const dt = Math.max(0, Math.min(0.1, deltaSec));
+      crowdClock += dt;
+
+      if (crowdWaveActive) {
+        crowdWaveElapsed += dt;
+        if (crowdWaveElapsed >= CROWD_WAVE_DURATION_SEC) {
+          crowdWaveActive = false;
+          crowdWaveElapsed = 0;
+        }
+      }
+
+      // Animate spectators (subtle natural breathing nod + left-to-right standing wave cheer)
+      const waveCenter = crowdWaveActive ? crowdWaveElapsed / CROWD_WAVE_DURATION_SEC : -1;
+      for (let i = 0; i < spectatorCount; i++) {
+        const s = activeSpectators[i];
+        const breathY = Math.sin(crowdClock * 1.9 + s.phase) * 0.014;
+        let waveLift = 0;
+        if (crowdWaveActive) {
+          const dist = Math.abs(s.waveNorm - waveCenter);
+          waveLift = Math.max(0, 1 - dist / 0.22) * 0.26;
+        }
+        dummy.position.set(s.x, s.y + 0.25 + breathY + waveLift, s.z);
+        dummy.rotation.set(0, s.rotY, 0);
+        dummy.scale.set(1, 1 + waveLift * 0.25, 1);
+        dummy.updateMatrix();
+        spectatorsTorso.setMatrixAt(i, dummy.matrix);
+
+        dummy.position.set(s.x, s.y + 0.64 + breathY * 1.3 + waveLift * 1.15, s.z);
+        dummy.scale.set(1, 1, 1);
+        dummy.updateMatrix();
+        spectatorsHead.setMatrixAt(i, dummy.matrix);
+      }
+      spectatorsTorso.instanceMatrix.needsUpdate = true;
+      spectatorsHead.instanceMatrix.needsUpdate = true;
+
+      // Occasional stadium camera flashes in upper stands
+      for (let i = 0; i < flashSprites.length; i++) {
+        const fl = flashSprites[i];
+        if (!flashesEnabled) {
+          fl.sprite.visible = false;
+          continue;
+        }
+        if (fl.timer > 0) {
+          fl.timer -= dt;
+          (fl.sprite.material as THREE.SpriteMaterial).opacity = Math.max(0, fl.timer / 0.14);
+          fl.sprite.visible = fl.timer > 0;
+        } else {
+          fl.cooldown -= dt;
+          if (fl.cooldown <= 0) {
+            fl.timer = 0.14;
+            fl.cooldown = crowdWaveActive ? 0.55 + (i % 4) * 0.22 : 2.8 + (i % 6) * 0.9;
+            fl.sprite.visible = true;
+          }
+        }
+      }
+
+      // Wind-synced tournament banner sway (flips direction cleanly when windZ reverses on side swap)
+      const wz = windVec.z;
+      currentWindSign = Math.abs(wz) < 1e-3 ? 0 : wz > 0 ? 1 : -1;
+      const windMag = Math.min(2.0, Math.abs(wz));
+      const baseTilt = currentWindSign * Math.min(0.42, 0.08 + windMag * 0.16);
+      const flutter = Math.sin(crowdClock * (2.6 + windMag * 1.8)) * (0.03 + windMag * 0.035);
+      currentWindSwayRad = baseTilt + flutter;
+      for (let i = 0; i < bannerPivots.length; i++) {
+        bannerPivots[i].rotation.x = currentWindSwayRad + Math.sin(crowdClock * 3.1 + i) * 0.015;
+      }
+    },
+    applyQualityPreset(
+      anisotropy: number,
+      shadowRadius: number,
+      maxAnisotropy = 8,
+      opts?: ArenaQualityOptions,
+    ) {
       const effectiveAniso = Math.max(1, Math.min(anisotropy, maxAnisotropy));
       for (const tex of anisotropicTextures) {
         if (tex.anisotropy !== effectiveAniso) {
@@ -803,6 +1183,15 @@ export function buildBwfArena(
         }
       }
       keyLight.shadow.radius = shadowRadius;
+      if (opts?.volumetricLightsEnabled !== undefined) {
+        volumetricGroup.visible = opts.volumetricLightsEnabled;
+      }
+      if (opts?.cameraFlashesEnabled !== undefined) {
+        flashesEnabled = opts.cameraFlashesEnabled;
+        if (!flashesEnabled) {
+          for (const fl of flashSprites) fl.sprite.visible = false;
+        }
+      }
     },
     dispose() {
       scene.remove(root);

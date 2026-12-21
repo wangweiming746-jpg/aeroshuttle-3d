@@ -76,13 +76,13 @@ describe('M7.6 Realistic 3D Athletes, Badminton Biomechanics, PBR Arena & Zero A
       }
     });
 
-    // Contact shadow fades & expands while jumping
+    // Contact shadow dynamically shrinks & fades while jumping (M8 Pro-Tour realism)
     const groundDiag = blueRig.getDiagnostics!();
     const airborne = { ...standing, position: { x: 0, y: 0.65, z: -3.2 }, isAirborne: true };
     blueRig.update(airborne, 1 / 60, { shuttlePos: { x: 0, y: 2.6, z: 0 } });
     const airDiag = blueRig.getDiagnostics!();
     expect(airDiag.contactShadowOpacity).toBeLessThan(groundDiag.contactShadowOpacity);
-    expect(airDiag.contactShadowScale).toBeGreaterThan(groundDiag.contactShadowScale);
+    expect(airDiag.contactShadowScale).toBeLessThan(groundDiag.contactShadowScale);
 
     // Full FPV hiding hides root and every single descendant mesh/group
     blueRig.setFirstPersonVisibility?.(true);
@@ -225,7 +225,7 @@ describe('M7.6 Realistic 3D Athletes, Badminton Biomechanics, PBR Arena & Zero A
     expect(arena.keyLight.shadow.radius).toBeCloseTo(2.8, 2);
 
     const balancedApplied = applyGraphicsQualityToRenderer(fakeRenderer, arena.keyLight, 'BALANCED', 3.0);
-    expect(fakeRenderer.pixelRatio).toBe(1.5);
+    expect(fakeRenderer.pixelRatio).toBe(1.75);
     expect(arena.keyLight.shadow.mapSize.x).toBe(1024);
     expect(balancedApplied.textureAnisotropy).toBe(4);
     arena.applyQualityPreset(balancedApplied.textureAnisotropy, balancedApplied.shadowRadius, 16);
@@ -237,10 +237,11 @@ describe('M7.6 Realistic 3D Athletes, Badminton Biomechanics, PBR Arena & Zero A
     expect(saverApplied.textureAnisotropy).toBe(1);
     expect(GRAPHICS_QUALITY_PRESETS.BALANCED.shadowMapSize).toBe(1024);
 
-    // Zero camera shake / FOV punch
+    // Zero camera shake / FOV punch when camera shake setting is disabled
     const camRig = new CameraRig(null, 16 / 9);
     camRig.setFacingSign(1);
     camRig.setMode('chase');
+    camRig.setCameraShakeEnabled(false);
     for (let i = 0; i < 60; i += 1) {
       camRig.updateSmart(1 / 60, { shuttlePos: { x: 0, y: 1.5, z: 0 }, playerPos: { x: 0, y: 0, z: -3.5 } });
     }
@@ -252,10 +253,10 @@ describe('M7.6 Realistic 3D Athletes, Badminton Biomechanics, PBR Arena & Zero A
     expect(camRig.camera.fov).toBeCloseTo(beforeFov, 4);
     camRig.dispose();
 
-    // Zero hit shockwave / spark burst meshes
+    // Zero hit shockwave / spark burst meshes on normal non-heavy rally hits
     const vfxScene = new THREE.Scene();
     const vfxPool = new ImpactVfxPool(vfxScene);
-    vfxPool.spawnHitPulse({ x: 0, y: 2.2, z: -2.5 }, true, false, { x: 0, y: 0.2, z: 1 });
+    vfxPool.spawnHitPulse({ x: 0, y: 2.2, z: -2.5 }, true, false, { x: 0, y: 0.2, z: 1 }, false);
     vfxPool.update(1 / 60);
     let visibleVfxMeshes = 0;
     vfxScene.traverse((obj) => {

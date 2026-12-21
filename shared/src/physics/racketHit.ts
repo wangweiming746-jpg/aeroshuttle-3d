@@ -1,4 +1,4 @@
-import { getActiveBalanceConfig } from '../config/gameBalanceConfig.js';
+import { computeStringTensionModifiers, getActiveBalanceConfig } from '../config/gameBalanceConfig.js';
 import { BWF_COURT } from '../rules/bwfConstants.js';
 import { getNetTopHeight, type MatchMode } from '../rules/courtGeometry.js';
 import {
@@ -128,11 +128,14 @@ const RACKET_HEAD_RX = 0.11; // 22 cm width
 const RACKET_HEAD_RY = 0.135; // 27 cm length
 const RACKET_THICKNESS_TOLERANCE = 0.065;
 
-export function classifyHitQuality(sweetSpotOffset: number): HitQuality {
-  if (sweetSpotOffset <= 0.62) {
+export function classifyHitQuality(
+  sweetSpotOffset: number,
+  sweetSpotToleranceScale = 1,
+): HitQuality {
+  if (sweetSpotOffset <= 0.62 * sweetSpotToleranceScale) {
     return 'sweet_spot';
   }
-  if (sweetSpotOffset <= 1.02) {
+  if (sweetSpotOffset <= 1.02 * sweetSpotToleranceScale) {
     return 'off_center';
   }
   return 'frame_hit';
@@ -302,7 +305,8 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   } = params;
 
   const cfg = getActiveBalanceConfig();
-  const baseQuality = classifyHitQuality(sweetSpotOffset);
+  const tensionMod = computeStringTensionModifiers(cfg.shotBalance.stringTensionLbs);
+  const baseQuality = classifyHitQuality(sweetSpotOffset, tensionMod.sweetSpotToleranceScale);
   const rawContactPos = shuttle.position;
   const forwardZ: 1 | -1 = player.side === 1 ? -1 : 1;
   const netTopHere = getNetTopHeight(rawContactPos.x);
@@ -393,7 +397,11 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   if (quality === 'off_center') {
     const frac = clamp((sweetSpotOffset - 0.62) / 0.4, 0, 1);
     qualityPowerMult = 0.62 - 0.1 * frac;
-    deflectionRad = (0.9 + 1.6 * frac) * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
+    deflectionRad =
+      (0.9 + 1.6 * frac) *
+      (Math.PI / 180) *
+      (Math.sign(localOffsetX) || 1) *
+      tensionMod.aimDispersionScale;
   } else if (quality === 'frame_hit') {
     qualityPowerMult = 0.38;
     deflectionRad = 14 * (Math.PI / 180) * (Math.sign(localOffsetX) || 1);
@@ -688,7 +696,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         contactPos.y < 2.25 ? clamp((2.25 - contactPos.y) / 0.5, 0, 1) : 0;
       const flawScore = 0.38 * offCenterFlaw + 0.32 * lowHeightFlaw;
 
-      const paceJitter = rng && chargeZone !== 'sweet_power' ? 1 + (rng() - 0.5) * 0.012 : 1;
+      const paceJitter =
+        rng && chargeZone !== 'sweet_power'
+          ? 1 + (rng() - 0.5) * 0.012 * tensionMod.aimDispersionScale
+          : 1;
 
       const desiredSmashSpeed = clamp(
         nominalSmashSpeed *
@@ -741,7 +752,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         elevDeg = smashSol.elevDeg;
 
         if (rng && chargeZone !== 'sweet_power') {
-          elevDeg += (rng() - 0.5) * (0.08 + flawScore * 0.12);
+          elevDeg += (rng() - 0.5) * (0.08 + flawScore * 0.12) * tensionMod.aimDispersionScale;
         } else {
           solvedSim = smashSol.sim;
         }

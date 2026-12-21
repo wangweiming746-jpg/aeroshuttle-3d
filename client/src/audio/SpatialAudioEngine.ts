@@ -8,7 +8,8 @@ export type SpatialAudioEvent =
   | { type: 'floor_drop'; pos: Vec3 }
   | { type: 'hawkeye_start' }
   | { type: 'point'; winnerIsMe: boolean }
-  | { type: 'verdict'; inBounds: boolean };
+  | { type: 'verdict'; inBounds: boolean }
+  | { type: 'crowd_cheer'; intensity?: number };
 
 const GENTLE_NET_CATEGORIES: ReadonlySet<ShotCategory> = new Set([
   'net_drop',
@@ -354,6 +355,14 @@ export class SpatialAudioEngine {
     return this.muted;
   }
 
+  public setStringTensionLbs(lbs: number) {
+    return this.bwfEngine.setStringTensionLbs(lbs);
+  }
+
+  public getStringTensionLbs(): number {
+    return this.bwfEngine.getStringTensionLbs();
+  }
+
   public updateListener(pos: Vec3, forward: Vec3, up: Vec3): void {
     this.listenerPos = { x: pos.x, y: pos.y, z: pos.z };
     if (!this.ctx || this.ctx.state !== 'running') {
@@ -439,6 +448,9 @@ export class SpatialAudioEngine {
         break;
       case 'verdict':
         this.playVerdictCue(evt.inBounds);
+        break;
+      case 'crowd_cheer':
+        this.playCrowdCheer(evt.intensity);
         break;
     }
   }
@@ -655,6 +667,48 @@ export class SpatialAudioEngine {
       osc.start(start);
       osc.stop(start + 0.24);
     });
+  }
+
+  public playCrowdCheer(intensity = 0.85): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.masterGain || !this.noiseBuffer) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const clamped = Math.max(0.2, Math.min(1.0, intensity));
+
+    // Layer 1: Warm arena crowd roar swell (~1.2 s natural envelope)
+    const roar = this.ctx.createBufferSource();
+    roar.buffer = this.noiseBuffer;
+    roar.loop = true;
+    const roarBp = this.ctx.createBiquadFilter();
+    roarBp.type = 'bandpass';
+    roarBp.frequency.setValueAtTime(680, now);
+    roarBp.frequency.linearRampToValueAtTime(920, now + 0.25);
+    roarBp.frequency.linearRampToValueAtTime(560, now + 1.18);
+    roarBp.Q.value = 0.7;
+    const roarGain = this.ctx.createGain();
+    roarGain.gain.setValueAtTime(0.0008, now);
+    roarGain.gain.linearRampToValueAtTime(0.09 * clamped, now + 0.14);
+    roarGain.gain.exponentialRampToValueAtTime(0.0008, now + 1.2);
+    roar.connect(roarBp).connect(roarGain).connect(this.masterGain);
+    roar.start(now, Math.random() * 0.1);
+    roar.stop(now + 1.24);
+
+    // Layer 2: Soft stadium applause shimmer (1.6 kHz high-damped)
+    const clap = this.ctx.createBufferSource();
+    clap.buffer = this.noiseBuffer;
+    clap.loop = true;
+    const clapBp = this.ctx.createBiquadFilter();
+    clapBp.type = 'bandpass';
+    clapBp.frequency.setValueAtTime(1650, now);
+    clapBp.Q.value = 0.9;
+    const clapGain = this.ctx.createGain();
+    clapGain.gain.setValueAtTime(0.0008, now + 0.03);
+    clapGain.gain.linearRampToValueAtTime(0.055 * clamped, now + 0.2);
+    clapGain.gain.exponentialRampToValueAtTime(0.0008, now + 1.12);
+    clap.connect(clapBp).connect(clapGain).connect(this.masterGain);
+    clap.start(now + 0.03, Math.random() * 0.12);
+    clap.stop(now + 1.16);
   }
 
   public dispose(): void {

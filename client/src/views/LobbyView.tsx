@@ -5,6 +5,7 @@ import {
   type EmptySlotPolicy,
   type LineJudgeMode,
   type MatchMode,
+  type RacketModelId,
   type RoomAssistPolicy,
   type RoomRuleOptions,
   type RulePresetId,
@@ -12,6 +13,9 @@ import {
 import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
 import { parseRoomCodeFromSearch } from '../utils/roomInvite.js';
 import { useEffect, useState } from 'react';
+import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
+import { loadStringTensionLbs, saveStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
+import { loadEquippedRacketId, saveEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import {
   type InputModePreference,
   loadInputModePreference,
@@ -82,6 +86,8 @@ export function LobbyView({
   );
   const [inputPref, setInputPref] = useState<InputModePreference>(() => loadInputModePreference());
   const [qualityTier, setQualityTier] = useState<GraphicsQualityTier>(() => loadGraphicsQuality());
+  const [equippedRacket, setEquippedRacket] = useState<RacketModelId>(() => loadEquippedRacketId());
+  const [stringTensionLbs, setStringTensionLbs] = useState<number>(() => loadStringTensionLbs());
   const [isPureMobileTouch] = useState<boolean>(() => {
     if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
       return false;
@@ -234,6 +240,35 @@ export function LobbyView({
             >
               開始離線 {offlineMatchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
             </button>
+
+            <details className="lobby-dev-details">
+              <summary>專屬球拍架與穿線磅數預覽（{stringTensionLbs} lbs）</summary>
+              <div className="lobby-dev-body">
+                <ProRacketShowcase
+                  racketId={equippedRacket}
+                  stringTensionLbs={stringTensionLbs}
+                  compact
+                  onSelectRacket={(id) => {
+                    setEquippedRacket(saveEquippedRacketId(id));
+                  }}
+                />
+                <div className="cam-row">
+                  <span className="bar-label">穿線：</span>
+                  {([24, 26, 28, 30] as const).map((lbs) => (
+                    <button
+                      key={lbs}
+                      type="button"
+                      className={`btn btn-compact ${stringTensionLbs === lbs ? 'btn-active' : ''}`}
+                      onClick={() => {
+                        setStringTensionLbs(saveStringTensionLbs(lbs));
+                      }}
+                    >
+                      {lbs} lbs
+                    </button>
+                  ))}
+                </div>
+              </div>
+            </details>
 
             <details className="lobby-dev-details lobby-sandbox-drawer" data-testid="lobby-sandbox-drawer">
               <summary>開發者／物理實驗室（M2 發球機沙盒）</summary>

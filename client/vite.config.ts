@@ -20,8 +20,8 @@ function aeroShuttlePwaPlugin(): Plugin {
         precacheAssets.add(`/${fileName}`);
       }
 
-      const swSource = `/* AeroShuttle 3D Offline Service Worker (M7.8 PWA) */
-const CACHE_NAME = 'aeroshuttle-pwa-v5';
+      const swSource = `/* AeroShuttle 3D Offline Service Worker (M8 PWA) */
+const CACHE_NAME = 'aeroshuttle-pwa-v6';
 const PRECACHE_URLS = ${JSON.stringify(Array.from(precacheAssets), null, 2)};
 
 self.addEventListener('install', (event) => {

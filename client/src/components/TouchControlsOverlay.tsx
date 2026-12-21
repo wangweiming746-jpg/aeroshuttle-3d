@@ -76,46 +76,87 @@ const INITIAL_VISUAL: TouchVisualState = {
 };
 
 function ShotGlyphSvg({ kind }: { kind: 'jump' | 'attack' | 'clear' | 'net' | 'flick' | 'high_serve' | 'short_serve' }) {
+  // High-contrast pure-white badminton athlete action silhouettes
   switch (kind) {
     case 'jump':
       return (
-        <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M12 4l-4 4h2.5v7h3V8H16l-4-4zM6 19h12" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="touch-btn-svg" data-glyph-type="athlete-silhouette" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <circle cx="14" cy="6" r="2.6" fill="currentColor" />
+          <path d="M14 9l-2 5.5-4.5 2.5M14 9l2.5 5 3.5 3M14 14.5l-3.5 5.5M14 14.5l3 4.5" stroke="currentColor" strokeWidth="2.3" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M9 24.5l5-2.5 5 2.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" opacity="0.85" />
         </svg>
       );
     case 'attack':
     case 'flick':
       return (
-        <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M5 5l13 13M18 11v7h-7M8 4l2 2" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="touch-btn-svg" data-glyph-type="athlete-silhouette" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <circle cx="10.5" cy="7.5" r="2.5" fill="currentColor" />
+          <path d="M11 10.5l4.5 3.5-2.5 5.5-4 4.5M15.5 14l4 4.5M11 10.5l6.5-5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <ellipse cx="20.5" cy="4.8" rx="3.4" ry="2.2" transform="rotate(-35 20.5 4.8)" stroke="currentColor" strokeWidth="1.9" />
+          <path d="M19 11l6 6" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeDasharray="2 2" opacity="0.9" />
         </svg>
       );
     case 'clear':
     case 'high_serve':
       return (
-        <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M4 17c4-9 10-11 16-6M16 7l4 4-4.5 1" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="touch-btn-svg" data-glyph-type="athlete-silhouette" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <circle cx="10" cy="11" r="2.4" fill="currentColor" />
+          <path d="M10.5 13.8l2 5.2-3 5M12.5 19l4.5 4.5M10.5 13.8l5-4" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <path d="M15.5 8.8l3.2-3.2" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" />
+          <ellipse cx="20.2" cy="4.6" rx="2.8" ry="1.9" transform="rotate(-40 20.2 4.6)" stroke="currentColor" strokeWidth="1.7" />
+          <path d="M6 21c5-9 11-11 17-7" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" opacity="0.75" />
         </svg>
       );
     case 'net':
     case 'short_serve':
       return (
-        <svg className="touch-btn-svg" viewBox="0 0 24 24" fill="none" aria-hidden="true">
-          <path d="M3 16h18M7 11c3-4 7-4 10 0M15 9l2 2-2.5 1" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+        <svg className="touch-btn-svg" data-glyph-type="athlete-silhouette" viewBox="0 0 28 28" fill="none" aria-hidden="true">
+          <circle cx="9.5" cy="9.5" r="2.4" fill="currentColor" />
+          <path d="M10 12.2l4 3.8 5.5 4.5M10 12.2l-3.5 7M14 16l-2.5 6M10 12.2l7.5 1.5" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+          <ellipse cx="21" cy="13.5" rx="3.1" ry="1.9" transform="rotate(10 21 13.5)" stroke="currentColor" strokeWidth="1.8" />
+          <path d="M23.5 22.5v-6" stroke="currentColor" strokeWidth="2.0" strokeLinecap="round" opacity="0.9" />
         </svg>
       );
   }
 }
 
-function CircularChargeRing({ active, progress }: { active: boolean; progress: number }) {
+function CircularChargeRing({
+  active,
+  progress,
+  goldenRange,
+}: {
+  active: boolean;
+  progress: number;
+  goldenRange: [number, number];
+}) {
   if (!active) return null;
   const r = 30;
   const c = 2 * Math.PI * r;
   const clamped = Math.max(0, Math.min(1, progress));
-  const strokeColor = clamped >= 0.95 ? '#f97316' : clamped >= 0.45 ? '#facc15' : '#34d399';
+  const [gStart, gEnd] = goldenRange;
+  const sweetStart = Math.max(0, Math.min(1, gStart));
+  const sweetLen = Math.max(0, Math.min(1 - sweetStart, gEnd - sweetStart));
+  const strokeColor =
+    clamped >= gEnd
+      ? '#f97316'
+      : clamped >= gStart && clamped <= gEnd
+        ? '#facc15'
+        : '#34d399';
   return (
     <svg className="touch-charge-ring" viewBox="0 0 68 68" aria-hidden="true">
       <circle cx="34" cy="34" r={r} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="3.5" />
+      <circle
+        data-testid="touch-sweet-zone-arc"
+        cx="34"
+        cy="34"
+        r={r}
+        fill="none"
+        stroke="rgba(250, 204, 21, 0.58)"
+        strokeWidth="4.5"
+        strokeDasharray={`${c * sweetLen} ${c}`}
+        strokeDashoffset={-c * sweetStart}
+        transform="rotate(-90 34 34)"
+      />
       <circle
         cx="34"
         cy="34"
@@ -299,6 +340,7 @@ export function TouchControlsOverlay({
             <CircularChargeRing
               active={vis.activeShotCategory === 'ATTACK'}
               progress={vis.chargeLevel}
+              goldenRange={[0.45, 0.95]}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'flick' : 'attack'} />
             <span className="touch-btn-main">{isServeSelf ? '平快發' : '攻擊'}</span>
@@ -317,6 +359,7 @@ export function TouchControlsOverlay({
             <CircularChargeRing
               active={vis.activeShotCategory === 'CLEAR_LIFT'}
               progress={vis.chargeLevel}
+              goldenRange={[0.45, 0.95]}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'high_serve' : 'clear'} />
             <span className="touch-btn-main">{isServeSelf ? '高遠發' : '高遠/挑'}</span>
@@ -335,6 +378,7 @@ export function TouchControlsOverlay({
             <CircularChargeRing
               active={vis.activeShotCategory === 'TRANSITION_NET'}
               progress={vis.chargeLevel}
+              goldenRange={[0.0, 0.5]}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'short_serve' : 'net'} />
             <span className="touch-btn-main">{isServeSelf ? '網前短' : '過渡/小'}</span>

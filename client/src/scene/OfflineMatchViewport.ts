@@ -6,6 +6,7 @@ import {
   type LineJudgeMode,
   type MatchMode,
   type PlayerSlotId,
+  type RacketModelId,
   type RulePresetId,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
@@ -15,7 +16,12 @@ import { detectTouchDevice, type TouchInputController } from '../input/TouchInpu
 import { OfflineMatchController, type MatchHUDState } from '../match/offlineMatchController.js';
 import { triggerHaptic } from '../platform/NativeBridge.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
-import { CameraRig, type SmartCameraTelemetry } from './cameraRig.js';
+import {
+  CameraRig,
+  loadCameraShakeEnabled,
+  saveCameraShakeEnabled,
+  type SmartCameraTelemetry,
+} from './cameraRig.js';
 import {
   buildBwfArena,
   computeFirstPersonNetOpacity,
@@ -39,8 +45,10 @@ import {
   type FirstPersonRacketMode,
 } from './FirstPersonRacketViewmodel.js';
 import { createPlayerAvatar, type PlayerAvatar } from './playerAvatar.js';
+import { loadEquippedRacketId, saveEquippedRacketId } from './ProRacketBuilder.js';
 import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
 import { TrailRenderer, type TrailShotTint } from './trailRenderer.js';
+import { shouldShowOverheadNameBadges } from '../utils/hudState.js';
 import { PerfTracker, type PerfMetrics } from '../utils/perfTracker.js';
 
 export interface OfflineViewportCallbacks {
@@ -77,6 +85,17 @@ export class OfflineMatchViewport {
   private needsDeltaReset = false;
   private isTouchMode = detectTouchDevice();
   private readonly fpvRacketViewmodel: FirstPersonRacketViewmodel;
+  private racketModelId: RacketModelId = loadEquippedRacketId();
+  private cameraShakeEnabled = loadCameraShakeEnabled();
+  private visualHitstopRemainingSec = 0;
+  private lastPointPhaseSeen = 'SERVE_READY';
+  private lastHitWasHeavySmash = false;
+  private readonly dustTriggerFlags: Record<PlayerSlotId, boolean> = {
+    playerA1: false,
+    playerA2: false,
+    playerB1: false,
+    playerB2: false,
+  };
 
   private readonly inputManager: InputManager;
   private readonly spatialAudio = new SpatialAudioEngine();
@@ -140,7 +159,12 @@ export class OfflineMatchViewport {
       initialPreset.textureAnisotropy,
       initialPreset.shadowRadius,
       this.renderer.capabilities.getMaxAnisotropy(),
+      {
+        volumetricLightsEnabled: initialPreset.volumetricLightsEnabled,
+        cameraFlashesEnabled: initialPreset.cameraFlashesEnabled,
+      },
     );
+    this.cameraRig.setCameraShakeEnabled(this.cameraShakeEnabled && initialPreset.cameraShakeAllowed);
 
     this.shuttleMesh = createShuttlecockGroup({ ghost: false });
     this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
@@ -281,7 +305,40 @@ export class OfflineMatchViewport {
       applied.textureAnisotropy,
       applied.shadowRadius,
       this.renderer.capabilities.getMaxAnisotropy(),
+      {
+        volumetricLightsEnabled: applied.volumetricLightsEnabled,
+        cameraFlashesEnabled: applied.cameraFlashesEnabled,
+      },
     );
+    this.cameraRig.setCameraShakeEnabled(this.cameraShakeEnabled && applied.cameraShakeAllowed);
+  }
+
+  public setStringTensionLbs(lbs: number): void {
+    this.spatialAudio.setStringTensionLbs(lbs);
+  }
+
+  public getStringTensionLbs(): number {
+    return this.spatialAudio.getStringTensionLbs();
+  }
+
+  public setRacketModel(id: RacketModelId): void {
+    this.racketModelId = saveEquippedRacketId(id);
+    this.avatars.playerA1.setRacketModel?.(this.racketModelId);
+    this.fpvRacketViewmodel.setRacketModel(this.racketModelId);
+  }
+
+  public getRacketModel(): RacketModelId {
+    return this.racketModelId;
+  }
+
+  public setCameraShakeEnabled(enabled: boolean): void {
+    this.cameraShakeEnabled = saveCameraShakeEnabled(enabled);
+    const preset = GRAPHICS_QUALITY_PRESETS[this.qualityTier];
+    this.cameraRig.setCameraShakeEnabled(this.cameraShakeEnabled && preset.cameraShakeAllowed);
+  }
+
+  public isCameraShakeEnabled(): boolean {
+    return this.cameraShakeEnabled;
   }
 
   public getGraphicsQuality(): GraphicsQualityTier {
@@ -537,8 +594,17 @@ export class OfflineMatchViewport {
             evt.shotCategory === 'jump_smash' ||
             evt.shotCategory === 'net_kill' ||
             evt.speedMs > 55);
+        this.lastHitWasHeavySmash = isHeavyAttack;
         if (isHeavyAttack) {
           void triggerHaptic('heavy');
+          if (preset.vfxEnabled) {
+            this.vfxPool.spawnHitPulse(evt.pos, true, false, undefined, true);
+          }
+          if (this.cameraShakeEnabled && preset.cameraShakeAllowed) {
+            this.cameraRig.triggerImpactPunch(evt.shotCategory === 'jump_smash' ? 1.0 : 0.78);
+          }
+          // Render-layer-only micro-hitstop (38 ms); 240 Hz physics runs continuously untouched
+          this.visualHitstopRemainingSec = 0.038;
         } else if (evt.shotCategory === 'net_drop' || evt.shotCategory === 'net_tumble') {
           void triggerHaptic('light');
         } else {
@@ -546,6 +612,7 @@ export class OfflineMatchViewport {
         }
       } else if (evt.type === 'squeak' && preset.vfxEnabled) {
         this.vfxPool.spawnShoeScuff(evt.pos, evt.intensity);
+        this.vfxPool.spawnFloorDust(evt.pos, 6);
       } else if (evt.type === 'verdict') {
         void triggerHaptic('heavy');
       }
@@ -558,6 +625,22 @@ export class OfflineMatchViewport {
     this.vfxPool.update(deltaSec, this.cameraRig.camera);
 
     const hud = this.match.getHUDState();
+    this.arena.updateAtmosphere(deltaSec, { x: 0, y: 0, z: hud.windZ });
+    if (
+      hud.phase !== this.lastPointPhaseSeen &&
+      (hud.phase === 'POINT_SCORED' ||
+        hud.phase === 'GAME_END_SUMMARY' ||
+        hud.phase === 'MATCH_OVER')
+    ) {
+      if (this.lastHitWasHeavySmash || hud.phase === 'GAME_END_SUMMARY' || hud.phase === 'MATCH_OVER') {
+        this.arena.triggerCrowdWave();
+        this.spatialAudio.playCrowdCheer(0.85);
+      }
+    }
+    this.lastPointPhaseSeen = hud.phase;
+    if (this.visualHitstopRemainingSec > 0) {
+      this.visualHitstopRemainingSec = Math.max(0, this.visualHitstopRemainingSec - deltaSec);
+    }
     if (hud.phase !== 'SERVE_READY' && hud.phase !== 'IN_RALLY') {
       this.inputManager.cancelActiveCharge();
     }
@@ -601,19 +684,21 @@ export class OfflineMatchViewport {
       const activeSet = new Set(roster.map((r) => r.slot));
 
       const isFpv = this.cameraRig.getMode() === 'first_person';
-      const showBadges =
-        !this.uiModalActive &&
-        hud.phase !== 'CHALLENGE_WINDOW' &&
-        hud.phase !== 'INTERVAL' &&
-        hud.phase !== 'GAME_END_SUMMARY' &&
-        hud.phase !== 'MATCH_OVER';
+      const showBadges = shouldShowOverheadNameBadges(matchMode, hud.phase, this.uiModalActive);
       for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         this.avatars[slot].setFirstPersonVisibility?.(isFpv && slot === 'playerA1');
         this.avatars[slot].setBadgeVisible?.(showBadges);
         this.avatars[slot].root.visible = activeSet.has(slot) && !(isFpv && slot === 'playerA1');
       }
+      const visualDt = this.visualHitstopRemainingSec > 0 ? 0 : deltaSec;
       for (const entry of roster) {
-        this.avatars[entry.slot].update(entry.state, deltaSec, {
+        const isBurstFootwork =
+          entry.state.action === 'lunge' || entry.state.splitStepBoostRemaining > 0.2;
+        if (isBurstFootwork && !this.dustTriggerFlags[entry.slot] && preset.vfxEnabled) {
+          this.vfxPool.spawnFloorDust(entry.state.position, 5, entry.state.velocity);
+        }
+        this.dustTriggerFlags[entry.slot] = isBurstFootwork;
+        this.avatars[entry.slot].update(entry.state, visualDt, {
           shuttlePos: shuttle.position,
           roleBadge: entry.roleBadge,
           holdShotCategory: entry.slot === 'playerA1' ? hud.holdShotCategory : null,
@@ -657,6 +742,8 @@ export class OfflineMatchViewport {
           maxGhosts: preset.maxGhosts,
           trailDensity: preset.trailDensity,
           shotTint,
+          isSweetSmash:
+            hud.lastHitFeedback?.quality === 'sweet_spot' && shotTint === 'smash',
         },
         deltaSec,
       );

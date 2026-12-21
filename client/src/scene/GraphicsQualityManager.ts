@@ -15,6 +15,9 @@ export interface GraphicsQualityPreset {
   vfxEnabled: boolean;
   textureAnisotropy: number;
   shadowRadius: number;
+  volumetricLightsEnabled: boolean;
+  cameraFlashesEnabled: boolean;
+  cameraShakeAllowed: boolean;
 }
 
 export const QUALITY_TIER_LABELS: Record<GraphicsQualityTier, string> = {
@@ -36,11 +39,14 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     vfxEnabled: true,
     textureAnisotropy: 8,
     shadowRadius: 2.8,
+    volumetricLightsEnabled: true,
+    cameraFlashesEnabled: true,
+    cameraShakeAllowed: true,
   },
   BALANCED: {
     tier: 'BALANCED',
     label: '流暢平衡 (Balanced)',
-    dprCap: 1.5,
+    dprCap: 1.75,
     shadowsEnabled: true,
     shadowMapSize: 1024,
     antialias: true,
@@ -49,6 +55,9 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     vfxEnabled: true,
     textureAnisotropy: 4,
     shadowRadius: 1.8,
+    volumetricLightsEnabled: true,
+    cameraFlashesEnabled: true,
+    cameraShakeAllowed: true,
   },
   POWER_SAVER: {
     tier: 'POWER_SAVER',
@@ -62,6 +71,9 @@ export const GRAPHICS_QUALITY_PRESETS: Record<GraphicsQualityTier, GraphicsQuali
     vfxEnabled: false,
     textureAnisotropy: 1,
     shadowRadius: 0,
+    volumetricLightsEnabled: false,
+    cameraFlashesEnabled: false,
+    cameraShakeAllowed: false,
   },
 };
 

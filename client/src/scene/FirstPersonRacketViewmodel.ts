@@ -1,4 +1,11 @@
+import type { RacketModelId } from '@aeroshuttle/shared';
 import * as THREE from 'three';
+import {
+  buildProRacketMesh,
+  loadEquippedRacketId,
+  saveEquippedRacketId,
+  type ProRacketBuildResult,
+} from './ProRacketBuilder.js';
 
 export type FirstPersonRacketMode = 'racket' | 'clean';
 
@@ -44,8 +51,8 @@ export interface FirstPersonRacketUpdate {
 export class FirstPersonRacketViewmodel {
   public readonly group = new THREE.Group();
   private readonly racketPivot = new THREE.Group();
-  private readonly stringMat: THREE.MeshBasicMaterial;
-  private readonly disposables: Array<{ dispose: () => void }> = [];
+  private builtRacket: ProRacketBuildResult;
+  private racketModelId: RacketModelId = loadEquippedRacketId();
 
   private mode: FirstPersonRacketMode = loadFirstPersonRacketMode();
   private swayClock = 0;
@@ -54,91 +61,40 @@ export class FirstPersonRacketViewmodel {
   private lastPosition = new THREE.Vector3();
   private lastScale = 1.0;
 
-  constructor(camera: THREE.Camera) {
+  constructor(camera: THREE.Camera, initialRacketId?: RacketModelId) {
     this.group.name = 'fpv_pure_racket_viewmodel';
     this.group.visible = false;
 
-    const frameMat = new THREE.MeshStandardMaterial({
-      color: 0x111827,
-      roughness: 0.32,
-      metalness: 0.25,
+    if (initialRacketId) {
+      this.racketModelId = initialRacketId;
+    }
+    this.builtRacket = buildProRacketMesh(this.racketModelId, {
+      detail: 'viewmodel',
+      castShadow: false,
     });
-    const accentMat = new THREE.MeshStandardMaterial({
-      color: 0x38bdf8,
-      roughness: 0.35,
-      metalness: 0.45,
-    });
-    const gripMat = new THREE.MeshStandardMaterial({
-      color: 0xf8fafc,
-      roughness: 0.85,
-      metalness: 0.05,
-    });
-    const coneMat = new THREE.MeshStandardMaterial({
-      color: 0x1e293b,
-      roughness: 0.4,
-      metalness: 0.5,
-    });
-    this.stringMat = new THREE.MeshBasicMaterial({
-      color: 0xf8fafc,
-      transparent: true,
-      opacity: 0.42,
-      wireframe: true,
-      depthWrite: false,
-    });
-    this.disposables.push(frameMat, accentMat, gripMat, coneMat, this.stringMat);
-
-    // Handle grip (18 cm)
-    const gripGeo = new THREE.CylinderGeometry(0.013, 0.0145, 0.18, 12);
-    const grip = new THREE.Mesh(gripGeo, gripMat);
-    grip.position.set(0, 0.09, 0);
-    this.racketPivot.add(grip);
-
-    // Conical cap
-    const capGeo = new THREE.CylinderGeometry(0.006, 0.0125, 0.032, 10);
-    const cap = new THREE.Mesh(capGeo, coneMat);
-    cap.position.set(0, 0.195, 0);
-    this.racketPivot.add(cap);
-
-    // Slender graphite shaft
-    const shaftGeo = new THREE.CylinderGeometry(0.004, 0.0045, 0.23, 10);
-    const shaft = new THREE.Mesh(shaftGeo, frameMat);
-    shaft.position.set(0, 0.325, 0);
-    this.racketPivot.add(shaft);
-
-    // T-joint
-    const tJointGeo = new THREE.BoxGeometry(0.032, 0.016, 0.012);
-    const tJoint = new THREE.Mesh(tJointGeo, accentMat);
-    tJoint.position.set(0, 0.442, 0);
-    this.racketPivot.add(tJoint);
-
-    // Isometric square-oval carbon head
-    const headShape = new THREE.Shape();
-    const rx = 0.105;
-    const ry = 0.132;
-    headShape.moveTo(0, -ry);
-    headShape.bezierCurveTo(rx * 0.85, -ry, rx, -ry * 0.48, rx, 0);
-    headShape.bezierCurveTo(rx, ry * 0.65, rx * 0.72, ry, 0, ry);
-    headShape.bezierCurveTo(-rx * 0.72, ry, -rx, ry * 0.65, -rx, 0);
-    headShape.bezierCurveTo(-rx, -ry * 0.48, -rx * 0.85, -ry, 0, -ry);
-
-    const frameCurve = new THREE.CatmullRomCurve3(
-      headShape.getPoints(32).map((p) => new THREE.Vector3(p.x, p.y, 0)),
-      true,
-    );
-    const headGeo = new THREE.TubeGeometry(frameCurve, 40, 0.0055, 8, true);
-    const headMesh = new THREE.Mesh(headGeo, frameMat);
-    headMesh.position.set(0, 0.574, 0);
-    this.racketPivot.add(headMesh);
-
-    const stringGeo = new THREE.PlaneGeometry(0.18, 0.225, 10, 12);
-    const stringMesh = new THREE.Mesh(stringGeo, this.stringMat);
-    stringMesh.position.set(0, 0.574, 0);
-    this.racketPivot.add(stringMesh);
-
-    this.disposables.push(gripGeo, capGeo, shaftGeo, tJointGeo, headGeo, stringGeo);
+    this.racketPivot.add(this.builtRacket.group);
 
     this.group.add(this.racketPivot);
     camera.add(this.group);
+  }
+
+  public setRacketModel(id: RacketModelId): void {
+    const saved = saveEquippedRacketId(id);
+    if (saved === this.racketModelId) {
+      return;
+    }
+    this.racketModelId = saved;
+    this.racketPivot.remove(this.builtRacket.group);
+    this.builtRacket.dispose();
+    this.builtRacket = buildProRacketMesh(saved, {
+      detail: 'viewmodel',
+      castShadow: false,
+    });
+    this.racketPivot.add(this.builtRacket.group);
+  }
+
+  public getRacketModel(): RacketModelId {
+    return this.racketModelId;
   }
 
   public setMode(mode: FirstPersonRacketMode): void {
@@ -191,13 +147,12 @@ export class FirstPersonRacketViewmodel {
     this.lastScale = scale;
 
     if (state.isSweetFlash) {
-      this.stringFlashRemaining = 0;
+      this.stringFlashRemaining = 0.14;
     } else if (this.stringFlashRemaining > 0) {
-      this.stringFlashRemaining = 0;
+      this.stringFlashRemaining = Math.max(0, this.stringFlashRemaining - dt);
     }
 
-    this.stringMat.color.setHex(0xf1f5f9);
-    this.stringMat.opacity = 0.4;
+    this.builtRacket.setStringFlash(this.stringFlashRemaining > 0 ? this.stringFlashRemaining / 0.14 : 0);
 
     if (state.swingTimer > 0) {
       // Quick diagonal strike sweep returning to bottom-right edge within <= 220 ms
@@ -217,8 +172,6 @@ export class FirstPersonRacketViewmodel {
 
   public dispose(): void {
     this.group.parent?.remove(this.group);
-    for (const d of this.disposables) {
-      d.dispose();
-    }
+    this.builtRacket.dispose();
   }
 }

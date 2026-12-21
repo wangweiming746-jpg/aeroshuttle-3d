@@ -555,7 +555,7 @@ describe('M7.8 Root Fixes Verification Suite', () => {
 
     // PWA v5 cache bump & skipWaiting / clients.claim
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v5');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v6');
     expect(viteSrc).toContain('skipWaiting()');
     expect(viteSrc).toContain('clients.claim()');
 

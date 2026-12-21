@@ -72,6 +72,27 @@ export interface OverheadIndicatorGateInput {
  * M7.4 Fix 4 + M7.7 P0-5: Strictly prevent overhead indicator ("▲ 來球") from lingering
  * during dead-ball, point scored, challenge window, change-of-ends, pause, modals, or <= 0.05 s before ground contact.
  */
+export function shouldShowOverheadNameBadges(
+  matchMode: 'singles' | 'doubles',
+  phase: string,
+  uiModalActive: boolean,
+): boolean {
+  // 1v1 singles hides A1 / B1 overhead badges by default to keep the court clean
+  if (matchMode === 'singles') {
+    return false;
+  }
+  if (uiModalActive) {
+    return false;
+  }
+  return (
+    phase !== 'CHALLENGE_WINDOW' &&
+    phase !== 'HAWKEYE_REPLAY' &&
+    phase !== 'INTERVAL' &&
+    phase !== 'GAME_END_SUMMARY' &&
+    phase !== 'MATCH_OVER'
+  );
+}
+
 export function canShowOverheadIndicator(input: OverheadIndicatorGateInput): boolean {
   if (input.cameraMode !== 'first_person') {
     return false;

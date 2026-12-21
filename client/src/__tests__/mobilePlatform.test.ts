@@ -100,7 +100,7 @@ describe('M7 Cross-Platform Touch, GPU Quality & Capacitor Bridge', () => {
 
   it('clamps ultra-high mobile DPR (3.5) per graphics quality tier and configures shadow/AA caps', () => {
     expect(computeEffectivePixelRatio('HIGH', 3.5)).toBe(2.0);
-    expect(computeEffectivePixelRatio('BALANCED', 3.5)).toBe(1.5);
+    expect(computeEffectivePixelRatio('BALANCED', 3.5)).toBe(1.75);
     expect(computeEffectivePixelRatio('POWER_SAVER', 3.5)).toBe(1.0);
     expect(computeEffectivePixelRatio('BALANCED', 1.2)).toBe(1.2);
 

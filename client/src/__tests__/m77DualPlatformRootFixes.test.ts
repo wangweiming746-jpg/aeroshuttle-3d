@@ -588,6 +588,6 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     expect(offlineSrc).toContain('!isPureMobileTouch');
 
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v5');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v6');
   });
 });

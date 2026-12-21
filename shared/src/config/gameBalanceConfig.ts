@@ -27,6 +27,40 @@ export interface ShotBalanceConfig {
   hitReachMaxYM: number;
   inputBufferSec: number;
   lateRescueWindowSec: number;
+  /** Racket string tension in lbs (main tactical range 24–30 lbs, supported bounds 22–34 lbs) */
+  stringTensionLbs: number;
+}
+
+export interface StringTensionModifiers {
+  tensionLbs: number;
+  sweetSpotToleranceScale: number;
+  aimDispersionScale: number;
+  acousticPitchMult: number;
+  acousticBodyShelfDb: number;
+  acousticCrispHighDb: number;
+  acousticDecayScale: number;
+}
+
+export function computeStringTensionModifiers(tensionLbs: number): StringTensionModifiers {
+  const safe = Number.isFinite(tensionLbs) ? Math.max(22, Math.min(34, tensionLbs)) : 26;
+  const lowFactor = Math.max(0, Math.min(1, (26 - safe) / 2));
+  const highFactor = Math.max(0, Math.min(1, (safe - 26) / 4));
+  // Smooth pitch curve: 22->~0.945, 24->0.965, 26->1.000, 30->1.075, 34->~1.10
+  let acousticPitchMult = 1.0;
+  if (safe < 26) {
+    acousticPitchMult = safe >= 24 ? 0.965 + ((safe - 24) / 2) * 0.035 : 0.945 + ((safe - 22) / 2) * 0.02;
+  } else if (safe > 26) {
+    acousticPitchMult = safe <= 30 ? 1.0 + ((safe - 26) / 4) * 0.075 : 1.075 + ((safe - 30) / 4) * 0.025;
+  }
+  return {
+    tensionLbs: safe,
+    sweetSpotToleranceScale: 1 + 0.02 * lowFactor - 0.02 * highFactor,
+    aimDispersionScale: 1 - 0.04 * highFactor + 0.015 * lowFactor,
+    acousticPitchMult,
+    acousticBodyShelfDb: 2.5 * lowFactor - 1.5 * highFactor,
+    acousticCrispHighDb: -1.0 * lowFactor + 2.5 * highFactor,
+    acousticDecayScale: 1 + 0.1 * lowFactor - 0.14 * highFactor,
+  };
 }
 
 export interface FootworkAndAssistBalanceConfig {
@@ -150,6 +184,7 @@ export const DEFAULT_GAME_BALANCE_CONFIG: GameBalanceConfig = {
     hitReachMaxYM: 3.25,
     inputBufferSec: 0.18,
     lateRescueWindowSec: 0.1,
+    stringTensionLbs: 26,
   },
   footworkAndAssist: {
     splitStepBoostWindowSec: 0.35,
@@ -206,6 +241,16 @@ export function setActiveBalanceConfig(next: GameBalanceConfig): GameBalanceConf
   const checked = validateGameBalanceConfig(next);
   activeBalanceConfig = cloneGameBalanceConfig(checked.config);
   return activeBalanceConfig;
+}
+
+export function getActiveStringTensionLbs(): number {
+  return activeBalanceConfig.shotBalance.stringTensionLbs;
+}
+
+export function setActiveStringTensionLbs(tensionLbs: number): StringTensionModifiers {
+  const clamped = Number.isFinite(tensionLbs) ? Math.max(22, Math.min(34, tensionLbs)) : 26;
+  activeBalanceConfig.shotBalance.stringTensionLbs = clamped;
+  return computeStringTensionModifiers(clamped);
 }
 
 function checkBound(
@@ -471,6 +516,14 @@ export function validateGameBalanceConfig(
       0.0,
       0.25,
       d.shotBalance.lateRescueWindowSec,
+    ),
+    stringTensionLbs: checkBound(
+      errors,
+      'shotBalance.stringTensionLbs',
+      shot.stringTensionLbs ?? d.shotBalance.stringTensionLbs,
+      22,
+      34,
+      d.shotBalance.stringTensionLbs,
     ),
   };
   if (shotOut.backcourtSmashMinClearanceM > shotOut.backcourtSmashMaxClearanceM) {
