@@ -301,7 +301,7 @@ describe('Authoritative GameRoom, Lag Compensation, Hawk-Eye & Reconnect', () =>
       aimTarget: { x: 1.5, y: 0, z: 5.7 },
       sliceVelocity: { x: 0, y: 0, z: 0 },
       holdDurationSec: 0,
-      chargeLevel: 0.82,
+      chargeLevel: 0.94,
       clientShuttlePos: { x: -1.05, y: 1.02, z: -2.01 },
       clientPlayerPos: { x: -0.9, y: 0, z: -2.35 },
       clientSweetSpotOffset: 0.1,

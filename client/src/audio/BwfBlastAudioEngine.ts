@@ -272,7 +272,7 @@ export class BwfBlastAudioEngine {
   public setAcousticMode(mode: GamePlayMode): void {
     this.acousticMode = mode;
     if (this.reverbWetGain) {
-      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.24 : BWF_SUPER1000_REVERB_MIX;
+      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.19 : BWF_SUPER1000_REVERB_MIX;
     }
     if (this.reverbHpf) {
       // Strictly preserve 250 Hz high-pass protection in both modes
@@ -596,6 +596,14 @@ export class BwfBlastAudioEngine {
       chain = subTrim;
     }
 
+    // Gentle upper-band tame LPF eliminates sporadic metallic whistle tail
+    const tameLp = this.ctx.createBiquadFilter();
+    tameLp.type = 'lowpass';
+    tameLp.frequency.value = 6800;
+    tameLp.Q.value = 0.7;
+    chain.connect(tameLp);
+    chain = tameLp;
+
     const outGain = this.ctx.createGain();
     outGain.gain.setValueAtTime(Math.max(0.05, Math.min(1.25, gainScale)), now);
     chain.connect(outGain);
@@ -697,6 +705,14 @@ export class BwfBlastAudioEngine {
       noiseOut = highShelf;
     }
 
+    // Gentle upper-band tame LPF eliminates high-frequency metallic whistle overtones
+    const tameLp = this.ctx.createBiquadFilter();
+    tameLp.type = 'lowpass';
+    tameLp.frequency.value = 6800;
+    tameLp.Q.value = 0.7;
+    noiseOut.connect(tameLp);
+    noiseOut = tameLp;
+
     noise.connect(bp).connect(nGain);
     noiseOut.connect(targetBus);
     if (this.reverbHpf) {
@@ -721,15 +737,22 @@ export class BwfBlastAudioEngine {
 
   private buildSuper1000Impulse(ctx: AudioContext): AudioBuffer {
     const sr = ctx.sampleRate || 44100;
-    const durationSec = 0.75;
+    // Short, warm arena impulse (0.42 s, steep decay, 1-pole ~2.4 kHz LPF) removing warehouse cannon echo
+    const durationSec = 0.42;
     const length = Math.max(256, Math.floor(sr * durationSec));
     const buffer = ctx.createBuffer(2, length, sr);
+    const dt = 1 / sr;
+    const rc = 1 / (2 * Math.PI * 2400);
+    const lpAlpha = dt / (rc + dt);
     for (let ch = 0; ch < 2; ch++) {
       const data = buffer.getChannelData(ch);
+      let lpState = 0;
       for (let i = 0; i < length; i++) {
         const t = i / sr;
-        const env = Math.exp(-5.4 * t);
-        data[i] = (Math.random() * 2 - 1) * env * 0.45;
+        const env = Math.exp(-8.2 * t);
+        const white = (Math.random() * 2 - 1) * env * 0.42;
+        lpState = lpState + lpAlpha * (white - lpState);
+        data[i] = lpState;
       }
     }
     return buffer;

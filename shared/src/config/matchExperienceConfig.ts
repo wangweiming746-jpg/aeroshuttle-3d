@@ -54,7 +54,7 @@ export const MATCH_EXPERIENCE_CONFIGS: Record<GamePlayMode, MatchExperienceConfi
     cameraFlashesEnabled: false,
     defaultCameraMode: 'first_person',
     defaultShuttleScale: 1.15,
-    fpvMaxPitchDeg: 48,
+    fpvMaxPitchDeg: 44,
     acousticMode: 'REALISTIC',
     defaultArenaTheme: 'THEATER_REALISTIC',
   },

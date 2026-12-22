@@ -149,7 +149,7 @@ export class ImpactVfxPool {
   private readonly ripplePool: ObjectPool<RingVfxSlot>;
   private readonly starburstPool: ObjectPool<StarburstSlot>;
   private readonly dustPool: ObjectPool<DustSlot>;
-  private readonly mirageShuttles: [THREE.Group, THREE.Group];
+  private readonly mirageShuttles: [THREE.Group, THREE.Group, THREE.Group];
   private realisticMode = false;
 
   constructor(scene: THREE.Scene) {
@@ -244,12 +244,14 @@ export class ImpactVfxPool {
       return { mesh, mat, vel: new THREE.Vector3(), ageSec: 0, durationSec: 0.38 };
     });
 
-    const mirageA = createShuttlecockGroup({ ghost: true, opacity: 0.72 });
-    const mirageB = createShuttlecockGroup({ ghost: true, opacity: 0.72 });
+    const mirageA = createShuttlecockGroup({ ghost: true, opacity: 0.68 });
+    const mirageB = createShuttlecockGroup({ ghost: true, opacity: 0.68 });
+    const mirageC = createShuttlecockGroup({ ghost: true, opacity: 0.58 });
     mirageA.traverse((obj) => { obj.visible = false; });
     mirageB.traverse((obj) => { obj.visible = false; });
-    this.mirageShuttles = [mirageA, mirageB];
-    this.root.add(mirageA, mirageB);
+    mirageC.traverse((obj) => { obj.visible = false; });
+    this.mirageShuttles = [mirageA, mirageB, mirageC];
+    this.root.add(mirageA, mirageB, mirageC);
 
     scene.add(this.root);
   }
@@ -271,8 +273,9 @@ export class ImpactVfxPool {
         item.mesh.visible = false;
         this.sparkPool.release(slot);
       });
-      this.mirageShuttles[0].traverse((obj) => { obj.visible = false; });
-      this.mirageShuttles[1].traverse((obj) => { obj.visible = false; });
+      for (const m of this.mirageShuttles) {
+        m.traverse((obj) => { obj.visible = false; });
+      }
     }
   }
 
@@ -281,18 +284,23 @@ export class ImpactVfxPool {
   }
 
   public syncMirageShuttles(
-    positions: [Vec3, Vec3] | null,
+    positions: readonly Vec3[] | null,
     noseAxis: Vec3,
     spinAngle: number,
     scale: number,
   ): void {
-    if (!positions || this.realisticMode) {
-      this.mirageShuttles[0].traverse((obj) => { obj.visible = false; });
-      this.mirageShuttles[1].traverse((obj) => { obj.visible = false; });
+    if (!positions || positions.length === 0 || this.realisticMode) {
+      for (const m of this.mirageShuttles) {
+        m.traverse((obj) => { obj.visible = false; });
+      }
       return;
     }
-    for (let i = 0; i < 2; i++) {
+    for (let i = 0; i < this.mirageShuttles.length; i++) {
       const m = this.mirageShuttles[i];
+      if (i >= positions.length) {
+        m.traverse((obj) => { obj.visible = false; });
+        continue;
+      }
       const p = positions[i];
       m.position.set(p.x, p.y, p.z);
       m.scale.setScalar(scale);
@@ -306,25 +314,47 @@ export class ImpactVfxPool {
     const spec = getArcadeUltimateSpec(ultimateId);
     const { item: ring } = this.impactPool.acquire();
     ring.ageSec = 0;
-    ring.durationSec = 0.42;
-    ring.startScale = 0.5;
-    ring.endScale = 4.2;
+    ring.durationSec = 0.44;
+    ring.startScale = 0.55;
+    ring.endScale = 4.6;
     ring.mat.color.setHex(spec.accentColor);
-    ring.mat.opacity = 0.92;
+    ring.mat.opacity = 0.95;
     ring.mesh.position.set(pos.x, Math.max(0.25, pos.y), pos.z);
     ring.mesh.scale.setScalar(ring.startScale);
     ring.mesh.visible = true;
 
-    for (let i = 0; i < 8; i++) {
+    const { item: outerRing } = this.impactPool.acquire();
+    outerRing.ageSec = 0;
+    outerRing.durationSec = 0.36;
+    outerRing.startScale = 0.3;
+    outerRing.endScale = 3.2;
+    outerRing.mat.color.setHex(ultimateId === 'METEOR_SMASH' ? 0xa855f7 : 0xfef08a);
+    outerRing.mat.opacity = 0.9;
+    outerRing.mesh.position.set(pos.x, Math.max(0.25, pos.y), pos.z);
+    outerRing.mesh.scale.setScalar(outerRing.startScale);
+    outerRing.mesh.visible = true;
+
+    const { item: burst } = this.starburstPool.acquire();
+    burst.ageSec = 0;
+    burst.durationSec = 0.16;
+    burst.mat.color.setHex(ultimateId === 'METEOR_SMASH' ? 0xfef08a : spec.accentColor);
+    burst.mat.opacity = 1.0;
+    burst.group.position.set(pos.x, Math.max(0.25, pos.y), pos.z);
+    burst.group.scale.setScalar(1.45);
+    burst.barA.visible = true;
+    burst.barB.visible = true;
+    burst.group.visible = true;
+
+    for (let i = 0; i < 10; i++) {
       const { item: sp } = this.sparkPool.acquire();
-      const angle = (i / 8) * Math.PI * 2;
+      const angle = (i / 10) * Math.PI * 2;
       sp.ageSec = 0;
-      sp.durationSec = 0.34;
-      sp.mat.color.setHex(spec.accentColor);
-      sp.mat.opacity = 0.95;
+      sp.durationSec = 0.36;
+      sp.mat.color.setHex(i % 2 === 0 ? spec.accentColor : 0xa855f7);
+      sp.mat.opacity = 0.98;
       sp.mesh.position.set(pos.x, Math.max(0.3, pos.y), pos.z);
-      sp.mesh.scale.setScalar(1.25);
-      sp.vel.set(Math.cos(angle) * 3.4, Math.sin(angle) * 2.5 + 1.1, Math.sin(angle * 2) * 1.4);
+      sp.mesh.scale.setScalar(1.35);
+      sp.vel.set(Math.cos(angle) * 3.8, Math.sin(angle) * 2.8 + 1.2, Math.sin(angle * 2) * 1.5);
       sp.mesh.visible = true;
     }
   }

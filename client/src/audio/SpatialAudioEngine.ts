@@ -368,7 +368,7 @@ export class SpatialAudioEngine {
     this.acousticMode = mode;
     this.bwfEngine.setAcousticMode(mode);
     if (this.reverbWetGain) {
-      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.24 : this.bwfEngine.reverbMix;
+      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.19 : this.bwfEngine.reverbMix;
     }
   }
 
@@ -499,22 +499,30 @@ export class SpatialAudioEngine {
     if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.noiseBuffer) {
       return;
     }
-    const outNode = this.createHrtfPanner({ x: pos.x, y: 0.02, z: pos.z }, 0.14);
+    const outNode = this.createHrtfPanner({ x: pos.x, y: 0.02, z: pos.z }, 0.12);
     if (!outNode) return;
     const now = this.ctx.currentTime;
-    const src = this.ctx.createBufferSource();
-    src.buffer = this.noiseBuffer;
-    const bp = this.ctx.createBiquadFilter();
-    bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(290, now);
-    bp.Q.value = 3.2;
-    const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.18, now + 0.001);
-    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.028);
-    src.connect(bp).connect(g).connect(outNode);
-    src.start(now);
-    src.stop(now + 0.034);
+    // Realistic two-tap cork bounce on synthetic PVC court mat
+    const taps = [
+      { delay: 0, freq: 290, amp: 0.22, dur: 0.028 },
+      { delay: 0.095, freq: 340, amp: 0.11, dur: 0.022 },
+    ];
+    for (const tap of taps) {
+      const start = now + tap.delay;
+      const src = this.ctx.createBufferSource();
+      src.buffer = this.noiseBuffer;
+      const bp = this.ctx.createBiquadFilter();
+      bp.type = 'bandpass';
+      bp.frequency.setValueAtTime(tap.freq, start);
+      bp.Q.value = 2.8;
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, start);
+      g.gain.linearRampToValueAtTime(tap.amp, start + 0.0012);
+      g.gain.exponentialRampToValueAtTime(0.0008, start + tap.dur);
+      src.connect(bp).connect(g).connect(outNode);
+      src.start(start);
+      src.stop(start + tap.dur + 0.006);
+    }
   }
 
   /**
@@ -627,21 +635,38 @@ export class SpatialAudioEngine {
   }
 
   public playHawkEyeScanCue(): void {
-    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.masterGain) {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.masterGain || !this.noiseBuffer) {
       return;
     }
     const now = this.ctx.currentTime;
-    const osc = this.ctx.createOscillator();
-    osc.type = 'sine';
-    osc.frequency.setValueAtTime(360, now);
-    osc.frequency.exponentialRampToValueAtTime(980, now + 0.24);
-    const gain = this.ctx.createGain();
-    gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(0.16, now + 0.04);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.26);
-    osc.connect(gain).connect(this.masterGain);
-    osc.start(now);
-    osc.stop(now + 0.28);
+    // Crisp broadcast camera shutter / studio relay click-pulse (zero sci-fi rising sweep)
+    const click = this.ctx.createBufferSource();
+    click.buffer = this.noiseBuffer;
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1420;
+    bp.Q.value = 1.6;
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.001, now);
+    cg.gain.linearRampToValueAtTime(0.14, now + 0.002);
+    cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.032);
+    click.connect(bp).connect(cg).connect(this.masterGain);
+    click.start(now);
+    click.stop(now + 0.038);
+
+    const pulse = this.ctx.createOscillator();
+    pulse.type = 'triangle';
+    pulse.frequency.setValueAtTime(260, now + 0.04);
+    const lpf = this.ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 900;
+    const pg = this.ctx.createGain();
+    pg.gain.setValueAtTime(0.001, now + 0.04);
+    pg.gain.linearRampToValueAtTime(0.09, now + 0.046);
+    pg.gain.exponentialRampToValueAtTime(0.0008, now + 0.14);
+    pulse.connect(lpf).connect(pg).connect(this.masterGain);
+    pulse.start(now + 0.04);
+    pulse.stop(now + 0.15);
   }
 
   public playPointCue(winnerIsMe: boolean): void {
@@ -649,40 +674,39 @@ export class SpatialAudioEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    // Understated broadcast two-note scoreboard confirmation (lowpass damped triangle, zero chat-bubble tone)
-    const freqs = winnerIsMe ? [480, 620] : [350, 285];
-    freqs.forEach((freq, idx) => {
-      const start = now + idx * 0.056;
-      const osc = this.ctx!.createOscillator();
-      osc.type = 'triangle';
-      osc.frequency.setValueAtTime(freq, start);
-      const lpf = this.ctx!.createBiquadFilter();
-      lpf.type = 'lowpass';
-      lpf.frequency.value = 1800;
-      lpf.Q.value = 0.7;
-      const g = this.ctx!.createGain();
-      g.gain.setValueAtTime(0.001, start);
-      g.gain.linearRampToValueAtTime(winnerIsMe ? 0.075 : 0.055, start + 0.004);
-      g.gain.exponentialRampToValueAtTime(0.0008, start + 0.042);
-      osc.connect(lpf).connect(g).connect(this.masterGain!);
-      osc.start(start);
-      osc.stop(start + 0.048);
-    });
+    // Sober, crisp broadcast acoustic tap (zero chat-bubble "du-ru" arpeggio)
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(winnerIsMe ? 310 : 240, now);
+    const lpf = this.ctx.createBiquadFilter();
+    lpf.type = 'lowpass';
+    lpf.frequency.value = 1100;
+    lpf.Q.value = 0.7;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(winnerIsMe ? 0.08 : 0.06, now + 0.003);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.052);
+    osc.connect(lpf).connect(g).connect(this.masterGain);
+    osc.start(now);
+    osc.stop(now + 0.06);
 
-    if (winnerIsMe && this.noiseBuffer) {
+    if (this.acousticMode === 'ARCADE') {
+      // Warm stadium applause & cheer bed controlled strictly by master volume & mute
+      this.playCrowdCheer(winnerIsMe ? 0.68 : 0.36);
+    } else if (winnerIsMe && this.noiseBuffer) {
       const crowd = this.ctx.createBufferSource();
       crowd.buffer = this.noiseBuffer;
       const bp = this.ctx.createBiquadFilter();
       bp.type = 'bandpass';
-      bp.frequency.value = 1050;
-      bp.Q.value = 0.85;
+      bp.frequency.value = 980;
+      bp.Q.value = 0.8;
       const cg = this.ctx.createGain();
-      cg.gain.setValueAtTime(0.001, now + 0.04);
-      cg.gain.linearRampToValueAtTime(0.036, now + 0.09);
+      cg.gain.setValueAtTime(0.001, now + 0.03);
+      cg.gain.linearRampToValueAtTime(0.028, now + 0.08);
       cg.gain.exponentialRampToValueAtTime(0.0008, now + 0.24);
       crowd.connect(bp).connect(cg).connect(this.masterGain);
-      crowd.start(now + 0.04);
-      crowd.stop(now + 0.25);
+      crowd.start(now + 0.03);
+      crowd.stop(now + 0.26);
     }
   }
 
@@ -691,18 +715,24 @@ export class SpatialAudioEngine {
       return;
     }
     const now = this.ctx.currentTime;
-    const notes = inBounds ? [587.33, 880] : [440, 311.13];
+    // Calm, grounded tournament verdict tone (lowpass damped triangle)
+    const notes = inBounds ? [392, 523.25] : [311.13, 246.94];
     notes.forEach((freq, idx) => {
-      const start = now + idx * 0.09;
+      const start = now + idx * 0.085;
       const osc = this.ctx!.createOscillator();
-      osc.type = 'sine';
+      osc.type = 'triangle';
       osc.frequency.setValueAtTime(freq, start);
+      const lpf = this.ctx!.createBiquadFilter();
+      lpf.type = 'lowpass';
+      lpf.frequency.value = 1600;
+      lpf.Q.value = 0.7;
       const gain = this.ctx!.createGain();
-      gain.gain.setValueAtTime(0.22, start);
-      gain.gain.exponentialRampToValueAtTime(0.001, start + 0.22);
-      osc.connect(gain).connect(this.masterGain!);
+      gain.gain.setValueAtTime(0.001, start);
+      gain.gain.linearRampToValueAtTime(0.14, start + 0.006);
+      gain.gain.exponentialRampToValueAtTime(0.0008, start + 0.16);
+      osc.connect(lpf).connect(gain).connect(this.masterGain!);
       osc.start(start);
-      osc.stop(start + 0.24);
+      osc.stop(start + 0.18);
     });
   }
 

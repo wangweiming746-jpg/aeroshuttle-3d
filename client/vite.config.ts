@@ -21,7 +21,7 @@ function aeroShuttlePwaPlugin(): Plugin {
       }
 
       const swSource = `/* AeroShuttle 3D Offline Service Worker (M9 PWA) */
-const CACHE_NAME = 'aeroshuttle-pwa-v7';
+const CACHE_NAME = 'aeroshuttle-pwa-v8';
 const PRECACHE_URLS = ${JSON.stringify(Array.from(precacheAssets), null, 2)};
 
 self.addEventListener('install', (event) => {

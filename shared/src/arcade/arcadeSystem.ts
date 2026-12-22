@@ -16,10 +16,48 @@ export const ARCADE_ENERGY_GAINS = {
 export const TIME_FREEZE_SCALE = 0.45;
 export const TIME_FREEZE_DURATION_SEC = 3.0;
 export const GALE_SHIFT_WIND_SPEED_MS = 4.5;
+export const ARMED_ULTIMATE_WINDOW_SEC = 8.0;
 
 export interface ArcadeEnergyState {
   human: number;
   ai: number;
+}
+
+export interface ArmedUltimateState {
+  id: ArcadeUltimateId;
+  caster: 'human' | 'ai';
+  remainingSec: number;
+  maxWindowSec: number;
+}
+
+export function createArmedUltimate(
+  id: ArcadeUltimateId,
+  caster: 'human' | 'ai',
+  windowSec: number = ARMED_ULTIMATE_WINDOW_SEC,
+): ArmedUltimateState {
+  const safeWindow = Number.isFinite(windowSec) ? Math.max(1.0, windowSec) : ARMED_ULTIMATE_WINDOW_SEC;
+  return {
+    id,
+    caster,
+    remainingSec: safeWindow,
+    maxWindowSec: safeWindow,
+  };
+}
+
+export function stepArmedUltimate(
+  armed: ArmedUltimateState | null,
+  dt: number,
+): ArmedUltimateState | null {
+  if (!armed) return null;
+  const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
+  const remainingSec = armed.remainingSec - safeDt;
+  if (remainingSec <= 0) {
+    return null;
+  }
+  return {
+    ...armed,
+    remainingSec,
+  };
 }
 
 export interface ActiveUltimateState {
@@ -103,17 +141,17 @@ export function stepActiveUltimate(
 }
 
 /**
- * METEOR_SMASH: accelerates forward & downward drive while staying strictly finite & bounded.
+ * METEOR_SMASH: high-penetration heavy downward drive (>= 380 km/h feel) staying strictly finite & bounded.
  */
 export function applyMeteorSmashModifier(
   shuttle: ShuttleState,
   casterSide: CourtSide,
 ): ShuttleState {
   const targetDirZ = -casterSide;
-  const vx = clampFinite(shuttle.velocity.x * 1.06, -45, 45, 0);
-  const vzMag = clampFinite(Math.max(Math.abs(shuttle.velocity.z) * 1.28, 36), 12, 95, 42);
+  const vx = clampFinite(shuttle.velocity.x * 1.04, -38, 38, 0);
+  const vzMag = clampFinite(Math.max(Math.abs(shuttle.velocity.z) * 1.38, 106), 46, 108, 106);
   const vz = targetDirZ * vzMag;
-  const vy = clampFinite(Math.min(shuttle.velocity.y - 3.4, -5.2), -55, 25, -8.0);
+  const vy = clampFinite(Math.min(shuttle.velocity.y - 2.6, -5.8), -18, -5.8, -8.5);
   return {
     ...shuttle,
     velocity: { x: vx, y: vy, z: vz },
@@ -172,15 +210,28 @@ export function computeMirageDecoyPositions(
   realShuttle: ShuttleState,
   elapsedSec: number,
 ): [Vec3, Vec3] {
+  const [left, right] = computeMirageClonePositions(realShuttle, elapsedSec);
+  return [left, right];
+}
+
+/**
+ * MIRAGE_SHUTTLE: 3 flanking/trailing translucent clone positions around the real shuttle.
+ */
+export function computeMirageClonePositions(
+  realShuttle: ShuttleState,
+  elapsedSec: number,
+): [Vec3, Vec3, Vec3] {
   const t = Number.isFinite(elapsedSec) ? Math.max(0, elapsedSec) : 0;
-  const spreadX = Math.min(1.15, 0.25 + Math.sin(Math.min(1, t * 2.2) * Math.PI * 0.5) * 0.85);
-  const waveY = Math.sin(t * 7.5) * 0.14;
+  const spreadX = Math.min(1.22, 0.32 + Math.sin(Math.min(1, t * 2.4) * Math.PI * 0.5) * 0.88);
+  const waveY = Math.sin(t * 7.8) * 0.16;
   const rx = Number.isFinite(realShuttle.position.x) ? realShuttle.position.x : 0;
   const ry = Number.isFinite(realShuttle.position.y) ? realShuttle.position.y : 1.5;
   const rz = Number.isFinite(realShuttle.position.z) ? realShuttle.position.z : 0;
+  const vSign = realShuttle.velocity.z >= 0 ? -1 : 1;
   return [
-    { x: rx - spreadX, y: Math.max(0.12, ry + waveY), z: rz - 0.18 },
-    { x: rx + spreadX, y: Math.max(0.12, ry - waveY), z: rz + 0.18 },
+    { x: rx - spreadX, y: Math.max(0.14, ry + waveY), z: rz + vSign * 0.2 },
+    { x: rx + spreadX, y: Math.max(0.14, ry - waveY), z: rz + vSign * 0.24 },
+    { x: rx + Math.sin(t * 9.2) * 0.24, y: Math.max(0.18, ry + 0.26 + Math.cos(t * 6.5) * 0.1), z: rz + vSign * 0.52 },
   ];
 }
 

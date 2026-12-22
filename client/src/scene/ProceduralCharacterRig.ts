@@ -1441,11 +1441,11 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         z: -leftShoulderLocalX * sinY + shoulderPitchShiftZ,
       };
 
-      // Ready stance: racket poised naturally across upper chest
+      // Compact chest-front ready stance (bent elbows, zero starfish outstretched arms)
       let wristTarget: Vec3 = {
-        x: -0.22,
-        y: hipY + 0.42 + Math.sin(breathPhase) * 0.012,
-        z: 0.3,
+        x: -0.14,
+        y: hipY + 0.36 + Math.sin(breathPhase) * 0.01,
+        z: 0.34,
       };
       let racketPitch = Math.PI * 0.34;
       let racketYaw = 0.06;
@@ -1557,7 +1557,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         }
       }
 
-      const rightElbowPole: Vec3 = { x: -0.62, y: -0.28, z: -0.44 };
+      const rightElbowPole: Vec3 = { x: -0.24, y: -0.68, z: -0.22 };
       const ikRightArm = solveTwoBoneIK(
         rightShoulderWorld,
         wristTarget,
@@ -1582,11 +1582,11 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
       }
       racketWristPivot.rotation.set(racketPitch, racketYaw, -0.14 + smoothedPronationRoll);
 
-      // Articulated 2-bone non-racket balance arm (points to shuttle on prep, extends back on lunge/follow-through)
+      // Articulated 2-bone non-racket balance arm (compact bent-elbow chest guard; extends back on lunge)
       let offHandTarget: Vec3 = {
-        x: 0.27,
-        y: hipY + 0.34,
-        z: 0.2 - Math.sin(stridePhase) * 0.14,
+        x: 0.16,
+        y: hipY + 0.3,
+        z: 0.28 - Math.sin(stridePhase) * 0.06,
       };
       if (player.action === 'lunge') {
         offHandTarget = { x: 0.5, y: hipY + 0.26, z: -0.48 };
@@ -1620,7 +1620,7 @@ export function createProceduralCharacterRig(palette: PlayerAvatarPalette): Play
         );
       }
 
-      const leftElbowPole: Vec3 = { x: 0.62, y: -0.3, z: -0.35 };
+      const leftElbowPole: Vec3 = { x: 0.24, y: -0.68, z: -0.22 };
       const ikLeftArm = solveTwoBoneIK(
         leftShoulderWorld,
         offHandTarget,

@@ -480,6 +480,8 @@ export function solveSmashBallistic(params: {
   dirX: number;
   dirZ: number;
   targetR: number;
+  targetX?: number;
+  targetZ?: number;
   desiredSpeed: number;
   minSpeed?: number;
   minElevDeg?: number;
@@ -493,6 +495,8 @@ export function solveSmashBallistic(params: {
     dirX,
     dirZ,
     targetR,
+    targetX,
+    targetZ,
     desiredSpeed,
     minSpeed = 24,
     minElevDeg = -28,
@@ -502,128 +506,202 @@ export function solveSmashBallistic(params: {
     wind,
   } = params;
 
-  const safeDesired = findLowestSafeElevation(
-    startPos,
-    dirX,
-    dirZ,
-    desiredSpeed,
-    minElevDeg,
-    maxElevDeg,
-    minNetClearance,
-    hitterSide,
-    wind,
-  );
-  if (!safeDesired) {
-    return null;
-  }
-
-  // Case 1: Steepest safe smash at full desiredSpeed lands at or near targetR -> bisect angle at desiredSpeed
-  if (safeDesired.sim.landedR <= targetR + 0.11) {
-    let lo = safeDesired.elevDeg;
-    let hi = maxElevDeg;
-    const hiSim = simulateBallistic3D(
+  const solveSingleRay = (
+    rayDirX: number,
+    rayDirZ: number,
+    rayTargetR: number,
+  ): BallisticSolution | null => {
+    const safeDesired = findLowestSafeElevation(
       startPos,
-      dirX,
-      dirZ,
+      rayDirX,
+      rayDirZ,
       desiredSpeed,
-      hi,
+      minElevDeg,
+      maxElevDeg,
       minNetClearance,
       hitterSide,
       wind,
-      false,
-      SCRATCH_LO_SIM,
-      SMASH_SOLVER_DT,
     );
-    if (hiSim.landedR <= targetR) {
-      return { speed: desiredSpeed, elevDeg: hi, sim: { ...hiSim } };
+    if (!safeDesired) {
+      return null;
     }
 
-    let bestElev = safeDesired.elevDeg;
-    let bestSim = { ...safeDesired.sim };
-    let bestErr = Math.abs(bestSim.landedR - targetR);
-
-    for (let i = 0; i < 7; i++) {
-      const mid = (lo + hi) * 0.5;
-      const sim = simulateBallistic3D(
+    // Case 1: Steepest safe smash at full desiredSpeed lands at or near targetR -> bisect angle at desiredSpeed
+    if (safeDesired.sim.landedR <= rayTargetR + 0.11) {
+      let lo = safeDesired.elevDeg;
+      let hi = maxElevDeg;
+      const hiSim = simulateBallistic3D(
         startPos,
-        dirX,
-        dirZ,
+        rayDirX,
+        rayDirZ,
         desiredSpeed,
-        mid,
+        hi,
         minNetClearance,
         hitterSide,
         wind,
         false,
-        SCRATCH_CASE_SIM,
+        SCRATCH_LO_SIM,
         SMASH_SOLVER_DT,
       );
-      if (sim.hitNet) {
-        lo = mid;
+      if (hiSim.landedR <= rayTargetR) {
+        return {
+          speed: desiredSpeed,
+          elevDeg: hi,
+          dirX: rayDirX,
+          dirZ: rayDirZ,
+          sim: { ...hiSim },
+        };
+      }
+
+      let bestElev = safeDesired.elevDeg;
+      let bestSim = { ...safeDesired.sim };
+      let bestErr = Math.abs(bestSim.landedR - rayTargetR);
+
+      for (let i = 0; i < 7; i++) {
+        const mid = (lo + hi) * 0.5;
+        const sim = simulateBallistic3D(
+          startPos,
+          rayDirX,
+          rayDirZ,
+          desiredSpeed,
+          mid,
+          minNetClearance,
+          hitterSide,
+          wind,
+          false,
+          SCRATCH_CASE_SIM,
+          SMASH_SOLVER_DT,
+        );
+        if (sim.hitNet) {
+          lo = mid;
+          continue;
+        }
+        const err = Math.abs(sim.landedR - rayTargetR);
+        if (err < bestErr) {
+          bestErr = err;
+          bestElev = mid;
+          bestSim = { ...sim };
+          if (err < 0.05) break;
+        }
+        if (sim.landedR < rayTargetR) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+
+      return {
+        speed: desiredSpeed,
+        elevDeg: bestElev,
+        dirX: rayDirX,
+        dirZ: rayDirZ,
+        sim: bestSim,
+      };
+    }
+
+    // Case 2: Short sharp smash — at desiredSpeed even net-skimming angle overshoots targetR.
+    // Bisect speed s in [minSpeed, desiredSpeed] using steepest net-clearing angle safeMin(s).
+    let loS = minSpeed;
+    let hiS = desiredSpeed;
+    let bestSol: BallisticSolution | null = null;
+    let bestErr = Number.POSITIVE_INFINITY;
+    let loElevBound = Math.max(minElevDeg, safeDesired.elevDeg - 0.25);
+    let hiElevBound = maxElevDeg;
+    let hiElevKnownSafe = false;
+
+    for (let i = 0; i < 6; i++) {
+      const midS = i === 0 ? Math.sqrt(loS * hiS) : (loS + hiS) * 0.5;
+      const safeMid = findLowestSafeElevation(
+        startPos,
+        rayDirX,
+        rayDirZ,
+        midS,
+        loElevBound,
+        hiElevBound,
+        minNetClearance,
+        hitterSide,
+        wind,
+        SMASH_SOLVER_DT,
+        hiElevKnownSafe,
+      );
+      if (!safeMid) {
+        loS = midS;
         continue;
       }
-      const err = Math.abs(sim.landedR - targetR);
+      const err = Math.abs(safeMid.sim.landedR - rayTargetR);
       if (err < bestErr) {
         bestErr = err;
-        bestElev = mid;
-        bestSim = { ...sim };
+        bestSol = {
+          speed: midS,
+          elevDeg: safeMid.elevDeg,
+          dirX: rayDirX,
+          dirZ: rayDirZ,
+          sim: { ...safeMid.sim },
+        };
         if (err < 0.05) break;
       }
-      if (sim.landedR < targetR) {
-        lo = mid;
+      if (safeMid.sim.landedR > rayTargetR) {
+        hiS = midS;
+        loElevBound = Math.max(loElevBound, safeMid.elevDeg - 0.25);
       } else {
-        hi = mid;
+        loS = midS;
+        hiElevBound = Math.min(hiElevBound, safeMid.elevDeg + 0.25);
+        hiElevKnownSafe = true;
       }
     }
 
-    return { speed: desiredSpeed, elevDeg: bestElev, sim: bestSim };
+    return bestSol;
+  };
+
+  let best = solveSingleRay(dirX, dirZ, targetR);
+  const horizWind = Math.hypot(wind?.x ?? 0, wind?.z ?? 0);
+  if (best && horizWind > 0.05) {
+    const tx = targetX ?? startPos.x + dirX * targetR;
+    const tz = targetZ ?? startPos.z + dirZ * targetR;
+    let aimDx = tx - startPos.x;
+    let aimDz = tz - startPos.z;
+    let bestErr2D = Math.hypot(best.sim.landedX - tx, best.sim.landedZ - tz);
+    for (let iter = 0; iter < 2; iter++) {
+      const errX = tx - best.sim.landedX;
+      const errZ = tz - best.sim.landedZ;
+      if (Math.hypot(errX, errZ) <= 0.1) break;
+      aimDx += errX * 0.94;
+      aimDz += errZ * 0.94;
+      const effR = Math.max(0.5, Math.hypot(aimDx, aimDz));
+      const cDirX = aimDx / effR;
+      const cDirZ = aimDz / effR;
+      const next = solveSingleRay(cDirX, cDirZ, effR);
+      if (next && !next.sim.hitNet) {
+        const nextErr = Math.hypot(next.sim.landedX - tx, next.sim.landedZ - tz);
+        if (nextErr < bestErr2D) {
+          best = next;
+          bestErr2D = nextErr;
+        }
+      }
+    }
+    const finalDirX = best.dirX ?? dirX;
+    const finalDirZ = best.dirZ ?? dirZ;
+    return {
+      ...best,
+      dirX: finalDirX,
+      dirZ: finalDirZ,
+      sim: simulateBallistic3D(
+        startPos,
+        finalDirX,
+        finalDirZ,
+        best.speed,
+        best.elevDeg,
+        minNetClearance,
+        hitterSide,
+        wind,
+        false,
+        undefined,
+        FIXED_DT,
+      ),
+    };
   }
 
-  // Case 2: Short sharp smash — at desiredSpeed even net-skimming angle overshoots targetR.
-  // Bisect speed s in [minSpeed, desiredSpeed] using steepest net-clearing angle safeMin(s).
-  let loS = minSpeed;
-  let hiS = desiredSpeed;
-  let bestSol: BallisticSolution | null = null;
-  let bestErr = Number.POSITIVE_INFINITY;
-  let loElevBound = Math.max(minElevDeg, safeDesired.elevDeg - 0.25);
-  let hiElevBound = maxElevDeg;
-  let hiElevKnownSafe = false;
-
-  for (let i = 0; i < 6; i++) {
-    const midS = i === 0 ? Math.sqrt(loS * hiS) : (loS + hiS) * 0.5;
-    const safeMid = findLowestSafeElevation(
-      startPos,
-      dirX,
-      dirZ,
-      midS,
-      loElevBound,
-      hiElevBound,
-      minNetClearance,
-      hitterSide,
-      wind,
-      SMASH_SOLVER_DT,
-      hiElevKnownSafe,
-    );
-    if (!safeMid) {
-      loS = midS;
-      continue;
-    }
-    const err = Math.abs(safeMid.sim.landedR - targetR);
-    if (err < bestErr) {
-      bestErr = err;
-      bestSol = { speed: midS, elevDeg: safeMid.elevDeg, sim: { ...safeMid.sim } };
-      if (err < 0.05) break;
-    }
-    if (safeMid.sim.landedR > targetR) {
-      hiS = midS;
-      loElevBound = Math.max(loElevBound, safeMid.elevDeg - 0.25);
-    } else {
-      loS = midS;
-      hiElevBound = Math.min(hiElevBound, safeMid.elevDeg + 0.25);
-      hiElevKnownSafe = true;
-    }
-  }
-
-  return bestSol;
+  return best;
 }
 
 /**
@@ -873,6 +951,8 @@ export function solveControlledBallistic(params: {
   dirX: number;
   dirZ: number;
   targetR: number;
+  targetX?: number;
+  targetZ?: number;
   minSpeed: number;
   maxSpeed: number;
   minElevDeg: number;
@@ -887,6 +967,8 @@ export function solveControlledBallistic(params: {
     dirX,
     dirZ,
     targetR,
+    targetX,
+    targetZ,
     minSpeed,
     maxSpeed,
     minElevDeg,
@@ -897,46 +979,77 @@ export function solveControlledBallistic(params: {
     wind,
   } = params;
 
+  const tx = targetX ?? startPos.x + dirX * targetR;
+  const tz = targetZ ?? startPos.z + dirZ * targetR;
   const stepDeg = Math.max(3, (maxElevDeg - minElevDeg) / 5);
-  let bestSol: BallisticSolution | null = null;
-  let bestCost = Number.POSITIVE_INFINITY;
 
-  for (let elev = minElevDeg; elev <= maxElevDeg + 0.01; elev += stepDeg) {
-    const sol = bisectSpeedAtElevation(
-      startPos,
-      dirX,
-      dirZ,
-      targetR,
-      elev,
-      minSpeed,
-      maxSpeed,
-      minNetClearance,
-      hitterSide,
-      wind,
-      SOLVER_COARSE_DT,
-    );
-    if (!sol) {
-      continue;
+  const solveAlongRay = (
+    cDirX: number,
+    cDirZ: number,
+    rayR: number,
+  ): { sol: BallisticSolution; cost: number } | null => {
+    let best: BallisticSolution | null = null;
+    let bestCost = Number.POSITIVE_INFINITY;
+    for (let elev = minElevDeg; elev <= maxElevDeg + 0.01; elev += stepDeg) {
+      const sol = bisectSpeedAtElevation(
+        startPos,
+        cDirX,
+        cDirZ,
+        rayR,
+        elev,
+        minSpeed,
+        maxSpeed,
+        minNetClearance,
+        hitterSide,
+        wind,
+        SOLVER_COARSE_DT,
+      );
+      if (!sol) {
+        continue;
+      }
+      const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
+      const flatBias = preferFlat ? Math.max(0, elev) * 0.035 + sol.sim.flightTime * 0.8 : -elev * 0.02;
+      const cost = rErr * 30 + flatBias;
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = sol;
+      }
     }
+    return best ? { sol: best, cost: bestCost } : null;
+  };
 
-    const rErr = Math.abs(sol.sim.landedR - targetR);
-    const flatBias = preferFlat ? Math.max(0, elev) * 0.035 + sol.sim.flightTime * 0.8 : -elev * 0.02;
-    const cost = rErr * 30 + flatBias;
-    if (cost < bestCost) {
-      bestCost = cost;
-      bestSol = sol;
+  let bestRes = solveAlongRay(dirX, dirZ, targetR);
+  const horizWind = Math.hypot(wind?.x ?? 0, wind?.z ?? 0);
+  if (bestRes && horizWind > 0.05) {
+    let aimDx = tx - startPos.x;
+    let aimDz = tz - startPos.z;
+    for (let iter = 0; iter < 2; iter++) {
+      const errX = tx - bestRes.sol.sim.landedX;
+      const errZ = tz - bestRes.sol.sim.landedZ;
+      if (Math.hypot(errX, errZ) <= 0.08) break;
+      aimDx += errX * 0.94;
+      aimDz += errZ * 0.94;
+      const effR = Math.max(0.5, Math.hypot(aimDx, aimDz));
+      const nextRes = solveAlongRay(aimDx / effR, aimDz / effR, effR);
+      if (nextRes && nextRes.cost < bestRes.cost) {
+        bestRes = nextRes;
+      }
     }
   }
 
-  if (bestSol) {
+  if (bestRes) {
+    const finalDirX = bestRes.sol.dirX ?? dirX;
+    const finalDirZ = bestRes.sol.dirZ ?? dirZ;
     return {
-      ...bestSol,
+      ...bestRes.sol,
+      dirX: finalDirX,
+      dirZ: finalDirZ,
       sim: simulateBallistic3D(
         startPos,
-        dirX,
-        dirZ,
-        bestSol.speed,
-        bestSol.elevDeg,
+        finalDirX,
+        finalDirZ,
+        bestRes.sol.speed,
+        bestRes.sol.elevDeg,
         minNetClearance,
         hitterSide,
         wind,
@@ -951,6 +1064,8 @@ export function solveControlledBallistic(params: {
   return {
     speed: (minSpeed + maxSpeed) * 0.5,
     elevDeg: safeMid,
+    dirX,
+    dirZ,
     sim: simulateBallistic3D(
       startPos,
       dirX,
@@ -974,6 +1089,8 @@ export function solveNetShotBallistic(params: {
   dirX: number;
   dirZ: number;
   targetR: number;
+  targetX?: number;
+  targetZ?: number;
   minSpeed?: number;
   maxSpeed?: number;
   minClearance?: number;
@@ -986,6 +1103,8 @@ export function solveNetShotBallistic(params: {
     dirX,
     dirZ,
     targetR,
+    targetX,
+    targetZ,
     minSpeed = 5.5,
     maxSpeed = 19.5,
     minClearance = 0.024,
@@ -994,65 +1113,97 @@ export function solveNetShotBallistic(params: {
     wind,
   } = params;
 
+  const tx = targetX ?? startPos.x + dirX * targetR;
+  const tz = targetZ ?? startPos.z + dirZ * targetR;
   const isLow = startPos.y < 1.15;
   const minElev = isLow ? 22 : 4;
   const maxElev = 70;
   const stepDeg = preferredClearance > 0.2 ? 6 : 4.5;
 
-  let bestSol: BallisticSolution | null = null;
-  let bestCost = Number.POSITIVE_INFINITY;
+  const solveAlongRay = (
+    cDirX: number,
+    cDirZ: number,
+    rayR: number,
+  ): { sol: BallisticSolution; cost: number } | null => {
+    let best: BallisticSolution | null = null;
+    let bestCost = Number.POSITIVE_INFINITY;
 
-  for (let elev = minElev; elev <= maxElev + 0.01; elev += stepDeg) {
-    const sol = bisectSpeedAtElevation(
-      startPos,
-      dirX,
-      dirZ,
-      targetR,
-      elev,
-      minSpeed,
-      maxSpeed,
-      minClearance,
-      hitterSide,
-      wind,
-      SOLVER_COARSE_DT,
-    );
-    if (!sol || sol.sim.hitNet) {
-      continue;
+    for (let elev = minElev; elev <= maxElev + 0.01; elev += stepDeg) {
+      const sol = bisectSpeedAtElevation(
+        startPos,
+        cDirX,
+        cDirZ,
+        rayR,
+        elev,
+        minSpeed,
+        maxSpeed,
+        minClearance,
+        hitterSide,
+        wind,
+        SOLVER_COARSE_DT,
+      );
+      if (!sol || sol.sim.hitNet) {
+        continue;
+      }
+
+      const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
+      const clearErr = Math.abs(sol.sim.netClearance - preferredClearance);
+      const belowBandPenalty = sol.sim.netClearance < minClearance ? 60 : 0;
+      const highPopupPenalty =
+        preferredClearance < 0.15 && sol.sim.netClearance > 0.11
+          ? (sol.sim.netClearance - 0.11) * 90
+          : 0;
+      const distBeyondNet = Math.abs(sol.sim.landedZ);
+      const pastServiceLinePenalty =
+        preferredClearance < 0.15 && distBeyondNet > 1.8 ? (distBeyondNet - 1.8) * 60 : 0;
+      const tooCloseNetPenalty =
+        preferredClearance < 0.15 && distBeyondNet < 0.3 ? (0.3 - distBeyondNet) * 60 : 0;
+
+      const cost =
+        preferredClearance < 0.15
+          ? clearErr * 42 + rErr * 8 + belowBandPenalty + highPopupPenalty + pastServiceLinePenalty + tooCloseNetPenalty
+          : rErr * 28 + clearErr * 22 + belowBandPenalty;
+
+      if (cost < bestCost) {
+        bestCost = cost;
+        best = sol;
+      }
     }
+    return best ? { sol: best, cost: bestCost } : null;
+  };
 
-    const rErr = Math.abs(sol.sim.landedR - targetR);
-    const clearErr = Math.abs(sol.sim.netClearance - preferredClearance);
-    const belowBandPenalty = sol.sim.netClearance < minClearance ? 60 : 0;
-    const highPopupPenalty =
-      preferredClearance < 0.15 && sol.sim.netClearance > 0.11
-        ? (sol.sim.netClearance - 0.11) * 90
-        : 0;
-    const distBeyondNet = Math.abs(sol.sim.landedZ);
-    const pastServiceLinePenalty =
-      preferredClearance < 0.15 && distBeyondNet > 1.8 ? (distBeyondNet - 1.8) * 60 : 0;
-    const tooCloseNetPenalty =
-      preferredClearance < 0.15 && distBeyondNet < 0.3 ? (0.3 - distBeyondNet) * 60 : 0;
-
-    const cost =
-      preferredClearance < 0.15
-        ? clearErr * 42 + rErr * 8 + belowBandPenalty + highPopupPenalty + pastServiceLinePenalty + tooCloseNetPenalty
-        : rErr * 28 + clearErr * 22 + belowBandPenalty;
-
-    if (cost < bestCost) {
-      bestCost = cost;
-      bestSol = sol;
+  let bestRes = solveAlongRay(dirX, dirZ, targetR);
+  const horizWind = Math.hypot(wind?.x ?? 0, wind?.z ?? 0);
+  if (bestRes && horizWind > 0.05) {
+    let aimDx = tx - startPos.x;
+    let aimDz = tz - startPos.z;
+    for (let iter = 0; iter < 2; iter++) {
+      const errX = tx - bestRes.sol.sim.landedX;
+      const errZ = tz - bestRes.sol.sim.landedZ;
+      if (Math.hypot(errX, errZ) <= 0.08) break;
+      aimDx += errX * 0.94;
+      aimDz += errZ * 0.94;
+      const effR = Math.max(0.4, Math.hypot(aimDx, aimDz));
+      const nextRes = solveAlongRay(aimDx / effR, aimDz / effR, effR);
+      if (nextRes && nextRes.cost < bestRes.cost) {
+        bestRes = nextRes;
+      }
     }
   }
 
-  if (bestSol) {
+  if (bestRes) {
+    const finalDirX = bestRes.sol.dirX ?? dirX;
+    const finalDirZ = bestRes.sol.dirZ ?? dirZ;
     return {
-      ...bestSol,
+      ...bestRes.sol,
+      dirX: finalDirX,
+      dirZ: finalDirZ,
       sim: simulateBallistic3D(
         startPos,
-        dirX,
-        dirZ,
-        bestSol.speed,
-        bestSol.elevDeg,
+        finalDirX,
+        finalDirZ,
+        bestRes.sol.speed,
+        bestRes.sol.elevDeg,
         minClearance,
         hitterSide,
         wind,
@@ -1068,6 +1219,8 @@ export function solveNetShotBallistic(params: {
   return {
     speed: fallbackSpeed,
     elevDeg: fallbackElev,
+    dirX,
+    dirZ,
     sim: simulateBallistic3D(
       startPos,
       dirX,
@@ -1096,7 +1249,8 @@ export function enforceHardLandingCaps(params: {
   minNetClearance: number;
   hitterSide: 1 | -1;
   wind?: Vec3;
-}): { speed: number; elevDeg: number } {
+  strict240Hz?: boolean;
+}): { speed: number; elevDeg: number; dirX: number; dirZ: number } {
   const {
     startPos,
     dirX,
@@ -1108,7 +1262,11 @@ export function enforceHardLandingCaps(params: {
     minNetClearance,
     hitterSide,
     wind,
+    strict240Hz = false,
   } = params;
+
+  const verifyDt = strict240Hz ? FIXED_DT : SOLVER_COARSE_DT;
+  const searchDt = strict240Hz ? FIXED_DT : SMASH_SOLVER_DT;
 
   const initial = simulateBallistic3D(
     startPos,
@@ -1121,48 +1279,78 @@ export function enforceHardLandingCaps(params: {
     wind,
     false,
     SCRATCH_SOLVER_SIM,
-    SOLVER_COARSE_DT,
+    verifyDt,
   );
   if (Math.abs(initial.landedZ) <= maxAbsZ && Math.abs(initial.landedX) <= maxAbsX) {
-    return { speed, elevDeg };
+    return { speed, elevDeg, dirX, dirZ };
   }
 
-  // Binary search speed scaling down until |landedZ| <= maxAbsZ and |landedX| <= maxAbsX without hitting net
-  let lo = 12;
-  let hi = speed;
-  let bestSpeed = speed;
-  let foundValid = false;
-  let lowestSafeSpeed = speed;
-  for (let i = 0; i < 8; i++) {
-    const mid = (lo + hi) * 0.5;
-    const res = simulateBallistic3D(
-      startPos,
-      dirX,
-      dirZ,
-      mid,
-      elevDeg,
-      minNetClearance,
-      hitterSide,
-      wind,
-      false,
-      SCRATCH_SOLVER_SIM,
-      SMASH_SOLVER_DT,
-    );
-    if (res.hitNet) {
-      lo = mid;
-      continue;
+  const trySpeedCap = (
+    cDirX: number,
+    cDirZ: number,
+  ): { found: boolean; speed: number; sim: BallisticSimResult } => {
+    let lo = 6;
+    let hi = speed;
+    let bestSpeed = speed;
+    let foundValid = false;
+    let lowestSafeSpeed = speed;
+    let bestSim: BallisticSimResult = { ...initial };
+    for (let i = 0; i < 8; i++) {
+      const mid = (lo + hi) * 0.5;
+      const res = simulateBallistic3D(
+        startPos,
+        cDirX,
+        cDirZ,
+        mid,
+        elevDeg,
+        minNetClearance,
+        hitterSide,
+        wind,
+        false,
+        SCRATCH_SOLVER_SIM,
+        searchDt,
+      );
+      if (res.hitNet) {
+        lo = mid;
+        continue;
+      }
+      lowestSafeSpeed = Math.min(lowestSafeSpeed, mid);
+      if (Math.abs(res.landedZ) <= maxAbsZ && Math.abs(res.landedX) <= maxAbsX) {
+        bestSpeed = mid;
+        bestSim = { ...res };
+        foundValid = true;
+        lo = mid;
+      } else {
+        hi = mid;
+      }
     }
-    lowestSafeSpeed = Math.min(lowestSafeSpeed, mid);
-    if (Math.abs(res.landedZ) <= maxAbsZ && Math.abs(res.landedX) <= maxAbsX) {
-      bestSpeed = mid;
-      foundValid = true;
-      lo = mid;
-    } else {
-      hi = mid;
+    return { found: foundValid, speed: foundValid ? bestSpeed : lowestSafeSpeed, sim: bestSim };
+  };
+
+  const firstAttempt = trySpeedCap(dirX, dirZ);
+  if (firstAttempt.found) {
+    return { speed: firstAttempt.speed, elevDeg, dirX, dirZ };
+  }
+
+  // If crosswind/tailwind pushes laterally past maxAbsX, steer aim ray progressively inward toward x = 0
+  let curDirX = dirX;
+  let curDirZ = dirZ;
+  const estR = Math.max(1.5, Math.abs(initial.landedZ - startPos.z));
+  for (let steer = 0; steer < 4; steer++) {
+    const targetZ = startPos.z + dirZ * estR;
+    const inwardX = (startPos.x + dirX * estR) * (0.72 - steer * 0.18);
+    const dx = inwardX - startPos.x;
+    const dz = targetZ - startPos.z;
+    const len = Math.max(0.5, Math.hypot(dx, dz));
+    curDirX = dx / len;
+    curDirZ = dz / len;
+    const attempt = trySpeedCap(curDirX, curDirZ);
+    if (attempt.found) {
+      return { speed: attempt.speed, elevDeg, dirX: curDirX, dirZ: curDirZ };
     }
   }
 
-  return { speed: foundValid ? bestSpeed : lowestSafeSpeed, elevDeg };
+  return { speed: firstAttempt.speed, elevDeg, dirX: curDirX, dirZ: curDirZ };
 }
 
 /**

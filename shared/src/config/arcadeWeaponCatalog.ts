@@ -18,6 +18,7 @@ export interface ArcadeUltimateSpec {
   id: ArcadeUltimateId;
   name: string;
   shortLabel: string;
+  icon: string;
   durationSec: number;
   accentHex: string;
   accentColor: number;
@@ -53,6 +54,7 @@ export const ARCADE_ULTIMATE_CATALOG: Record<ArcadeUltimateId, ArcadeUltimateSpe
     id: 'METEOR_SMASH',
     name: '隕石爆殺',
     shortLabel: '隕石殺',
+    icon: '🔥',
     durationSec: 1.6,
     accentHex: '#f97316',
     accentColor: 0xf97316,
@@ -62,6 +64,7 @@ export const ARCADE_ULTIMATE_CATALOG: Record<ArcadeUltimateId, ArcadeUltimateSpe
     id: 'PHANTOM_DROP',
     name: '龍捲風煞車球',
     shortLabel: '急墜球',
+    icon: '🌪',
     durationSec: 2.2,
     accentHex: '#22c55e',
     accentColor: 0x22c55e,
@@ -71,6 +74,7 @@ export const ARCADE_ULTIMATE_CATALOG: Record<ArcadeUltimateId, ArcadeUltimateSpe
     id: 'TIME_FREEZE',
     name: '絕對零度',
     shortLabel: '時停',
+    icon: '❄',
     durationSec: 3.0,
     accentHex: '#38bdf8',
     accentColor: 0x38bdf8,
@@ -80,15 +84,17 @@ export const ARCADE_ULTIMATE_CATALOG: Record<ArcadeUltimateId, ArcadeUltimateSpe
     id: 'MIRAGE_SHUTTLE',
     name: '分身幻影球',
     shortLabel: '分身球',
+    icon: '✨',
     durationSec: 2.4,
     accentHex: '#a855f7',
     accentColor: 0xa855f7,
-    description: '1 顆真球分裂出 2 顆幻影分身，干擾對手判斷。',
+    description: '1 顆真球分裂出 2–3 顆幻影分身，干擾對手判斷。',
   },
   GALE_SHIFT: {
     id: 'GALE_SHIFT',
     name: '颶風逆轉場',
     shortLabel: '逆風陣',
+    icon: '🌀',
     durationSec: 4.0,
     accentHex: '#14b8a6',
     accentColor: 0x14b8a6,

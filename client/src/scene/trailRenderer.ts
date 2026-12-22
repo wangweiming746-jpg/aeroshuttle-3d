@@ -22,9 +22,20 @@ export interface TrailRenderOptions {
   trailDensity?: number;
   shotTint?: TrailShotTint;
   isSweetSmash?: boolean;
+  isMeteorUltimate?: boolean;
+  isUltraHeavySmash?: boolean;
 }
 
-function resolveTrailRgb(_speed: number, tint: TrailShotTint, isSweetSmash: boolean): [number, number, number] {
+function resolveTrailRgb(
+  _speed: number,
+  tint: TrailShotTint,
+  isSweetSmash: boolean,
+  isMeteorMode: boolean,
+): [number, number, number] {
+  if (isMeteorMode) {
+    // High-energy dual-layer flame-orange outer aura (molten violet-gold core blended in fragment shader)
+    return [1.0, 0.42, 0.1];
+  }
   if (isSweetSmash && tint === 'smash') {
     // Crisp restrained Pro-Tour warm-gold outer edge tint (white inner core computed in fragment shader)
     return [1.0, 0.72, 0.28];
@@ -100,6 +111,7 @@ export class TrailRenderer {
       uniforms: {
         uFade: { value: 1.0 },
         uDualLayer: { value: 0.0 },
+        uMeteorMode: { value: 0.0 },
       },
       vertexShader: `
         attribute vec4 color;
@@ -115,11 +127,23 @@ export class TrailRenderer {
       fragmentShader: `
         uniform float uFade;
         uniform float uDualLayer;
+        uniform float uMeteorMode;
         varying vec4 vColor;
         varying float vAcross;
         void main() {
           float dist = abs(vAcross);
-          if (uDualLayer > 0.5) {
+          if (uMeteorMode > 0.5) {
+            // Dual-layer flame-orange / violet-gold energy ribbon with molten white-gold inner core
+            float outerBand = smoothstep(1.0, 0.52, dist);
+            float coreMask = smoothstep(0.42, 0.12, dist);
+            vec3 violetEdge = vec3(0.66, 0.33, 0.97);
+            vec3 flameMid = vec3(0.98, 0.45, 0.09);
+            vec3 moltenCore = vec3(1.0, 0.96, 0.78);
+            vec3 finalRgb = mix(violetEdge, flameMid, outerBand);
+            finalRgb = mix(finalRgb, moltenCore, coreMask);
+            float edgeAlpha = mix(0.75, 1.0, coreMask);
+            gl_FragColor = vec4(finalRgb, vColor.a * edgeAlpha * uFade);
+          } else if (uDualLayer > 0.5) {
             // Dual-layer kinetic smash ribbon: bright crisp white inner core + restrained gold-amber outer edge
             float coreMask = smoothstep(0.46, 0.16, dist);
             vec3 finalRgb = mix(vColor.rgb, vec3(1.0, 1.0, 1.0), coreMask);
@@ -259,9 +283,12 @@ export class TrailRenderer {
       const spanCount = trailPoints.length - startIdx;
       const stride = spanCount > MAX_RIBBON_SAMPLES ? Math.ceil(spanCount / MAX_RIBBON_SAMPLES) : 1;
       const tint = opts.shotTint ?? 'default';
-      const isSweetSmash = Boolean(opts.isSweetSmash && tint === 'smash');
+      const isMeteorMode = Boolean(opts.isMeteorUltimate || opts.isUltraHeavySmash);
+      const isSweetSmash = Boolean((opts.isSweetSmash && tint === 'smash') || isMeteorMode);
       this.dualLayerSmashActive = isSweetSmash;
       this.ribbonMat.uniforms.uDualLayer.value = isSweetSmash ? 1.0 : 0.0;
+      this.ribbonMat.uniforms.uMeteorMode.value = isMeteorMode ? 1.0 : 0.0;
+      this.speedLineMat.color.setHex(isMeteorMode ? 0xfbbf24 : 0xe0f2fe);
 
       let count = 0;
       for (let i = startIdx; i < trailPoints.length && count < MAX_RIBBON_SAMPLES; i += stride) {
@@ -287,10 +314,10 @@ export class TrailRenderer {
         }
 
         const tHead = count / Math.max(1, Math.min(spanCount, MAX_RIBBON_SAMPLES) - 1);
-        const maxWidth = isSweetSmash ? 0.044 : 0.015;
+        const maxWidth = isMeteorMode ? 0.072 : isSweetSmash ? 0.044 : 0.015;
         const halfWidth = (0.002 + (maxWidth - 0.002) * tHead) * 0.5;
-        const alpha = (isSweetSmash ? 0.68 : 0.36) * tHead;
-        const [r, g, b] = resolveTrailRgb(pt.speed, tint, isSweetSmash);
+        const alpha = (isMeteorMode ? 0.9 : isSweetSmash ? 0.68 : 0.36) * tHead;
+        const [r, g, b] = resolveTrailRgb(pt.speed, tint, isSweetSmash, isMeteorMode);
 
         const vBasePos = count * 6;
         const vBaseCol = count * 8;

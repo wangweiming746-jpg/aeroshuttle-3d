@@ -12,6 +12,10 @@ export interface TouchControlsOverlayProps {
   canRenderChargeBar?: boolean;
   playMode?: GamePlayMode;
   ultimateReady?: boolean;
+  ultimateArmed?: boolean;
+  armedSecRemaining?: number;
+  ultimateIcon?: string;
+  ultimateShortLabel?: string;
   onUnlockAudio: () => void;
   onTriggerHaptic?: (style: HapticStyle) => void;
 }
@@ -183,6 +187,10 @@ export function TouchControlsOverlay({
   canRenderChargeBar = true,
   playMode = 'ARCADE',
   ultimateReady = false,
+  ultimateArmed = false,
+  armedSecRemaining = 0,
+  ultimateIcon = '⚡',
+  ultimateShortLabel = '大招',
   onUnlockAudio,
   onTriggerHaptic,
 }: TouchControlsOverlayProps) {
@@ -298,10 +306,10 @@ export function TouchControlsOverlay({
 
       {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Airborne Jump */}
       <div className="touch-right-cluster">
-        {playMode === 'ARCADE' && ultimateReady && !modalLocked && (
+        {playMode === 'ARCADE' && (ultimateReady || ultimateArmed) && !modalLocked && (
           <button
             type="button"
-            className="touch-btn touch-ultimate-btn"
+            className={`touch-btn touch-ultimate-btn ${ultimateArmed ? 'is-armed' : ''}`}
             data-testid="touch-ultimate-btn"
             onPointerDown={(e) => {
               e.preventDefault();
@@ -311,8 +319,10 @@ export function TouchControlsOverlay({
               onTriggerHaptic?.('heavy');
             }}
           >
-            <span aria-hidden="true">⚡</span>
-            <span className="touch-btn-main">大招</span>
+            <span aria-hidden="true">{ultimateIcon}</span>
+            <span className="touch-btn-main">
+              {ultimateArmed ? `${armedSecRemaining.toFixed(0)}s` : ultimateShortLabel}
+            </span>
           </button>
         )}
         {showCancelChip && (

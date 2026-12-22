@@ -258,7 +258,8 @@ describe('M7.8 Root Fixes Verification Suite', () => {
     const spatialSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, 'audio/SpatialAudioEngine.ts'), 'utf8');
     expect(spatialSrc).not.toContain('Q.value = 7.5');
     expect(spatialSrc).not.toContain('Q.value = 6.5');
-    expect(spatialSrc).toContain('winnerIsMe ? [480, 620] : [350, 285]');
+    expect(spatialSrc).not.toContain('exponentialRampToValueAtTime(980');
+    expect(spatialSrc).toContain('winnerIsMe ? 310 : 240');
 
     console.info(
       `[M7.8 Audio Audit] wavFiles=${BWF_ALL_WAV_URLS.length}/9 RIFF ok, smashDecay=${BWF_SMASH_LOW_DECAY_MS}ms, liftQ=${BWF_SHOT_PROFILES.defensive_lift.boostQ}, liftGain=+${BWF_SHOT_PROFILES.defensive_lift.boostGainDb}dB, reverb=${engine.reverbMix}@${engine.reverbHpfHz}Hz, debounce=${BWF_HIT_DEBOUNCE_MS}ms`,
@@ -553,9 +554,9 @@ describe('M7.8 Root Fixes Verification Suite', () => {
     expect(endHud.matchEndSummary!.totalAiErrors).toBe(30);
     expect(endHud.matchEndSummary!.longestRally).toBe(18);
 
-    // PWA v7 cache bump & skipWaiting / clients.claim
+    // PWA v8 cache bump & skipWaiting / clients.claim
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v7');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v8');
     expect(viteSrc).toContain('skipWaiting()');
     expect(viteSrc).toContain('clients.claim()');
 

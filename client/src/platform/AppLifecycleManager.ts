@@ -49,6 +49,7 @@ export class AppLifecycleManager {
     this.win?.addEventListener('pagehide', this.handlePageHide);
     this.win?.addEventListener('blur', this.handleBlur);
     this.win?.addEventListener('focus', this.handleFocus);
+    this.win?.addEventListener('pointercancel', this.handlePointerCancel);
 
     const registerNative = options.registerCapacitorAppState ?? onAppStateChange;
     this.unsubCap = registerNative((isActive) => {
@@ -102,6 +103,24 @@ export class AppLifecycleManager {
     }
   };
 
+  private readonly handlePointerCancel = (ev: Event): void => {
+    if (this.disposed) return;
+    const pe = ev as PointerEvent;
+    const hasCoords =
+      typeof pe.clientX === 'number' &&
+      typeof pe.clientY === 'number' &&
+      Number.isFinite(pe.clientX) &&
+      Number.isFinite(pe.clientY);
+    const w = typeof window !== 'undefined' ? window.innerWidth : 1280;
+    const h = typeof window !== 'undefined' ? window.innerHeight : 720;
+    const isNearEdge =
+      hasCoords && (pe.clientX <= 32 || pe.clientX >= w - 32 || pe.clientY <= 32 || pe.clientY >= h - 32);
+    if (isNearEdge || pe.pointerType === 'touch') {
+      // System edge-gesture cancel: immediately pause offline match without losing focus permanently
+      this.onBackgroundCb();
+    }
+  };
+
   public dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
@@ -109,6 +128,7 @@ export class AppLifecycleManager {
     this.win?.removeEventListener('pagehide', this.handlePageHide);
     this.win?.removeEventListener('blur', this.handleBlur);
     this.win?.removeEventListener('focus', this.handleFocus);
+    this.win?.removeEventListener('pointercancel', this.handlePointerCancel);
     this.unsubCap();
   }
 }

@@ -5,6 +5,7 @@ import {
   getCourtLines,
   isTheaterTheme,
   type ArenaThemeId,
+  type MatchMode,
   type Vec3,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
@@ -22,8 +23,13 @@ export function computeFirstPersonNetOpacity(
   if (cameraDistToNetM <= 1.25) {
     return 0.15;
   }
-  const t = (cameraDistToNetM - 1.25) / (2.5 - 1.25);
-  return 0.15 + t * (0.78 - 0.15);
+  // Smoothly keep white net mesh unobtrusive when < 2.2 m so opponent legs stay clear
+  if (cameraDistToNetM < 2.2) {
+    const t = (cameraDistToNetM - 1.25) / (2.2 - 1.25);
+    return 0.15 + t * (0.34 - 0.15);
+  }
+  const t = (cameraDistToNetM - 2.2) / (2.5 - 2.2);
+  return 0.34 + t * (0.78 - 0.34);
 }
 
 export interface ArenaQualityOptions {
@@ -36,6 +42,9 @@ export interface ArenaObjects {
   keyLight: THREE.DirectionalLight;
   setLandingMarker: (x: number, z: number, inBounds: boolean) => void;
   clearLandingMarker: () => void;
+  setServiceBoxHighlight: (
+    spec: { targetSide: 1 | -1; serviceCourt: 'left' | 'right'; matchMode: MatchMode } | null,
+  ) => void;
   updateLauncherRig: (params: LauncherParams) => void;
   setLauncherVisible: (visible: boolean) => void;
   setNetMeshOpacity: (opacity: number) => void;
@@ -749,10 +758,11 @@ export function buildBwfArena(
   disposables.push(seatGeo, seatMat);
 
   // Dynamic Spectators (>= 280 multi-color adult proportions, 2 InstancedMesh draw calls)
+  // M9.2 realistic, lower-saturation layered spectator wardrobe (eliminates toy/Lego neon look)
   const spectatorShirtColors = [
-    0xf8fafc, 0x38bdf8, 0xfb923c, 0x34d399, 0xe11d48, 0x818cf8, 0xfacc15, 0x94a3b8, 0x1d4ed8, 0xec4899,
+    0xdce2ea, 0x4b6a88, 0x8b6b5c, 0x4e6e63, 0x6b3f4a, 0x49536e, 0x9b8f7a, 0x64748b, 0x2f4368, 0x73636f,
   ];
-  const spectatorSkinColors = [0xe8bc98, 0xd9a17a, 0xc88d68, 0xf1ccb0];
+  const spectatorSkinColors = [0xe2b896, 0xd19b77, 0xc08966, 0xe8c4a6];
   const activeSpectators: Array<{
     x: number;
     y: number;
@@ -1039,7 +1049,11 @@ export function buildBwfArena(
   const umpFoot = new THREE.Mesh(footRestGeo, propMetalMat);
   umpFoot.position.set(0.18, 1.12, 0);
   umpFoot.rotation.y = Math.PI / 2;
-  umpireChair.add(umpSeat, umpBack, umpFoot);
+  const umpTray = new THREE.Mesh(footRestGeo, propSeatMat);
+  umpTray.scale.set(0.86, 0.75, 0.72);
+  umpTray.position.set(0.32, 1.88, 0);
+  umpTray.rotation.y = Math.PI / 2;
+  umpireChair.add(umpSeat, umpBack, umpFoot, umpTray);
   umpireChair.position.set(-4.15, 0, 0);
   realisticPropsGroup.add(umpireChair);
 
@@ -1064,7 +1078,7 @@ export function buildBwfArena(
   serviceChair.position.set(4.15, 0, 0);
   realisticPropsGroup.add(serviceChair);
 
-  // Courtside Black Towel Boxes
+  // Courtside Black Towel Boxes (with inner rim & neatly folded dual-tone towel)
   for (const [bx, bz] of [
     [-3.95, -2.5],
     [-3.95, 2.5],
@@ -1074,8 +1088,11 @@ export function buildBwfArena(
     const box = new THREE.Mesh(towelBoxGeo, towelBoxMat);
     box.position.set(bx, 0.21, bz);
     const towel = new THREE.Mesh(towelFoldGeo, towelAccentMat);
-    towel.position.set(bx, 0.45, bz);
-    realisticPropsGroup.add(box, towel);
+    towel.position.set(bx, 0.44, bz - 0.04);
+    const towelTop = new THREE.Mesh(towelFoldGeo, propSeatMat);
+    towelTop.scale.set(0.84, 0.65, 0.78);
+    towelTop.position.set(bx, 0.49, bz + 0.04);
+    realisticPropsGroup.add(box, towel, towelTop);
   }
   realisticPropsGroup.visible = false;
   root.add(realisticPropsGroup);
@@ -1207,6 +1224,23 @@ export function buildBwfArena(
   landingMarker.visible = false;
   root.add(landingMarker);
   disposables.push(landingGeo, landingMat);
+
+  // 10b. M9.2 Legal Diagonal Service Box Highlight (hidden during rally & Hawk-Eye)
+  const serviceBoxGeo = new THREE.PlaneGeometry(1, 1);
+  serviceBoxGeo.rotateX(-Math.PI / 2);
+  const serviceBoxMat = new THREE.MeshBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.2,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+  });
+  const serviceBoxHighlight = new THREE.Mesh(serviceBoxGeo, serviceBoxMat);
+  serviceBoxHighlight.name = 'arena_service_box_highlight';
+  serviceBoxHighlight.position.y = 0.0045;
+  serviceBoxHighlight.visible = false;
+  root.add(serviceBoxHighlight);
+  disposables.push(serviceBoxGeo, serviceBoxMat);
 
   // 11. Pneumatic Shuttle Launcher Stand Indicator (Sandbox)
   const launcherGroup = new THREE.Group();
@@ -1378,7 +1412,8 @@ export function buildBwfArena(
     specTorsoMat.color.setHex(specTint);
     specTorsoMat.roughness = theater ? 0.94 : 0.78;
     specHeadMat.color.setHex(theater ? 0x47424c : 0xffffff);
-    roofDeckMat.color.setHex(theater ? 0x05070e : 0x101828);
+    roofDeckMat.color.setHex(theater ? 0x090e1c : 0x101828);
+    trussMat.color.setHex(theater ? 0x22304a : 0x2b3b54);
 
     // M9.1: Swap spectator instance colors to understated dark theater tones vs vivid Arcade crowd
     const darkTheaterShirtPalette = [0x151c29, 0x1c2434, 0x202736, 0x191d27, 0x232a38, 0x17202e];
@@ -1466,6 +1501,28 @@ export function buildBwfArena(
     },
     clearLandingMarker() {
       landingMarker.visible = false;
+    },
+    setServiceBoxHighlight(spec) {
+      if (!spec) {
+        serviceBoxHighlight.visible = false;
+        return;
+      }
+      const boxHalfW =
+        spec.matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+      const zMin = BWF_COURT.SHORT_SERVICE_LINE_Z;
+      const zMax =
+        spec.matchMode === 'doubles'
+          ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z
+          : BWF_COURT.HALF_COURT_LENGTH;
+      const boxLen = zMax - zMin;
+      const xSign = spec.targetSide * (spec.serviceCourt === 'right' ? 1 : -1);
+      serviceBoxHighlight.scale.set(boxHalfW - 0.04, 1, boxLen - 0.04);
+      serviceBoxHighlight.position.set(
+        xSign * boxHalfW * 0.5,
+        0.0045,
+        spec.targetSide * (zMin + boxLen * 0.5),
+      );
+      serviceBoxHighlight.visible = true;
     },
     updateLauncherRig(params: LauncherParams) {
       launcherGroup.position.set(params.launchX, params.launchHeight, params.launchZ);

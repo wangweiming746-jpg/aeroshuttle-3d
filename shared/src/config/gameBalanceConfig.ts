@@ -133,7 +133,7 @@ export const AI_DIFFICULTY_PROFILES_DEFAULT: Record<AiDifficulty, AiDifficultyPr
   PRO: {
     reactionDelayMs: 125,
     moveSpeedMult: 0.95,
-    sidelineInsetM: 0.36,
+    sidelineInsetM: 0.38,
     smashConvertRate: 0.7,
     minNetClearanceM: 0.1,
     netShotMinClearanceM: 0.06,
@@ -144,7 +144,7 @@ export const AI_DIFFICULTY_PROFILES_DEFAULT: Record<AiDifficulty, AiDifficultyPr
   MASTER: {
     reactionDelayMs: 65,
     moveSpeedMult: 1.0,
-    sidelineInsetM: 0.28,
+    sidelineInsetM: 0.32,
     smashConvertRate: 0.9,
     minNetClearanceM: 0.08,
     netShotMinClearanceM: 0.05,

@@ -831,6 +831,12 @@ export class OfflineMatchViewport {
     const ultEvt = this.match.consumeUltimateActivatedEvent();
     if (ultEvt && modeCfg.impactVfxEnabled) {
       this.vfxPool.spawnUltimateBurst(this.match.getShuttle().position, ultEvt.id);
+      if (modeCfg.hitStopEnabled) {
+        this.visualHitstopRemainingSec = 0.04;
+      }
+      if (modeCfg.cameraShakeEnabled && this.cameraShakeEnabled && preset.cameraShakeAllowed) {
+        this.cameraRig.triggerImpactPunch(1.0);
+      }
       void triggerHaptic('heavy');
     }
     for (const evt of this.match.consumeAudioEvents()) {
@@ -839,12 +845,14 @@ export class OfflineMatchViewport {
         if (modeCfg.trailEnabled) {
           this.trailRenderer.notifyStrike();
         }
+        const isUltraHeavy = evt.speedMs >= 105.5; // >= 380 km/h
         const isHeavyAttack =
-          evt.quality === 'sweet_spot' &&
-          (evt.shotCategory === 'smash' ||
-            evt.shotCategory === 'jump_smash' ||
-            evt.shotCategory === 'net_kill' ||
-            evt.speedMs > 55);
+          isUltraHeavy ||
+          (evt.quality === 'sweet_spot' &&
+            (evt.shotCategory === 'smash' ||
+              evt.shotCategory === 'jump_smash' ||
+              evt.shotCategory === 'net_kill' ||
+              evt.speedMs > 55));
         this.lastHitWasHeavySmash = isHeavyAttack;
         if (isHeavyAttack) {
           void triggerHaptic('heavy');
@@ -852,11 +860,13 @@ export class OfflineMatchViewport {
             this.vfxPool.spawnHitPulse(evt.pos, true, false, undefined, true);
           }
           if (modeCfg.cameraShakeEnabled && this.cameraShakeEnabled && preset.cameraShakeAllowed) {
-            this.cameraRig.triggerImpactPunch(evt.shotCategory === 'jump_smash' ? 1.0 : 0.78);
+            this.cameraRig.triggerImpactPunch(
+              isUltraHeavy || evt.shotCategory === 'jump_smash' ? 1.0 : 0.78,
+            );
           }
           if (modeCfg.hitStopEnabled) {
-            // Render-layer-only micro-hitstop (38 ms); 240 Hz physics runs continuously untouched
-            this.visualHitstopRemainingSec = 0.038;
+            // Render-layer-only micro-hitstop (40 ms, within 35–45 ms); 240 Hz physics runs untouched
+            this.visualHitstopRemainingSec = isUltraHeavy ? 0.042 : 0.038;
           }
         } else if (evt.shotCategory === 'net_drop' || evt.shotCategory === 'net_tumble') {
           void triggerHaptic('light');
@@ -883,12 +893,18 @@ export class OfflineMatchViewport {
       modeCfg.crowdWaveEnabled &&
       hud.phase !== this.lastPointPhaseSeen &&
       (hud.phase === 'POINT_SCORED' ||
+        hud.phase === 'CHALLENGE_WINDOW' ||
         hud.phase === 'GAME_END_SUMMARY' ||
         hud.phase === 'MATCH_OVER')
     ) {
-      if (this.lastHitWasHeavySmash || hud.phase === 'GAME_END_SUMMARY' || hud.phase === 'MATCH_OVER') {
+      if (
+        this.lastHitWasHeavySmash ||
+        hud.lastPointUsedUltimate ||
+        hud.phase === 'GAME_END_SUMMARY' ||
+        hud.phase === 'MATCH_OVER'
+      ) {
         this.arena.triggerCrowdWave();
-        this.spatialAudio.playCrowdCheer(0.85);
+        this.spatialAudio.playCrowdCheer(0.88);
       }
     }
     this.lastPointPhaseSeen = hud.phase;
@@ -903,12 +919,25 @@ export class OfflineMatchViewport {
     }
 
     if (hud.phase === 'HAWKEYE_REPLAY' && hud.hawkEyeReplay) {
+      this.arena.setServiceBoxHighlight(null);
       this.aimReticle.visible = false;
       this.shuttleDropRing.visible = false;
       this.assistVisuals.hideAll();
+      // M9.2: Hide ALL players & rackets during Hawk-Eye close-up so nothing blocks landing/line view
       for (const slot of ['playerA1', 'playerA2', 'playerB1', 'playerB2'] as const) {
         this.avatars[slot].setBadgeVisible?.(false);
+        this.avatars[slot].setFirstPersonVisibility?.(true);
+        this.avatars[slot].root.visible = false;
       }
+      this.fpvRacketViewmodel.update(deltaSec, {
+        visible: false,
+        isTouchMode: this.isTouchMode,
+        isCharging: false,
+        chargeLevel: 0,
+        swingTimer: 0,
+        isSweetFlash: false,
+        isDeadBallOrModal: true,
+      });
       this.arena.setNetMeshOpacity(
         computeFirstPersonNetOpacity(Math.abs(this.cameraRig.camera.position.z), false),
       );
@@ -929,13 +958,25 @@ export class OfflineMatchViewport {
       this.renderer.render(this.scene, this.cameraRig.camera);
     } else {
       this.hawkEyeVisuals.hide();
+      if (hud.phase === 'SERVE_READY') {
+        const rsNow = this.match.getRuleState();
+        const serverTeam = rsNow.server;
+        const receiverSide = (serverTeam === 'playerA' ? 1 : -1) * (rsNow.sidesSwapped ? -1 : 1) as 1 | -1;
+        this.arena.setServiceBoxHighlight({
+          targetSide: receiverSide,
+          serviceCourt: rsNow.scores[serverTeam] % 2 === 0 ? 'right' : 'left',
+          matchMode,
+        });
+      } else {
+        this.arena.setServiceBoxHighlight(null);
+      }
       this.aimReticle.visible = modeCfg.groundWireframeEnabled;
       this.shuttleDropRing.visible = false;
       this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
 
       const shuttle = this.match.getShuttle();
       this.vfxPool.syncMirageShuttles(
-        hud.mirageDecoyPositions ?? null,
+        hud.mirageClonePositions ?? hud.mirageDecoyPositions ?? null,
         shuttle.noseAxis,
         this.match.getAxialSpinAngle(),
         this.shuttleVisualScale,
@@ -1006,6 +1047,12 @@ export class OfflineMatchViewport {
             modeCfg.trailEnabled &&
             hud.lastHitFeedback?.quality === 'sweet_spot' &&
             shotTint === 'smash',
+          isMeteorUltimate:
+            modeCfg.trailEnabled && hud.activeUltimate?.id === 'METEOR_SMASH',
+          isUltraHeavySmash:
+            modeCfg.trailEnabled &&
+            (hud.lastHitFeedback?.launchSpeedKmh ?? 0) >= 380 &&
+            shotTint === 'smash',
         },
         deltaSec,
       );
@@ -1025,15 +1072,24 @@ export class OfflineMatchViewport {
         deltaSec,
       });
 
+      const isServingSelf = hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe;
       this.fpvRacketViewmodel.update(deltaSec, {
         visible: isFpv && !this.paused,
         isTouchMode: this.isTouchMode,
         isCharging: hud.isHoldingSwing,
         chargeLevel: hud.holdChargeRatio,
         swingTimer: updatedHuman.swingTimer,
-        isSweetFlash: false,
+        isSweetFlash: Boolean(
+          hud.lastHitFeedback &&
+            hud.lastHitFeedback.hitter === 'human' &&
+            hud.lastHitFeedback.quality === 'sweet_spot' &&
+            hud.lastHitFeedback.ageSec < 0.14,
+        ),
         isDeadBallOrModal:
-          this.uiModalActive || hud.phase !== 'IN_RALLY' || shuttle.isGrounded,
+          this.uiModalActive ||
+          (hud.phase !== 'IN_RALLY' && !isServingSelf) ||
+          (hud.phase === 'IN_RALLY' && shuttle.isGrounded),
+        isServing: isServingSelf,
         swingStyle:
           hud.holdShotCategory === 'TRANSITION_NET'
             ? 'net_touch'

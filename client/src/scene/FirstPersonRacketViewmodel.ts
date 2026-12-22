@@ -47,6 +47,7 @@ export interface FirstPersonRacketUpdate {
   isDeadBallOrModal?: boolean;
   swingStyle?: FpvSwingStyle;
   isLowDefense?: boolean;
+  isServing?: boolean;
 }
 
 /**
@@ -240,17 +241,32 @@ export class FirstPersonRacketViewmodel {
     const breathX = Math.sin(this.swayClock) * 0.005;
     const breathY = Math.cos(this.swayClock * 2) * 0.004;
 
-    const isActiveAction = state.swingTimer > 0 || state.isCharging || Boolean(state.isLowDefense);
+    const isActiveAction =
+      state.swingTimer > 0 ||
+      state.isCharging ||
+      Boolean(state.isLowDefense) ||
+      Boolean(state.isServing);
     const targetRetract = isActiveAction ? 0 : 1;
-    // Fast return <= 220 ms back to screen bottom edge
-    this.standbyRetract += (targetRetract - this.standbyRetract) * Math.min(1, dt * 18);
+    // Fast rise on serve/swing & fast retract <= 220 ms back below screen bottom edge
+    const retractRate = isActiveAction ? 26 : 22;
+    this.standbyRetract += (targetRetract - this.standbyRetract) * Math.min(1, dt * retractRate);
 
     // Standby sits cleanly outside central 65% viewport (|ndcX| <= 0.35 && |ndcY| <= 0.35)
+    // Active serve/charge/swing sweeps smoothly into clear foreground framing
     const scale = state.isTouchMode ? 0.68 : 1.0;
-    const extraDrop = this.twoHandEnabled ? this.standbyRetract * 0.24 : 0;
-    const baseX = state.isTouchMode ? 0.58 : 0.56;
-    const baseY = (state.isTouchMode ? -0.46 : -0.6) - this.deadBallSink * 0.45 - extraDrop;
-    const baseZ = -0.68;
+    const standbyX = state.isTouchMode ? 0.58 : 0.56;
+    const standbyY = (state.isTouchMode ? -0.46 : -0.62) - (this.twoHandEnabled ? 0.24 : 0);
+    const standbyZ = -0.68;
+
+    const activeBlend = 1 - this.standbyRetract;
+    const activeBaseX = state.isTouchMode ? 0.34 : 0.36;
+    const activeBaseY = state.isTouchMode ? -0.24 : -0.26;
+    const activeBaseZ = -0.62;
+
+    const baseX = standbyX + (activeBaseX - standbyX) * activeBlend;
+    const baseY =
+      standbyY + (activeBaseY - standbyY) * activeBlend - this.deadBallSink * 0.45;
+    const baseZ = standbyZ + (activeBaseZ - standbyZ) * activeBlend;
 
     this.group.scale.setScalar(scale);
     this.group.position.set(baseX + breathX, baseY + breathY, baseZ);
@@ -272,37 +288,44 @@ export class FirstPersonRacketViewmodel {
       const arc = Math.sin(progress * Math.PI);
       if (style === 'backhand') {
         this.racketPivot.rotation.set(-0.2 - arc * 0.85, -0.3 + arc * 0.92, -0.25 - arc * 0.35);
-        this.racketPivot.position.set(-0.28 * arc, 0.16 * arc, -0.06 * arc);
+        this.racketPivot.position.set(-0.34 * arc, 0.18 * arc, -0.06 * arc);
       } else if (style === 'net_touch') {
         this.racketPivot.rotation.set(-0.5 - arc * 0.32, 0.12 - arc * 0.2, 0.1 + arc * 0.18);
-        this.racketPivot.position.set(-0.1 * arc, 0.12 * arc, -0.14 * arc);
+        this.racketPivot.position.set(-0.14 * arc, 0.16 * arc, -0.14 * arc);
       } else {
         this.racketPivot.rotation.set(-0.26 - arc * 0.92, 0.26 - arc * 0.58, 0.18 + arc * 0.34);
-        this.racketPivot.position.set(-arc * 0.22, arc * 0.14, -arc * 0.08);
+        this.racketPivot.position.set(-arc * 0.28, arc * 0.18, -arc * 0.08);
       }
       if (this.twoHandEnabled) {
-        this.leftArmPivot.position.set(-1.12 - arc * 0.16, 0.06 + arc * 0.22, 0.02 - arc * 0.1);
+        this.leftArmPivot.position.set(-0.72 - arc * 0.08, 0.06 + arc * 0.22, 0.02 - arc * 0.1);
         this.leftArmPivot.rotation.set(0.18 + arc * 0.24, 0.38, -0.28);
       }
     } else if (state.isCharging) {
       const pull = Math.min(1, Math.max(0, state.chargeLevel));
       this.racketPivot.rotation.set(-0.18 + pull * 0.32, 0.28 + pull * 0.2, 0.16 - pull * 0.12);
-      this.racketPivot.position.set(0.02 * pull, 0.03 * pull, 0.04 * pull);
+      this.racketPivot.position.set(0.02 * pull, 0.06 * pull, 0.04 * pull);
       if (this.twoHandEnabled) {
-        this.leftArmPivot.position.set(-1.08, 0.04 + pull * 0.18, 0.04 - pull * 0.12);
+        this.leftArmPivot.position.set(-0.68, 0.06 + pull * 0.16, 0.04 - pull * 0.1);
         this.leftArmPivot.rotation.set(0.1 + pull * 0.2, 0.42, -0.2);
+      }
+    } else if (state.isServing) {
+      this.racketPivot.rotation.set(-0.34, 0.18, 0.12);
+      this.racketPivot.position.set(-0.08, 0.06, -0.04);
+      if (this.twoHandEnabled) {
+        this.leftArmPivot.position.set(-0.64, 0.1, -0.06);
+        this.leftArmPivot.rotation.set(0.22, 0.42, -0.18);
       }
     } else if (state.isLowDefense && this.twoHandEnabled) {
       this.racketPivot.rotation.set(-0.32, 0.18, 0.24);
-      this.racketPivot.position.set(-0.08, 0.14, -0.05);
-      this.leftArmPivot.position.set(-1.08, 0.18, -0.06);
+      this.racketPivot.position.set(-0.1, 0.14, -0.05);
+      this.leftArmPivot.position.set(-0.7, 0.14, -0.06);
       this.leftArmPivot.rotation.set(0.26, 0.34, -0.18);
     } else {
       this.racketPivot.rotation.set(-0.22, 0.24, 0.18);
       this.racketPivot.position.set(0, 0, 0);
       if (this.twoHandEnabled) {
         // Retracted cleanly to bottom-left outer edge well outside central 65%
-        this.leftArmPivot.position.set(-1.16, -0.22, 0.1);
+        this.leftArmPivot.position.set(-1.16, -0.24, 0.1);
         this.leftArmPivot.rotation.set(-0.12, 0.28, -0.35);
       }
     }

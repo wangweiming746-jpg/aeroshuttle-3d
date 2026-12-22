@@ -515,31 +515,47 @@ export class CameraRig {
     const s = this.facingSign;
 
     if (this.mode === 'first_person') {
-      const eyeX = playerPos ? playerPos.x : this.anchorPos.x;
-      const eyeY = FIRST_PERSON_EYE_HEIGHT_M + clamp(playerPos?.y ?? 0, 0, 1.2);
+      const rawEyeX = playerPos ? playerPos.x : this.anchorPos.x;
+      const eyeX = isDeadBall ? clamp(rawEyeX, -2.85, 2.85) : clamp(rawEyeX, -3.15, 3.15);
+      const eyeY = isDeadBall
+        ? FIRST_PERSON_EYE_HEIGHT_M
+        : FIRST_PERSON_EYE_HEIGHT_M + clamp(playerPos?.y ?? 0, 0, 1.2);
       const rawEyeZ = (playerPos ? playerPos.z : this.anchorPos.z) + 0.08 * s;
-      const eyeZ = s === 1 ? Math.min(-0.42, rawEyeZ) : Math.max(0.42, rawEyeZ);
+      const eyeZ =
+        s === 1 ? clamp(rawEyeZ, -6.85, -0.42) : clamp(rawEyeZ, 0.42, 6.85);
       this.targetPos.set(eyeX, eyeY, eyeZ);
+      clampCameraToArenaSafeBounds(this.targetPos);
 
-      // Smooth yaw toward court centerline with gentle aim/shuttle lead;
-      // REALISTIC theater FPV tracks high lobs smoothly up to +48°; ARCADE preserves <= +20° (+17° mobile)
+      // M9.2: Strictly clamp REALISTIC 1P high-lob pitch <= +44° and blend court/net centerline anchor weight
       const fpvMaxPitch =
-        this.playMode === 'REALISTIC' ? 48 : this.isMobileLandscapeFraming() ? 17 : 20;
+        this.playMode === 'REALISTIC' ? 44 : this.isMobileLandscapeFraming() ? 17 : 20;
       const fpvFov = this.isMobileLandscapeFraming() ? 54 : 60;
+
+      if (isDeadBall) {
+        this.targetLookAt.set(0, 1.48, 2.5 * s);
+        return { targetFov: fpvFov, totalPullBack: 0 };
+      }
+
       const lookZ = eyeZ + 5.6 * s;
       const rawLeadX = ((aimTarget?.x ?? 0) * 0.35 + shuttlePos.x * 0.65) - eyeX;
       const maxLateral = Math.tan(THREE.MathUtils.degToRad(16)) * 5.6;
       const clampedX = eyeX + clamp(rawLeadX, -maxLateral, maxLateral);
 
       const horizDist = Math.max(0.8, Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ));
+      const rawShuttlePitchDeg = THREE.MathUtils.radToDeg(
+        Math.atan2(shuttlePos.y - eyeY, horizDist),
+      );
+      const netAnchorPitchDeg = THREE.MathUtils.radToDeg(
+        Math.atan2(1.55 - eyeY, Math.max(1.5, Math.abs(eyeZ))),
+      );
+      const blendedPitchDeg =
+        rawShuttlePitchDeg > 18
+          ? rawShuttlePitchDeg * 0.74 + netAnchorPitchDeg * 0.26
+          : rawShuttlePitchDeg;
       const desiredPitchDeg =
-        isDeadBall || (Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5)
+        Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5
           ? -2
-          : clamp(
-              THREE.MathUtils.radToDeg(Math.atan2(shuttlePos.y - eyeY, horizDist)),
-              -14,
-              fpvMaxPitch,
-            );
+          : clamp(blendedPitchDeg, -14, fpvMaxPitch);
       const lookY = eyeY + Math.tan(THREE.MathUtils.degToRad(desiredPitchDeg)) * 5.6;
       this.targetLookAt.set(clampedX, lookY, lookZ);
       return { targetFov: fpvFov, totalPullBack: 0 };
@@ -839,16 +855,24 @@ export class CameraRig {
     if (this.mode === 'first_person') {
       const fpvBaseFov = this.isMobileLandscapeFraming() ? 54 : 60;
       const fpvMaxPitch =
-        this.playMode === 'REALISTIC' ? 48 : this.isMobileLandscapeFraming() ? 17 : 20;
-      smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, 0.075, dt);
+        this.playMode === 'REALISTIC' ? 44 : this.isMobileLandscapeFraming() ? 17 : 20;
+      const posSmoothTau = isDeadBall ? 0.045 : 0.075;
+      smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, posSmoothTau, dt);
+
+      // Keep 1P camera strictly inside inner court & CAMERA_SAFE_BOUNDS (never behind stands or umpire chair)
+      const xLim = isDeadBall ? 2.85 : 3.15;
+      this.camera.position.x = clamp(this.camera.position.x, -xLim, xLim);
       if (this.facingSign === 1) {
-        this.camera.position.z = Math.min(-0.42, this.camera.position.z);
+        this.camera.position.z = clamp(this.camera.position.z, -6.85, -0.42);
       } else {
-        this.camera.position.z = Math.max(0.42, this.camera.position.z);
+        this.camera.position.z = clamp(this.camera.position.z, 0.42, 6.85);
       }
-      const lookSmoothTau =
-        this.playMode === 'REALISTIC'
-          ? isDeadBall || shuttlePos.y < 2.2
+      clampCameraToArenaSafeBounds(this.camera.position);
+
+      const lookSmoothTau = isDeadBall
+        ? 0.04
+        : this.playMode === 'REALISTIC'
+          ? shuttlePos.y < 2.2
             ? 0.048
             : 0.085
           : isClimbing
@@ -856,7 +880,7 @@ export class CameraRig {
             : 0.14;
       smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, lookSmoothTau, dt);
 
-      // Post-smooth hard clamp on pitch (<= +48° in REALISTIC, <= +20° / +17° mobile in ARCADE)
+      // Post-smooth hard clamp on pitch (<= +44° in REALISTIC, <= +20° / +17° mobile in ARCADE)
       _nextDir.subVectors(this.lookAtTarget, this.camera.position);
       const lookDist = Math.max(0.5, _nextDir.length());
       _nextDir.divideScalar(lookDist);

@@ -75,6 +75,16 @@ import { loadStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
 import { loadEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
 
+export function formatHawkEyeCallLabel(
+  trueInBounds: boolean,
+  absDistanceToLineMm: number,
+): string {
+  if (!trueInBounds) {
+    return '出界 OUT';
+  }
+  return absDistanceToLineMm <= 40 ? '壓線 IN' : '界內 IN';
+}
+
 export interface OfflineMatchViewProps {
   initialMatchMode?: MatchMode;
   initialAiDifficulty?: AiDifficulty;
@@ -718,10 +728,10 @@ export function OfflineMatchView({
   }, [activeModal, hud.phase]);
 
   useEffect(() => {
-    if (activeModal !== null || isPaused) {
+    if (activeModal !== null || isPaused || hud.phase === 'HAWKEYE_REPLAY') {
       toastController.clear();
     }
-  }, [activeModal, isPaused, toastController]);
+  }, [activeModal, isPaused, hud.phase, toastController]);
 
   const hideWindForReplay = hud.phase === 'HAWKEYE_REPLAY';
   const hideStageForPrompt = hud.phase === 'CHALLENGE_WINDOW' && hud.canHumanChallenge;
@@ -756,12 +766,18 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {/* M9 REALISTIC 95% Clear Minimalist TV Broadcast Score Strip */}
+      {/* M9 REALISTIC 95% Clear Minimalist TV Broadcast Score Strip (unified 中文「你」+ G局數) */}
       {activePlayMode === 'REALISTIC' && hudVis.showTopScoreboard && (
         <div className="realistic-tv-strip" data-testid="realistic-tv-score-strip">
+          <div className="realistic-tv-header">
+            <span className="rtv-game-pill" data-testid="realistic-game-pill">
+              G{hud.currentGame}
+            </span>
+            <span className="rtv-mode-tag">PRO 競技</span>
+          </div>
           <div className="realistic-tv-row">
             <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
-            <span className="rtv-name">YOU</span>
+            <span className="rtv-name">你</span>
             <span className="rtv-games">{hud.humanGamesWon}</span>
             <span className="rtv-score">{hud.humanScore}</span>
           </div>
@@ -794,8 +810,36 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {/* M9 ARCADE Dual Ultimate Energy Gauges */}
-      {activePlayMode === 'ARCADE' && hudVis.showTopScoreboard && (
+      {/* M9.2 PRO Top-Right Quick Fullscreen & Settings Controls */}
+      {activePlayMode === 'REALISTIC' && hudVis.showTopScoreboard && (
+        <div className="mobile-top-actions realistic-top-right-actions" data-testid="realistic-top-actions">
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            onClick={() => void toggleFullscreen()}
+            title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+            aria-label="全螢幕切換"
+          >
+            {isFullscreen ? '⤫' : '⛶'}
+          </button>
+          <button
+            type="button"
+            className="mobile-icon-btn"
+            onClick={() => setMobileMenuOpen(true)}
+            title="展開對戰選單與設定"
+            aria-label="設定選單"
+          >
+            ⚙
+          </button>
+        </div>
+      )}
+
+      {/* M9 ARCADE Dual Ultimate Energy Gauges (hidden during line-judge prompt, Hawk-Eye replay & modals) */}
+      {activePlayMode === 'ARCADE' &&
+        hudVis.showTopScoreboard &&
+        activeModal === null &&
+        hud.phase !== 'CHALLENGE_WINDOW' &&
+        hud.phase !== 'HAWKEYE_REPLAY' && (
         <div
           className={`arcade-energy-dock ${showKeyGuide && !touchActive ? 'with-shortcut-bar' : ''}`}
           data-testid="arcade-energy-dock"
@@ -809,14 +853,20 @@ export function OfflineMatchView({
               />
             </div>
           </div>
-          {hud.humanUltimateReady && !touchActive && (
+          {(hud.humanUltimateReady || hud.armedUltimate) && !touchActive && (
             <button
               type="button"
-              className="arcade-ult-trigger-btn"
+              className={`arcade-ult-trigger-btn ${hud.armedUltimate ? 'is-armed' : ''}`}
               data-testid="arcade-ult-btn"
               onClick={() => viewportRef.current?.triggerHumanUltimate()}
             >
-              ⚡ 大招 [Z]
+              {(() => {
+                const ultSpec = ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'];
+                if (hud.armedUltimate) {
+                  return `${ultSpec.icon} ${ultSpec.shortLabel} · 武裝 ${hud.armedUltimate.remainingSec.toFixed(1)}s`;
+                }
+                return `${ultSpec.icon} ${ultSpec.shortLabel} [Z]`;
+              })()}
             </button>
           )}
           <div className="arcade-gauge-wrap">
@@ -876,7 +926,7 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {/* M7.4 Fix 4: First-Person Overhead High-Shuttle Indicator (strictly gated) */}
+      {/* M7.4 Fix 4 + M9.2: Fixed-Center First-Person Overhead High-Shuttle Indicator (zero horizontal jitter) */}
       {canShowOverheadIndicator({
         matchPhase: hud.phase,
         isPaused,
@@ -887,12 +937,7 @@ export function OfflineMatchView({
         timeToLandSec: camTelemetry.overheadIndicator?.timeToLandSec ?? null,
       }) &&
         camTelemetry.overheadIndicator && (
-          <div
-            className="fpv-overhead-arrow"
-            style={{
-              left: `${50 + camTelemetry.overheadIndicator.ndcX * 42}%`,
-            }}
-          >
+          <div className="fpv-overhead-arrow" data-testid="fpv-overhead-arrow">
             <span>▲ 來球 {camTelemetry.overheadIndicator.heightM.toFixed(1)}m</span>
             {camTelemetry.overheadIndicator.timeToLandSec !== null && (
               <span>{camTelemetry.overheadIndicator.timeToLandSec.toFixed(1)}s</span>
@@ -949,7 +994,7 @@ export function OfflineMatchView({
         <div className="scoreboard-row">
           <div className={`score-chip ${hud.server === 'human' ? 'score-serving' : ''}`}>
             <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
-            <span className="score-side">{hud.matchMode === 'doubles' ? '我方' : '玩家'}</span>
+            <span className="score-side">{hud.matchMode === 'doubles' ? '我方' : '你'}</span>
             <span className="games-badge">{hud.humanGamesWon}</span>
             <span className="score-num">{hud.humanScore}</span>
             <ChallengePips count={hud.humanChallenges} />
@@ -962,6 +1007,9 @@ export function OfflineMatchView({
             <span className="score-side">{hud.matchMode === 'doubles' ? '對手' : 'AI'}</span>
             <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
           </div>
+          <span className="rule-pill" data-testid="arcade-game-pill">
+            G{hud.currentGame}
+          </span>
         </div>
 
         <div className="meta-strip">
@@ -1175,7 +1223,10 @@ export function OfflineMatchView({
             <div className="hud-card hawkeye-macro-readout">
               <span className="macro-title">40 mm 白線外緣 vs 13.5 mm 球托投影</span>
               <span className={replay.outcome.trueInBounds ? 'badge-in' : 'badge-out'}>
-                {replay.outcome.trueInBounds ? '壓線 IN' : '出界 OUT'}{' '}
+                {formatHawkEyeCallLabel(
+                  replay.outcome.trueInBounds,
+                  replay.outcome.absDistanceToLineMm,
+                )}{' '}
                 {replay.outcome.absDistanceToLineMm.toFixed(1)} mm
               </span>
             </div>
@@ -1269,6 +1320,10 @@ export function OfflineMatchView({
             controller={touchController}
             playMode={activePlayMode}
             ultimateReady={Boolean(hud.humanUltimateReady)}
+            ultimateArmed={Boolean(hud.armedUltimate)}
+            armedSecRemaining={hud.armedUltimate?.remainingSec ?? 0}
+            ultimateIcon={ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'].icon}
+            ultimateShortLabel={ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'].shortLabel}
             isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
             isServePhase={hud.phase === 'SERVE_READY'}
             modalLocked={hud.phase === 'CHALLENGE_WINDOW' && hud.canHumanChallenge}
@@ -1747,7 +1802,10 @@ export function OfflineMatchView({
                 >
                   <div className="verdict-main">{replay.outcome.trueInBounds ? 'IN' : 'OUT'}</div>
                   <div className="verdict-detail">
-                    {replay.outcome.trueInBounds ? '壓線界內' : '界外'}{' '}
+                    {formatHawkEyeCallLabel(
+                      replay.outcome.trueInBounds,
+                      replay.outcome.absDistanceToLineMm,
+                    )}{' '}
                     {replay.outcome.absDistanceToLineMm.toFixed(1)} mm ·{' '}
                     {replay.outcome.overturned
                       ? '挑戰成功！改判得分（保留次數）'

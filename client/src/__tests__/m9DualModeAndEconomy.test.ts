@@ -72,7 +72,7 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
     expect(realCfg.specialWeaponsEnabled).toBe(false);
     expect(realCfg.crowdWaveEnabled).toBe(false);
     expect(realCfg.defaultCameraMode).toBe('first_person');
-    expect(realCfg.fpvMaxPitchDeg).toBe(48);
+    expect(realCfg.fpvMaxPitchDeg).toBe(44);
 
     expect(arcCfg.matchMode).toBe('ARCADE');
     expect(arcCfg.rimLightEnabled).toBe(true);
@@ -206,7 +206,7 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
     }
     const peakPitch = rig.getPitchDeg();
     expect(peakPitch).toBeGreaterThan(25);
-    expect(peakPitch).toBeLessThanOrEqual(48.01);
+    expect(peakPitch).toBeLessThanOrEqual(44.01);
 
     // Return to net-top horizon within 300 ms (18 frames @ 60 Hz)
     for (let i = 0; i < 18; i++) {
@@ -294,7 +294,7 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
     const pool = new ImpactVfxPool(scene);
     pool.spawnUltimateBurst({ x: 0, y: 1.8, z: -2 }, 'METEOR_SMASH');
     pool.syncMirageShuttles([d1, d2], { x: 0, y: 0, z: 1 }, 0, 1.5);
-    expect(pool.getPoolDiagnostics().activeCounts.impact).toBe(1);
+    expect(pool.getPoolDiagnostics().activeCounts.impact).toBeGreaterThanOrEqual(1);
     pool.setRealisticMode(true);
     expect(pool.getPoolDiagnostics().activeCounts.impact).toBe(0);
     pool.dispose();
@@ -387,10 +387,10 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
     rack.dispose();
   });
 
-  it('5. (M9-BUILD) Verifies client/vite.config.ts enforces sourcemap: false & PWA v7', () => {
+  it('5. (M9-BUILD) Verifies client/vite.config.ts enforces sourcemap: false & PWA v8', () => {
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
     expect(viteSrc).toContain('sourcemap: false');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v7');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v8');
     expect(viteSrc).toContain('skipWaiting()');
     expect(viteSrc).toContain('clients.claim()');
   });

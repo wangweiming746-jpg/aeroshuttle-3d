@@ -434,10 +434,13 @@ export class SparringAI {
     const oppSide = -aiPlayer.side;
     const targetSign = (serveFromRight ? 1 : -1) * oppSide;
     const isFlickServe = this.difficulty !== 'NOVICE' && this.rallyCounter % 4 === 0;
-    const flickDepth = matchMode === 'doubles' ? 5.25 : 5.75;
+    const flickDepth = matchMode === 'doubles' ? 5.2 : 5.65;
+    const courtHalfW =
+      matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+    const safeServeMaxX = Math.max(0.5, courtHalfW - Math.max(0.35, profile.sidelineInsetM));
     const aimTarget: Vec3 = isFlickServe
-      ? { x: targetSign * Math.max(0.8, 1.75 - profile.sidelineInsetM * 0.5), y: 0, z: oppSide * flickDepth }
-      : { x: targetSign * 0.95, y: 0, z: oppSide * 2.45 };
+      ? { x: targetSign * Math.min(safeServeMaxX, 1.55), y: 0, z: oppSide * flickDepth }
+      : { x: targetSign * Math.min(safeServeMaxX, 0.95), y: 0, z: oppSide * 2.45 };
 
     // Keep shuttle strictly below BWF 1.15 m service limit
     const shuttlePos: Vec3 = {
@@ -980,8 +983,13 @@ export class SparringAI {
     const { intent, tacticalCategory, aimTarget, sliceVel, charge, clearanceFloor } =
       this.chooseTacticalReturn(aiPlayer, shuttle, humanPlayer, matchMode, profile, rng);
 
-    // Normal swings never dip into frame_hit mishit territory; unforced errors are rolled independently
-    const safeOffset = Math.min(0.6, Math.max(0.08, contact.offset * 0.45 + profile.sweetSpotJitter * 0.55));
+    // Normal swings never dip into frame_hit mishit territory; PRO/MASTER keep routine returns clean sweet-spot
+    const maxSafeOffset =
+      this.difficulty === 'MASTER' || this.difficulty === 'PRO' ? 0.54 : 0.6;
+    const safeOffset = Math.min(
+      maxSafeOffset,
+      Math.max(0.08, contact.offset * 0.45 + profile.sweetSpotJitter * 0.55),
+    );
     const hit = resolveRacketHit({
       player: aiPlayer,
       shuttle,
@@ -1054,19 +1062,29 @@ export class SparringAI {
     const oppDepth = humanPlayer.position.z * oppSide;
     const courtHalfW =
       matchMode === 'doubles' ? BWF_COURT.DOUBLES_HALF_WIDTH : BWF_COURT.SINGLES_HALF_WIDTH;
+    const minSidelineInset =
+      this.difficulty === 'MASTER'
+        ? 0.32
+        : this.difficulty === 'PRO'
+          ? 0.38
+          : this.difficulty === 'INTERMEDIATE'
+            ? 0.55
+            : 0.9;
     const safeMaxX = Math.max(
       0.5,
-      courtHalfW - Math.max(this.difficulty === 'INTERMEDIATE' ? 0.5 : 0.28, profile.sidelineInsetM),
+      courtHalfW - Math.max(minSidelineInset, profile.sidelineInsetM),
     );
 
-    // NOVICE widens gentle placement to avoid endless identical center-lob loops while keeping safe sidelines; PRO/MASTER push corners
+    // NOVICE widens gentle placement; PRO/MASTER push corners while biasing return-of-serve/low rescues safely inward
     const rawSideSign =
       this.difficulty === 'NOVICE'
         ? 0.5 * (this.rallyCounter % 2 === 0 ? 1 : -1)
         : humanPlayer.position.x >= 0
           ? -1
           : 1;
-    const targetX = Math.max(-safeMaxX, Math.min(safeMaxX, rawSideSign * safeMaxX * 0.92));
+    const isLowOrEarlyReturn = shuttle.position.y < 1.35 || this.rallyCounter <= 2;
+    const lateralFactor = isLowOrEarlyReturn ? 0.88 : 0.92;
+    const targetX = Math.max(-safeMaxX, Math.min(safeMaxX, rawSideSign * safeMaxX * lateralFactor));
     const humanInBack = oppDepth > 4.1;
     const humanInFront = oppDepth < 2.6;
 
@@ -1170,10 +1188,12 @@ export class SparringAI {
     // Keep high-tier AI strictly inside safe baseline buffer (<= 3% MASTER / <= 5% PRO unforced out-of-bounds)
     const maxSafeDepth =
       this.difficulty === 'MASTER'
-        ? BWF_COURT.HALF_COURT_LENGTH - 0.44
+        ? BWF_COURT.HALF_COURT_LENGTH - 0.42
         : this.difficulty === 'PRO'
           ? BWF_COURT.HALF_COURT_LENGTH - 0.48
-          : BWF_COURT.HALF_COURT_LENGTH - 0.55;
+          : this.difficulty === 'INTERMEDIATE'
+            ? BWF_COURT.HALF_COURT_LENGTH - 0.54
+            : BWF_COURT.HALF_COURT_LENGTH - 0.65;
     targetDepth = Math.min(maxSafeDepth, Math.max(0.75, targetDepth));
 
     return {

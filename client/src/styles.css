@@ -1237,6 +1237,7 @@ body,
 .fpv-overhead-arrow {
   position: absolute;
   top: max(54px, calc(env(safe-area-inset-top) + 46px));
+  left: 50%;
   transform: translateX(-50%);
   z-index: 20;
   pointer-events: none;
@@ -2023,33 +2024,27 @@ body,
   pointer-events: none;
 }
 
-/* M7.8 Symmetric right-thumb arc for 3 serve buttons (eliminates bottom-left hollow gap) */
+/* M9.2 Symmetric bottom-right thumb arc for 3 serve buttons (eliminates top-left hollow gap) */
 .touch-right-grid-serve {
-  display: grid;
-  grid-template-areas:
-    '. top'
-    'left right';
-  grid-template-columns: 66px 66px;
-  grid-template-rows: 66px 66px;
-  gap: 8px 10px;
-  align-items: center;
-  justify-items: center;
+  display: flex;
+  flex-direction: row;
+  align-items: flex-end;
+  justify-content: flex-end;
+  gap: 10px;
   padding-right: 4px;
+  padding-bottom: 4px;
 }
 
 .touch-serve-slot-a {
-  grid-area: top;
-  transform: translate(-18px, 6px);
+  transform: translateY(-28px);
 }
 
 .touch-serve-slot-b {
-  grid-area: left;
-  transform: translate(0, -10px);
+  transform: translateY(-10px);
 }
 
 .touch-serve-slot-c {
-  grid-area: right;
-  transform: translate(0, 2px);
+  transform: translateY(0);
 }
 
 .system-modal-card {
@@ -2965,6 +2960,34 @@ body,
   pointer-events: auto;
 }
 
+.realistic-tv-header {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 2px;
+}
+
+.rtv-game-pill {
+  font-size: 10px;
+  font-weight: 800;
+  padding: 0 5px;
+  border-radius: 3px;
+  background: rgba(56, 189, 248, 0.25);
+  color: #bae6fd;
+  border: 1px solid rgba(56, 189, 248, 0.45);
+}
+
+.rtv-mode-tag {
+  font-size: 9.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+}
+
+.realistic-top-right-actions {
+  z-index: 26;
+}
+
 .realistic-tv-row {
   display: grid;
   grid-template-columns: 8px 46px 18px 24px;
@@ -3004,19 +3027,20 @@ body,
   cursor: pointer;
 }
 
-/* Realistic Mode Ultra-Low Opacity Thin Silhouette Touch Controls */
+/* Realistic Mode High-Legibility Frosted Glass Touch Controls (clear even over bright boards) */
 .touch-realistic-minimal .touch-btn-glass {
-  opacity: 0.28;
-  background: transparent;
-  border: 1.5px solid rgba(248, 250, 252, 0.65);
-  backdrop-filter: none;
-  transition: opacity 0.1s ease;
+  opacity: 0.88;
+  background: rgba(10, 16, 28, 0.48);
+  border: 1.5px solid rgba(248, 250, 252, 0.68);
+  backdrop-filter: blur(6px);
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+  transition: opacity 0.1s ease, background 0.1s ease;
 }
 
 .touch-realistic-minimal .touch-btn-glass:active,
 .touch-realistic-minimal .touch-btn-charging {
-  opacity: 0.92;
-  background: rgba(15, 23, 42, 0.35);
+  opacity: 0.98;
+  background: rgba(15, 23, 42, 0.72);
 }
 
 /* Arcade Dual Energy Gauges & Frost Border */
@@ -3081,6 +3105,13 @@ body,
   cursor: pointer;
 }
 
+.arcade-ult-trigger-btn.is-armed {
+  background: linear-gradient(120deg, #a855f7, #f97316);
+  color: #fffbeb;
+  box-shadow: 0 0 16px rgba(249, 115, 22, 0.85), 0 0 28px rgba(168, 85, 247, 0.55);
+  animation: ultArmedPulse 0.7s ease-in-out infinite alternate;
+}
+
 .touch-ultimate-btn {
   position: relative;
   width: 64px;
@@ -3092,6 +3123,19 @@ body,
   font-weight: 900;
   box-shadow: 0 0 18px rgba(250, 204, 21, 0.75);
   margin-bottom: 8px;
+}
+
+.touch-ultimate-btn.is-armed {
+  border-color: #e9d5ff;
+  background: linear-gradient(135deg, rgba(168, 85, 247, 0.95), rgba(249, 115, 22, 0.95));
+  color: #fffbeb;
+  box-shadow: 0 0 22px rgba(168, 85, 247, 0.9);
+  animation: ultArmedPulse 0.7s ease-in-out infinite alternate;
+}
+
+@keyframes ultArmedPulse {
+  from { transform: scale(1.0); }
+  to { transform: scale(1.06); }
 }
 
 .arcade-frost-border {
