@@ -1,8 +1,13 @@
 import {
   BWF_COURT,
+  getMatchExperienceConfig,
   slotToTeam,
   type AIDifficulty,
+  type ArcadeUltimateId,
+  type ArcadeWeaponId,
+  type ArenaThemeId,
   type FootworkAssistMode,
+  type GamePlayMode,
   type LineJudgeMode,
   type MatchMode,
   type PlayerSlotId,
@@ -46,10 +51,14 @@ import {
 } from './FirstPersonRacketViewmodel.js';
 import { createPlayerAvatar, type PlayerAvatar } from './playerAvatar.js';
 import { loadEquippedRacketId, saveEquippedRacketId } from './ProRacketBuilder.js';
+import { RacketRackProp, type InspectItemKind } from './RacketRackProp.js';
+import { probeAndLoadAthleteGlb } from './RealisticAthleteLoader.js';
 import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
 import { TrailRenderer, type TrailShotTint } from './trailRenderer.js';
 import { shouldShowOverheadNameBadges } from '../utils/hudState.js';
 import { PerfTracker, type PerfMetrics } from '../utils/perfTracker.js';
+
+export type LivingStageMode = 'LOBBY_HOME' | 'LOBBY_WORKSHOP' | 'LOBBY_TOUR' | 'MATCH';
 
 export interface OfflineViewportCallbacks {
   onHUDUpdate: (
@@ -81,11 +90,17 @@ export class OfflineMatchViewport {
   private shuttleVisualScale =
     detectTouchDevice() || (typeof window !== 'undefined' && window.innerWidth <= 960) ? 2.0 : 1.5;
   private paused = false;
+  private disposed = false;
   private uiModalActive = false;
   private needsDeltaReset = false;
   private isTouchMode = detectTouchDevice();
   private readonly fpvRacketViewmodel: FirstPersonRacketViewmodel;
+  private readonly racketRack: RacketRackProp;
+  private stageMode: LivingStageMode = 'MATCH';
+  private playMode: GamePlayMode = 'ARCADE';
+  private lobbyWarmupClock = 0;
   private racketModelId: RacketModelId = loadEquippedRacketId();
+  private equippedArcadeWeaponId: ArcadeWeaponId | null = null;
   private cameraShakeEnabled = loadCameraShakeEnabled();
   private visualHitstopRemainingSec = 0;
   private lastPointPhaseSeen = 'SERVE_READY';
@@ -114,7 +129,7 @@ export class OfflineMatchViewport {
   private fpsWindowStartMs = 0;
   private currentFps = 60;
   private readonly resizeObserver: ResizeObserver;
-  private readonly callbacks: OfflineViewportCallbacks;
+  private callbacks: OfflineViewportCallbacks;
 
   constructor(
     container: HTMLElement,
@@ -176,51 +191,64 @@ export class OfflineMatchViewport {
 
     this.avatars = {
       playerA1: createPlayerAvatar({
-        jerseyColor: 0x1d4ed8,
-        shortsColor: 0x0f172a,
-        accentColor: 0x60a5fa,
+        jerseyColor: 0x1641a6,
+        shortsColor: 0x0b101b,
+        accentColor: 0x1e293b,
         roleTag: '你 A1',
         teamStyle: 'blue',
-        hairStyle: 'short_headband',
-        hairColor: 0x1b2230,
+        hairStyle: 'short_natural',
+        hairColor: 0x16181f,
         skinTone: 0xe6b48c,
+        hasLeftKneeBrace: false,
       }),
       playerA2: createPlayerAvatar({
-        jerseyColor: 0x0369a1,
-        shortsColor: 0x0f172a,
-        accentColor: 0x38bdf8,
+        jerseyColor: 0x0f3b8c,
+        shortsColor: 0x0b101b,
+        accentColor: 0x1e293b,
         roleTag: 'AI隊友 A2',
         teamStyle: 'blue',
         hairStyle: 'short_crop',
-        hairColor: 0x26211e,
+        hairColor: 0x1a1c22,
         skinTone: 0xdeb088,
+        hasLeftKneeBrace: false,
       }),
       playerB1: createPlayerAvatar({
-        jerseyColor: 0xbe123c,
-        shortsColor: 0x1e293b,
-        accentColor: 0xfb7185,
+        jerseyColor: 0xb91c1c,
+        shortsColor: 0x0b101b,
+        accentColor: 0x1e293b,
         roleTag: '對手 B1',
         jerseyNumber: '07',
         teamStyle: 'red',
-        hairStyle: 'ponytail',
-        hairColor: 0x38241c,
+        hairStyle: 'short_natural',
+        hairColor: 0x16181f,
         skinTone: 0xdfa77d,
+        hasLeftKneeBrace: true,
       }),
       playerB2: createPlayerAvatar({
-        jerseyColor: 0xe11d48,
-        shortsColor: 0x1e293b,
-        accentColor: 0xfda4af,
+        jerseyColor: 0x991b1b,
+        shortsColor: 0x0b101b,
+        accentColor: 0x1e293b,
         roleTag: '對手 B2',
         jerseyNumber: '09',
         teamStyle: 'red',
         hairStyle: 'swept_back',
-        hairColor: 0x2a1d17,
+        hairColor: 0x1e1917,
         skinTone: 0xe4b087,
+        hasLeftKneeBrace: true,
       }),
     };
     for (const av of Object.values(this.avatars)) {
       this.scene.add(av.root);
     }
+
+    // M9.1 Non-blocking standard Humanoid .glb hot-swap probe (silent fallback when absent)
+    void probeAndLoadAthleteGlb().then((template) => {
+      if (this.disposed || !template) return;
+      for (const av of Object.values(this.avatars)) {
+        av.attachGlbTemplate?.(template);
+        av.setUseGlbSkin?.(this.playMode === 'REALISTIC');
+      }
+    });
 
     this.aimReticle = new THREE.Group();
     const outerRing = new THREE.Mesh(
@@ -259,6 +287,10 @@ export class OfflineMatchViewport {
     this.shuttleDropRing.rotation.x = -Math.PI / 2;
     this.shuttleDropRing.position.y = 0.005;
     this.scene.add(this.shuttleDropRing);
+
+    // M9 Physical 3D Racket Rack Workshop inside the single persistent scene
+    this.racketRack = new RacketRackProp(this.scene);
+    this.racketRack.root.visible = false;
 
     this.resizeObserver = new ResizeObserver(this.handleViewportResize);
     this.resizeObserver.observe(container);
@@ -325,10 +357,137 @@ export class OfflineMatchViewport {
     this.racketModelId = saveEquippedRacketId(id);
     this.avatars.playerA1.setRacketModel?.(this.racketModelId);
     this.fpvRacketViewmodel.setRacketModel(this.racketModelId);
+    this.match.setEquipment({ racketId: this.racketModelId, applyRacketMods: true });
   }
 
   public getRacketModel(): RacketModelId {
     return this.racketModelId;
+  }
+
+  public setStageMode(mode: LivingStageMode): void {
+    this.stageMode = mode;
+    const inLobby = mode !== 'MATCH';
+    this.racketRack.root.visible = inLobby;
+    if (inLobby) {
+      this.aimReticle.visible = false;
+      this.assistVisuals.hideAll();
+      this.trailRenderer.clearImmediate();
+      this.fpvRacketViewmodel.update(0, {
+        visible: false,
+        isTouchMode: this.isTouchMode,
+        isCharging: false,
+        chargeLevel: 0,
+        swingTimer: 0,
+        isSweetFlash: false,
+        isDeadBallOrModal: true,
+      });
+    } else {
+      const cfg = getMatchExperienceConfig(this.playMode);
+      this.setCameraMode(cfg.defaultCameraMode);
+      this.needsDeltaReset = true;
+    }
+  }
+
+  public getStageMode(): LivingStageMode {
+    return this.stageMode;
+  }
+
+  public setPlayMode(mode: GamePlayMode, themeOverride?: ArenaThemeId): void {
+    this.playMode = mode;
+    const cfg = getMatchExperienceConfig(mode);
+    const preset = GRAPHICS_QUALITY_PRESETS[this.qualityTier];
+
+    this.match.setPlayMode(mode);
+    this.arena.applyTheme(themeOverride ?? cfg.defaultArenaTheme);
+    this.arena.setCrowdWaveAllowed(cfg.crowdWaveEnabled);
+    this.arena.applyQualityPreset(
+      preset.textureAnisotropy,
+      preset.shadowRadius,
+      this.renderer.capabilities.getMaxAnisotropy(),
+      {
+        volumetricLightsEnabled: cfg.volumetricLightsEnabled && preset.volumetricLightsEnabled,
+        cameraFlashesEnabled: cfg.cameraFlashesEnabled && preset.cameraFlashesEnabled,
+      },
+    );
+
+    this.cameraRig.setPlayMode(mode);
+    this.cameraRig.setCameraShakeEnabled(
+      cfg.cameraShakeEnabled && this.cameraShakeEnabled && preset.cameraShakeAllowed,
+    );
+    this.spatialAudio.setAcousticMode(cfg.acousticMode);
+    this.vfxPool.setRealisticMode(!cfg.impactVfxEnabled);
+    this.fpvRacketViewmodel.setTwoHandEnabled(mode === 'REALISTIC');
+    this.shuttleVisualScale =
+      mode === 'REALISTIC' ? 1.15 : this.isTouchMode || this.container.clientWidth <= 960 ? 2.0 : 1.5;
+
+    if (!cfg.groundWireframeEnabled) {
+      this.assistVisuals.setLandingIndicatorStyle('shadow_only');
+      this.aimReticle.visible = false;
+    }
+    if (!cfg.trailEnabled) {
+      this.trailRenderer.clearImmediate();
+    }
+
+    for (const av of Object.values(this.avatars)) {
+      av.setRimLightEnabled?.(cfg.rimLightEnabled);
+      av.setUseGlbSkin?.(mode === 'REALISTIC');
+    }
+
+    const activeWeapon = cfg.specialWeaponsEnabled ? this.equippedArcadeWeaponId : null;
+    this.avatars.playerA1.setArcadeWeapon?.(activeWeapon);
+    this.fpvRacketViewmodel.setArcadeWeapon(activeWeapon);
+  }
+
+  public getPlayMode(): GamePlayMode {
+    return this.playMode;
+  }
+
+  public applyArenaTheme(themeId: ArenaThemeId): void {
+    this.arena.applyTheme(themeId);
+  }
+
+  public setArcadeEquipment(weaponId: ArcadeWeaponId | null, ultimateId: ArcadeUltimateId): void {
+    this.equippedArcadeWeaponId = weaponId;
+    this.match.setEquipment({
+      racketId: this.racketModelId,
+      applyRacketMods: true,
+      arcadeWeaponId: weaponId,
+      ultimateId,
+    });
+    const cfg = getMatchExperienceConfig(this.playMode);
+    const activeWeapon = cfg.specialWeaponsEnabled ? weaponId : null;
+    this.avatars.playerA1.setArcadeWeapon?.(activeWeapon);
+    this.fpvRacketViewmodel.setArcadeWeapon(activeWeapon);
+  }
+
+  public setWorkshopInspectItem(kind: InspectItemKind, id: RacketModelId | ArcadeWeaponId): void {
+    this.racketRack.setInspectedItem(kind, id);
+  }
+
+  public rotateWorkshopInspect(deltaX: number, deltaY: number): void {
+    this.racketRack.rotateBy(deltaX * 0.012, deltaY * 0.008);
+  }
+
+  public playStringPluckPreview(tensionLbs: number): void {
+    this.spatialAudio.setStringTensionLbs(tensionLbs);
+    this.spatialAudio.playStringPluck(tensionLbs);
+    this.racketRack.triggerPluckFlash();
+  }
+
+  public triggerHumanUltimate(): boolean {
+    const ok = this.match.triggerHumanUltimate();
+    if (ok) {
+      this.emitHudNow();
+    }
+    return ok;
+  }
+
+  public getRendererDrawCalls(): number {
+    return this.renderer.info?.render?.calls ?? this.arena.getDrawCallEstimate();
+  }
+
+  public setCallbacks(next: OfflineViewportCallbacks): void {
+    this.callbacks = next;
   }
 
   public setCameraShakeEnabled(enabled: boolean): void {
@@ -546,6 +705,90 @@ export class OfflineMatchViewport {
       return;
     }
 
+    // M9 Living Arena 3D Lobby & One-Shot Workshop/Tour Camera Glides (Zero WebGLRenderer rebuild)
+    if (this.stageMode !== 'MATCH') {
+      this.lobbyWarmupClock += deltaSec;
+      this.racketRack.update(deltaSec);
+      this.arena.updateAtmosphere(deltaSec, { x: 0, y: 0, z: 1.0 });
+      this.aimReticle.visible = false;
+      this.shuttleDropRing.visible = false;
+      this.assistVisuals.hideAll();
+      this.vfxPool.syncMirageShuttles(null, { x: 0, y: 0, z: 1 }, 0, 1);
+
+      // Live athlete warm-up rally on court behind lobby UI
+      const t = this.lobbyWarmupClock;
+      this.avatars.playerA1.root.visible = true;
+      this.avatars.playerB1.root.visible = true;
+      this.avatars.playerA2.root.visible = false;
+      this.avatars.playerB2.root.visible = false;
+      this.avatars.playerA1.setFirstPersonVisibility?.(false);
+      this.avatars.playerA1.setBadgeVisible?.(false);
+      this.avatars.playerB1.setBadgeVisible?.(false);
+
+      const shuttleX = Math.sin(t * 1.4) * 1.1;
+      const shuttleZ = Math.sin(t * 2.1) * 3.8;
+      const shuttleY = 1.65 + Math.abs(Math.cos(t * 2.1)) * 2.2;
+      const sPos = { x: shuttleX, y: shuttleY, z: shuttleZ };
+      this.shuttleMesh.position.set(sPos.x, sPos.y, sPos.z);
+      this.shuttleMesh.scale.setScalar(this.playMode === 'REALISTIC' ? 1.15 : 1.45);
+      applyShuttleOrientation(this.shuttleMesh, { x: 0, y: Math.cos(t * 2.1) * 0.2, z: shuttleZ > 0 ? 1 : -1 }, t * 18);
+
+      this.avatars.playerA1.update(
+        {
+          ...this.match.getHumanPlayer(),
+          position: { x: Math.sin(t * 1.1) * 1.2, y: 0, z: -3.2 + Math.cos(t * 0.8) * 0.6 },
+          velocity: { x: Math.cos(t * 1.1) * 1.3, y: 0, z: -Math.sin(t * 0.8) * 0.5 },
+          isAirborne: false,
+          action: 'normal',
+          swingTimer: Math.sin(t * 2.1) < -0.92 ? 0.14 : 0,
+          isHoldingSwing: false,
+        },
+        deltaSec,
+        { shuttlePos: sPos, roleBadge: 'none' },
+      );
+      this.avatars.playerB1.update(
+        {
+          ...this.match.getAIPlayer(),
+          position: { x: -Math.sin(t * 1.05) * 1.15, y: 0, z: 3.1 - Math.cos(t * 0.75) * 0.55 },
+          velocity: { x: -Math.cos(t * 1.05) * 1.2, y: 0, z: Math.sin(t * 0.75) * 0.5 },
+          isAirborne: false,
+          action: 'normal',
+          swingTimer: Math.sin(t * 2.1) > 0.92 ? 0.14 : 0,
+          isHoldingSwing: false,
+        },
+        deltaSec,
+        { shuttlePos: sPos, roleBadge: 'none' },
+      );
+
+      if (this.stageMode === 'LOBBY_WORKSHOP') {
+        this.cameraRig.applyCinematicPose(
+          { x: -2.4, y: 1.52, z: -1.85 },
+          { x: -4.22, y: 1.22, z: -3.22 },
+          36,
+          deltaSec,
+          0.26,
+        );
+      } else if (this.stageMode === 'LOBBY_TOUR') {
+        this.cameraRig.applyCinematicPose(
+          { x: Math.sin(t * 0.18) * 1.6, y: 9.2, z: -13.6 },
+          { x: 0, y: 0.6, z: 0.8 },
+          50,
+          deltaSec,
+          0.32,
+        );
+      } else {
+        this.cameraRig.applyCinematicPose(
+          { x: 3.8 + Math.sin(t * 0.22) * 0.65, y: 2.35, z: -8.6 },
+          { x: -0.4, y: 1.25, z: 0.8 },
+          46,
+          deltaSec,
+          0.35,
+        );
+      }
+      this.renderer.render(this.scene, this.cameraRig.camera);
+      return;
+    }
+
     this.fpsFrames += 1;
     const fpsElapsed = nowMs - this.fpsWindowStartMs;
     if (fpsElapsed >= 400) {
@@ -584,10 +827,18 @@ export class OfflineMatchViewport {
       { x: _camUp.x, y: _camUp.y, z: _camUp.z },
     );
     const preset = GRAPHICS_QUALITY_PRESETS[this.qualityTier];
+    const modeCfg = getMatchExperienceConfig(this.playMode);
+    const ultEvt = this.match.consumeUltimateActivatedEvent();
+    if (ultEvt && modeCfg.impactVfxEnabled) {
+      this.vfxPool.spawnUltimateBurst(this.match.getShuttle().position, ultEvt.id);
+      void triggerHaptic('heavy');
+    }
     for (const evt of this.match.consumeAudioEvents()) {
       this.spatialAudio.dispatchEvent(evt);
       if (evt.type === 'hit') {
-        this.trailRenderer.notifyStrike();
+        if (modeCfg.trailEnabled) {
+          this.trailRenderer.notifyStrike();
+        }
         const isHeavyAttack =
           evt.quality === 'sweet_spot' &&
           (evt.shotCategory === 'smash' ||
@@ -597,20 +848,22 @@ export class OfflineMatchViewport {
         this.lastHitWasHeavySmash = isHeavyAttack;
         if (isHeavyAttack) {
           void triggerHaptic('heavy');
-          if (preset.vfxEnabled) {
+          if (preset.vfxEnabled && modeCfg.impactVfxEnabled) {
             this.vfxPool.spawnHitPulse(evt.pos, true, false, undefined, true);
           }
-          if (this.cameraShakeEnabled && preset.cameraShakeAllowed) {
+          if (modeCfg.cameraShakeEnabled && this.cameraShakeEnabled && preset.cameraShakeAllowed) {
             this.cameraRig.triggerImpactPunch(evt.shotCategory === 'jump_smash' ? 1.0 : 0.78);
           }
-          // Render-layer-only micro-hitstop (38 ms); 240 Hz physics runs continuously untouched
-          this.visualHitstopRemainingSec = 0.038;
+          if (modeCfg.hitStopEnabled) {
+            // Render-layer-only micro-hitstop (38 ms); 240 Hz physics runs continuously untouched
+            this.visualHitstopRemainingSec = 0.038;
+          }
         } else if (evt.shotCategory === 'net_drop' || evt.shotCategory === 'net_tumble') {
           void triggerHaptic('light');
         } else {
           void triggerHaptic('medium');
         }
-      } else if (evt.type === 'squeak' && preset.vfxEnabled) {
+      } else if (evt.type === 'squeak' && preset.vfxEnabled && modeCfg.impactVfxEnabled) {
         this.vfxPool.spawnShoeScuff(evt.pos, evt.intensity);
         this.vfxPool.spawnFloorDust(evt.pos, 6);
       } else if (evt.type === 'verdict') {
@@ -618,7 +871,7 @@ export class OfflineMatchViewport {
       }
     }
     for (const ripple of this.match.consumeGroundRipples()) {
-      if (preset.vfxEnabled) {
+      if (preset.vfxEnabled && modeCfg.impactVfxEnabled) {
         this.vfxPool.spawnGroundRipple(ripple.pos, ripple.inBounds);
       }
     }
@@ -627,6 +880,7 @@ export class OfflineMatchViewport {
     const hud = this.match.getHUDState();
     this.arena.updateAtmosphere(deltaSec, { x: 0, y: 0, z: hud.windZ });
     if (
+      modeCfg.crowdWaveEnabled &&
       hud.phase !== this.lastPointPhaseSeen &&
       (hud.phase === 'POINT_SCORED' ||
         hud.phase === 'GAME_END_SUMMARY' ||
@@ -675,11 +929,17 @@ export class OfflineMatchViewport {
       this.renderer.render(this.scene, this.cameraRig.camera);
     } else {
       this.hawkEyeVisuals.hide();
-      this.aimReticle.visible = true;
+      this.aimReticle.visible = modeCfg.groundWireframeEnabled;
       this.shuttleDropRing.visible = false;
       this.shuttleMesh.scale.setScalar(this.shuttleVisualScale);
 
       const shuttle = this.match.getShuttle();
+      this.vfxPool.syncMirageShuttles(
+        hud.mirageDecoyPositions ?? null,
+        shuttle.noseAxis,
+        this.match.getAxialSpinAngle(),
+        this.shuttleVisualScale,
+      );
       const roster = this.match.getRosterPlayers();
       const activeSet = new Set(roster.map((r) => r.slot));
 
@@ -735,7 +995,7 @@ export class OfflineMatchViewport {
         [],
         [],
         {
-          showTrail: hud.phase === 'IN_RALLY',
+          showTrail: modeCfg.trailEnabled && hud.phase === 'IN_RALLY',
           showAfterimages: false,
           showHistory: false,
           shuttleScale: this.shuttleVisualScale,
@@ -743,7 +1003,9 @@ export class OfflineMatchViewport {
           trailDensity: preset.trailDensity,
           shotTint,
           isSweetSmash:
-            hud.lastHitFeedback?.quality === 'sweet_spot' && shotTint === 'smash',
+            modeCfg.trailEnabled &&
+            hud.lastHitFeedback?.quality === 'sweet_spot' &&
+            shotTint === 'smash',
         },
         deltaSec,
       );
@@ -772,6 +1034,13 @@ export class OfflineMatchViewport {
         isSweetFlash: false,
         isDeadBallOrModal:
           this.uiModalActive || hud.phase !== 'IN_RALLY' || shuttle.isGrounded,
+        swingStyle:
+          hud.holdShotCategory === 'TRANSITION_NET'
+            ? 'net_touch'
+            : shuttle.position.x * facingSign < -0.35
+              ? 'backhand'
+              : 'forehand',
+        isLowDefense: shuttle.position.y < 1.1 && hud.phase === 'IN_RALLY',
       });
 
       this.cameraRig.updateSmart(deltaSec, {
@@ -798,6 +1067,7 @@ export class OfflineMatchViewport {
   };
 
   public dispose(): void {
+    this.disposed = true;
     cancelAnimationFrame(this.rafId);
     this.resizeObserver.disconnect();
     if (typeof window !== 'undefined') {
@@ -821,6 +1091,7 @@ export class OfflineMatchViewport {
     this.assistVisuals.dispose();
     this.trailRenderer.dispose();
     this.fpvRacketViewmodel.dispose();
+    this.racketRack.dispose();
     this.arena.dispose();
     this.cameraRig.dispose();
     this.renderer.dispose();

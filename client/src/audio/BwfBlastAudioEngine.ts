@@ -1,6 +1,7 @@
 import {
   computeStringTensionModifiers,
   setActiveStringTensionLbs,
+  type GamePlayMode,
   type HitQuality,
   type ShotCategory,
 } from '@aeroshuttle/shared';
@@ -236,6 +237,7 @@ export class BwfBlastAudioEngine {
   public readonly reverbMix = BWF_SUPER1000_REVERB_MIX;
   public readonly reverbHpfHz = BWF_SUPER1000_HPF_HZ;
   public readonly reverbHpfQ = BWF_SUPER1000_HPF_Q;
+  private acousticMode: GamePlayMode = 'ARCADE';
 
   private ctx: AudioContext | null = null;
   private compressor: DynamicsCompressorNode | null = null;
@@ -265,6 +267,69 @@ export class BwfBlastAudioEngine {
 
   public getStringTensionLbs(): number {
     return this.stringTensionLbs;
+  }
+
+  public setAcousticMode(mode: GamePlayMode): void {
+    this.acousticMode = mode;
+    if (this.reverbWetGain) {
+      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.24 : BWF_SUPER1000_REVERB_MIX;
+    }
+    if (this.reverbHpf) {
+      // Strictly preserve 250 Hz high-pass protection in both modes
+      this.reverbHpf.frequency.value = BWF_SUPER1000_HPF_HZ;
+    }
+  }
+
+  public getAcousticMode(): GamePlayMode {
+    return this.acousticMode;
+  }
+
+  /**
+   * Short crisp tension-scaled string-bed pluck sound for Workshop inspection.
+   */
+  public playStringPluck(tensionLbs: number = this.stringTensionLbs): void {
+    const safeLbs = Number.isFinite(tensionLbs) ? Math.max(22, Math.min(34, tensionLbs)) : 26;
+    if (!this.ctx || this.ctx.state !== 'running' || !this.masterGain || !this.noiseBuffer) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const mod = computeStringTensionModifiers(safeLbs);
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    const baseHz = 520 * mod.acousticPitchMult;
+    osc.frequency.setValueAtTime(baseHz, now);
+    osc.frequency.exponentialRampToValueAtTime(baseHz * 0.96, now + 0.14);
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.frequency.value = 1480 * mod.acousticPitchMult;
+    bp.Q.value = 1.6;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.002);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuffer;
+    const ng = this.ctx.createGain();
+    ng.gain.setValueAtTime(0.14, now);
+    ng.gain.exponentialRampToValueAtTime(0.001, now + 0.025);
+
+    osc.connect(g).connect(this.masterGain);
+    noise.connect(bp).connect(ng).connect(this.masterGain);
+    if (this.reverbHpf) {
+      const send = this.ctx.createGain();
+      send.gain.value = 0.14;
+      g.connect(send);
+      send.connect(this.reverbHpf);
+    }
+
+    osc.start(now);
+    osc.stop(now + 0.18);
+    noise.start(now, 0);
+    noise.stop(now + 0.03);
   }
 
   public getStringTensionAudioProfile(): StringTensionAudioProfile {

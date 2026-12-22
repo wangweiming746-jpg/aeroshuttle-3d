@@ -26,6 +26,10 @@ export interface PlayerMoveInput {
   isDeadBall?: boolean;
   /** Simulation time of opponent's most recent shot for Split-Step timing evaluation */
   opponentLastHitTime?: number;
+  /** Optional racket stamina cost multiplier (default 1.0) */
+  staminaCostMult?: number;
+  /** Optional local time scale for Arcade TIME_FREEZE (default 1.0) */
+  timeScale?: number;
 }
 
 export interface PlayerState {
@@ -121,6 +125,16 @@ export function stepPlayerFootwork(
   simTime: number,
   dt: number = FIXED_DT,
 ): PlayerState {
+  const safeTimeScale =
+    input.timeScale !== undefined && Number.isFinite(input.timeScale)
+      ? clamp(input.timeScale, 0.25, 1.0)
+      : 1.0;
+  const effDt = dt * safeTimeScale;
+  const staminaMult =
+    input.staminaCostMult !== undefined && Number.isFinite(input.staminaCostMult)
+      ? clamp(input.staminaCostMult, 0.7, 1.4)
+      : 1.0;
+
   const next: PlayerState = {
     ...player,
     position: clone(player.position),
@@ -132,13 +146,13 @@ export function stepPlayerFootwork(
 
   // Update timers
   if (next.swingCooldown > 0) {
-    next.swingCooldown = Math.max(0, next.swingCooldown - dt);
+    next.swingCooldown = Math.max(0, next.swingCooldown - effDt);
   }
   if (next.swingTimer > 0) {
-    next.swingTimer = Math.max(0, next.swingTimer - dt);
+    next.swingTimer = Math.max(0, next.swingTimer - effDt);
   }
   if (next.splitStepFeedbackTimer > 0) {
-    next.splitStepFeedbackTimer = Math.max(0, next.splitStepFeedbackTimer - dt);
+    next.splitStepFeedbackTimer = Math.max(0, next.splitStepFeedbackTimer - effDt);
     if (next.splitStepFeedbackTimer === 0 && next.splitStepBoostRemaining === 0 && next.splitStepHopRemaining === 0) {
       next.splitStepStatus = 'none';
     }
@@ -156,7 +170,7 @@ export function stepPlayerFootwork(
 
   // Tick recovery frames
   if (next.recoveryRemaining > 0) {
-    next.recoveryRemaining = Math.max(0, next.recoveryRemaining - dt);
+    next.recoveryRemaining = Math.max(0, next.recoveryRemaining - effDt);
     if (next.recoveryRemaining === 0 && !next.isAirborne) {
       next.action = 'normal';
       next.recoveryDuration = 0;
@@ -165,7 +179,7 @@ export function stepPlayerFootwork(
 
   // Tick Split-Step boost window
   if (next.splitStepBoostRemaining > 0) {
-    next.splitStepBoostRemaining = Math.max(0, next.splitStepBoostRemaining - dt);
+    next.splitStepBoostRemaining = Math.max(0, next.splitStepBoostRemaining - effDt);
     if (next.splitStepBoostRemaining === 0 && next.splitStepStatus === 'boost') {
       next.splitStepStatus = 'none';
     }
@@ -187,7 +201,7 @@ export function stepPlayerFootwork(
       next.splitStepFeedbackTimer = 0.65;
       next.velocity.y = 0.95; // brief micro-hop
       next.isAirborne = true;
-      next.burstStamina = Math.max(0, next.burstStamina - (requestedSplitPower < 0.8 ? 3.5 : 6));
+      next.burstStamina = Math.max(0, next.burstStamina - (requestedSplitPower < 0.8 ? 3.5 : 6) * staminaMult);
       next.fatigue = Math.min(100, next.fatigue + 0.15);
     } else if (
       requestedSplitPower > (next.splitStepBoostStrength ?? 1.0) + 0.05 &&
@@ -204,7 +218,7 @@ export function stepPlayerFootwork(
 
   // Resolve Split-Step hop landing
   if (next.splitStepHopRemaining > 0) {
-    next.splitStepHopRemaining = Math.max(0, next.splitStepHopRemaining - dt);
+    next.splitStepHopRemaining = Math.max(0, next.splitStepHopRemaining - effDt);
     if (next.splitStepHopRemaining === 0) {
       let timedWell = true;
       if (input.opponentLastHitTime !== undefined) {
@@ -239,7 +253,7 @@ export function stepPlayerFootwork(
       next.action = 'dive';
       next.recoveryRemaining = DIVE_RECOVERY_SEC;
       next.recoveryDuration = DIVE_RECOVERY_SEC;
-      next.burstStamina = Math.max(0, next.burstStamina - 30);
+      next.burstStamina = Math.max(0, next.burstStamina - 30 * staminaMult);
       next.fatigue = Math.min(100, next.fatigue + 1.8);
     } else if (input.lungePressed && hasMoveInput && next.burstStamina >= 10) {
       const lungeSpeed = 6.8 * (1 - next.fatigue * 0.002);
@@ -248,7 +262,7 @@ export function stepPlayerFootwork(
       next.action = 'lunge';
       next.recoveryRemaining = LUNGE_RECOVERY_SEC;
       next.recoveryDuration = LUNGE_RECOVERY_SEC;
-      next.burstStamina = Math.max(0, next.burstStamina - 18);
+      next.burstStamina = Math.max(0, next.burstStamina - 18 * staminaMult);
       next.fatigue = Math.min(100, next.fatigue + 0.9);
     } else if (input.jumpPressed && next.burstStamina >= 12) {
       const staminaFactor = 0.72 + 0.28 * (next.burstStamina / 100);
@@ -256,7 +270,7 @@ export function stepPlayerFootwork(
       next.velocity.y = JUMP_BASE_VY * staminaFactor * fatigueFactor;
       next.isAirborne = true;
       next.action = 'jump';
-      next.burstStamina = Math.max(0, next.burstStamina - 22);
+      next.burstStamina = Math.max(0, next.burstStamina - 22 * staminaMult);
       next.fatigue = Math.min(100, next.fatigue + 1.2);
     }
   }
@@ -288,7 +302,7 @@ export function stepPlayerFootwork(
     const dvx = targetVx - next.velocity.x;
     const dvz = targetVz - next.velocity.z;
     const dvMag = Math.hypot(dvx, dvz);
-    const maxStep = accel * dt;
+    const maxStep = accel * effDt;
     if (dvMag <= maxStep) {
       next.velocity.x = targetVx;
       next.velocity.z = targetVz;
@@ -300,7 +314,7 @@ export function stepPlayerFootwork(
     // Ground friction / braking inertia
     const horizSpeed = Math.hypot(next.velocity.x, next.velocity.z);
     const brakeRate = next.action === 'dive' ? 7.5 : GROUND_BRAKE;
-    const drop = brakeRate * dt;
+    const drop = brakeRate * effDt;
     if (horizSpeed <= drop) {
       next.velocity.x = 0;
       next.velocity.z = 0;
@@ -313,8 +327,8 @@ export function stepPlayerFootwork(
 
   // Vertical integration (Jump / Split-Step Hop / Dive)
   if (next.isAirborne || next.position.y > 0) {
-    next.position.y += next.velocity.y * dt;
-    next.velocity.y -= GRAVITY_MAGNITUDE * dt;
+    next.position.y += next.velocity.y * effDt;
+    next.velocity.y -= GRAVITY_MAGNITUDE * effDt;
     if (next.position.y <= 0) {
       next.position.y = 0;
       next.velocity.y = 0;
@@ -330,26 +344,26 @@ export function stepPlayerFootwork(
   }
 
   // Horizontal integration & half-court boundaries (enforce >= 0.42 m net clearance)
-  next.position.x = clamp(next.position.x + next.velocity.x * dt, -3.75, 3.75);
+  next.position.x = clamp(next.position.x + next.velocity.x * effDt, -3.75, 3.75);
   const minZ = next.side === -1 ? -7.4 : 0.42;
   const maxZ = next.side === -1 ? -0.42 : 7.4;
-  next.position.z = clamp(next.position.z + next.velocity.z * dt, minZ, maxZ);
+  next.position.z = clamp(next.position.z + next.velocity.z * effDt, minZ, maxZ);
 
   // Dual-layer Stamina update
   const currentHorizSpeed = Math.hypot(next.velocity.x, next.velocity.z);
   const nowInRecovery = next.recoveryRemaining > 0;
   if (input.isDeadBall) {
-    next.burstStamina = Math.min(100, next.burstStamina + 48 * dt);
+    next.burstStamina = Math.min(100, next.burstStamina + 48 * effDt);
   } else if (nowInRecovery) {
     // Pause burst stamina regeneration while actively recovering from Lunge / Dive
   } else if (currentHorizSpeed > 4.4) {
-    next.burstStamina = Math.max(0, next.burstStamina - 7.0 * dt);
-    next.fatigue = Math.min(100, next.fatigue + 0.35 * dt);
+    next.burstStamina = Math.max(0, next.burstStamina - 7.0 * staminaMult * effDt);
+    next.fatigue = Math.min(100, next.fatigue + 0.35 * effDt);
   } else if (currentHorizSpeed > 1.2) {
-    next.burstStamina = Math.min(100, next.burstStamina + 6.0 * dt);
-    next.fatigue = Math.min(100, next.fatigue + 0.12 * dt);
+    next.burstStamina = Math.min(100, next.burstStamina + 6.0 * effDt);
+    next.fatigue = Math.min(100, next.fatigue + 0.12 * effDt);
   } else {
-    next.burstStamina = Math.min(100, next.burstStamina + 20.0 * dt);
+    next.burstStamina = Math.min(100, next.burstStamina + 20.0 * effDt);
   }
 
   return next;

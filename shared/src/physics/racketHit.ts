@@ -1,4 +1,5 @@
 import { computeStringTensionModifiers, getActiveBalanceConfig } from '../config/gameBalanceConfig.js';
+import type { RacketPhysicsModifiers } from '../config/racketCatalog.js';
 import { BWF_COURT } from '../rules/bwfConstants.js';
 import { getNetTopHeight, type MatchMode } from '../rules/courtGeometry.js';
 import {
@@ -103,6 +104,8 @@ export interface HitParameters {
   minNetClearanceOverride?: number;
   /** Optional override (used by AI below 1.75 m) to forbid overhead smash and stay Drive */
   disableOverheadSmash?: boolean;
+  /** Optional racket equipment physics modifiers (defaults to neutral 1.0 when omitted) */
+  racketModifiers?: RacketPhysicsModifiers;
   /** Optional RNG for realistic execution dispersion & net-tape risk sampling */
   rng?: () => number;
 }
@@ -306,7 +309,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
 
   const cfg = getActiveBalanceConfig();
   const tensionMod = computeStringTensionModifiers(cfg.shotBalance.stringTensionLbs);
-  const baseQuality = classifyHitQuality(sweetSpotOffset, tensionMod.sweetSpotToleranceScale);
+  const racketMod = params.racketModifiers;
+  const effectiveSweetScale =
+    tensionMod.sweetSpotToleranceScale * (racketMod ? clamp(racketMod.sweetSpotScale, 0.75, 1.25) : 1.0);
+  const baseQuality = classifyHitQuality(sweetSpotOffset, effectiveSweetScale);
   const rawContactPos = shuttle.position;
   const forwardZ: 1 | -1 = player.side === 1 ? -1 : 1;
   const netTopHere = getNetTopHeight(rawContactPos.x);
@@ -1065,8 +1071,12 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   }
 
   // Construct horizontal unit direction + minor off-center / frame deflection
-  const cosD = Math.cos(deflectionRad);
-  const sinD = Math.sin(deflectionRad);
+  const effectiveDeflectionRad =
+    racketMod && quality === 'off_center'
+      ? deflectionRad * clamp(racketMod.offCenterDispersionMult, 0.75, 1.35)
+      : deflectionRad;
+  const cosD = Math.cos(effectiveDeflectionRad);
+  const sinD = Math.sin(effectiveDeflectionRad);
   const deflectedHoriz: Vec3 = {
     x: finalSolveDirX * cosD - finalSolveDirZ * sinD,
     y: 0,
@@ -1122,6 +1132,10 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     y: Math.sin(elevRad),
     z: deflectedHoriz.z * Math.cos(elevRad),
   });
+
+  if (racketMod && Number.isFinite(racketMod.speedMult)) {
+    launchSpeed = Math.max(8, Math.min(125, launchSpeed * clamp(racketMod.speedMult, 0.82, 1.15)));
+  }
 
   const launchVelocity = scale(launchDir, launchSpeed);
 

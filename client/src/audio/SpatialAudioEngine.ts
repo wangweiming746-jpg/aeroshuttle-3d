@@ -1,4 +1,4 @@
-import type { HitQuality, ShotCategory, Vec3 } from '@aeroshuttle/shared';
+import type { GamePlayMode, HitQuality, ShotCategory, Vec3 } from '@aeroshuttle/shared';
 import { BwfBlastAudioEngine } from './BwfBlastAudioEngine.js';
 
 export type SpatialAudioEvent =
@@ -235,6 +235,7 @@ export class SpatialAudioEngine {
   private noiseBuffer: AudioBuffer | null = null;
   private volume = 0.75;
   private muted = false;
+  private acousticMode: GamePlayMode = 'ARCADE';
   private lastSqueakTimeMs = 0;
   private listenerPos: Vec3 = { x: 0, y: 1.65, z: -6.5 };
   public readonly bwfEngine = new BwfBlastAudioEngine();
@@ -361,6 +362,23 @@ export class SpatialAudioEngine {
 
   public getStringTensionLbs(): number {
     return this.bwfEngine.getStringTensionLbs();
+  }
+
+  public setAcousticMode(mode: GamePlayMode): void {
+    this.acousticMode = mode;
+    this.bwfEngine.setAcousticMode(mode);
+    if (this.reverbWetGain) {
+      this.reverbWetGain.gain.value = mode === 'REALISTIC' ? 0.24 : this.bwfEngine.reverbMix;
+    }
+  }
+
+  public getAcousticMode(): GamePlayMode {
+    return this.acousticMode;
+  }
+
+  public playStringPluck(tensionLbs?: number): void {
+    this.unlock();
+    this.bwfEngine.playStringPluck(tensionLbs);
   }
 
   public updateListener(pos: Vec3, forward: Vec3, up: Vec3): void {
@@ -507,33 +525,52 @@ export class SpatialAudioEngine {
       return;
     }
     const nowMs = performance.now();
-    if (nowMs - this.lastSqueakTimeMs < 220) {
+    const cooldownMs = this.acousticMode === 'REALISTIC' ? 160 : 220;
+    if (nowMs - this.lastSqueakTimeMs < cooldownMs) {
       return;
     }
     this.lastSqueakTimeMs = nowMs;
 
-    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z }, 0.06);
+    const revSend = this.acousticMode === 'REALISTIC' ? 0.14 : 0.06;
+    const panner = this.createHrtfPanner({ x: pos.x, y: 0.05, z: pos.z }, revSend);
     if (!panner) return;
 
     const now = this.ctx.currentTime;
-    // Short damped filtered-noise PU sole chirp (no piercing sine oscillator / high-Q whistle)
+    const isReal = this.acousticMode === 'REALISTIC';
+    const clampedInt = Math.max(0.2, Math.min(1.0, intensity));
+
+    // Layer 1: Primary PU court sole friction chirp
     const noise = this.ctx.createBufferSource();
     noise.buffer = this.noiseBuffer;
-
     const bp = this.ctx.createBiquadFilter();
     bp.type = 'bandpass';
-    bp.frequency.setValueAtTime(2300, now);
-    bp.Q.value = 2.2;
-
+    bp.frequency.setValueAtTime(2150 + clampedInt * 650, now);
+    bp.Q.value = isReal ? 2.8 : 2.2;
     const gain = this.ctx.createGain();
-    const peak = Math.max(0.03, Math.min(0.1, intensity * 0.095));
+    const peak = Math.max(0.03, Math.min(isReal ? 0.14 : 0.1, clampedInt * (isReal ? 0.13 : 0.095)));
     gain.gain.setValueAtTime(0.001, now);
-    gain.gain.linearRampToValueAtTime(peak, now + 0.006);
-    gain.gain.exponentialRampToValueAtTime(0.0008, now + 0.045);
-
+    gain.gain.linearRampToValueAtTime(peak, now + 0.005);
+    gain.gain.exponentialRampToValueAtTime(0.0008, now + (isReal ? 0.065 : 0.045));
     noise.connect(bp).connect(gain).connect(panner);
     noise.start(now, Math.random() * 0.08);
-    noise.stop(now + 0.052);
+    noise.stop(now + (isReal ? 0.072 : 0.052));
+
+    // Layer 2 (REALISTIC): subtle secondary rubber chirp for authentic arena squeak
+    if (isReal && clampedInt > 0.45) {
+      const noise2 = this.ctx.createBufferSource();
+      noise2.buffer = this.noiseBuffer;
+      const bp2 = this.ctx.createBiquadFilter();
+      bp2.type = 'bandpass';
+      bp2.frequency.setValueAtTime(3550 + clampedInt * 480, now + 0.048);
+      bp2.Q.value = 3.0;
+      const g2 = this.ctx.createGain();
+      g2.gain.setValueAtTime(0.001, now + 0.048);
+      g2.gain.linearRampToValueAtTime(peak * 0.55, now + 0.054);
+      g2.gain.exponentialRampToValueAtTime(0.0008, now + 0.105);
+      noise2.connect(bp2).connect(g2).connect(panner);
+      noise2.start(now + 0.048, Math.random() * 0.08);
+      noise2.stop(now + 0.112);
+    }
   }
 
   /**

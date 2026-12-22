@@ -1,11 +1,24 @@
-import type { AiDifficulty, MatchMode } from '@aeroshuttle/shared';
-import { useEffect, useState } from 'react';
+import {
+  RedeemCodeVerifier,
+  type AiDifficulty,
+  type GamePlayMode,
+  type MatchMode,
+  type PlayerProfile,
+} from '@aeroshuttle/shared';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { OrientationGuard } from './components/OrientationGuard.js';
-import { enterFullscreenLandscape, onHardwareBackButton } from './platform/NativeBridge.js';
-import { loadAiDifficulty, saveAiDifficulty } from './utils/aiDifficultyStorage.js';
 import { getDefaultServerUrl } from './net/networkTransport.js';
+import { enterFullscreenLandscape, onHardwareBackButton } from './platform/NativeBridge.js';
+import { LocalProfileRepository, ProfileService } from './profile/LocalProfileRepository.js';
+import { MockLocalStoreAdapter, MockRewardedAdAdapter } from './profile/MockAdapters.js';
+import { OfflineMatchViewport } from './scene/OfflineMatchViewport.js';
+import { loadAiDifficulty, saveAiDifficulty } from './utils/aiDifficultyStorage.js';
 import { loadReconnectSession, parseRoomCodeFromSearch } from './utils/roomInvite.js';
-import { LobbyView, type OnlineLaunchIntent } from './views/LobbyView.js';
+import {
+  LobbyView,
+  type OfflineLaunchConfig,
+  type OnlineLaunchIntent,
+} from './views/LobbyView.js';
 import { OfflineMatchView } from './views/OfflineMatchView.js';
 import { OnlineMatchView } from './views/OnlineMatchView.js';
 import { SandboxView } from './views/SandboxView.js';
@@ -16,6 +29,21 @@ export function App() {
   const [route, setRoute] = useState<ActiveRoute>('lobby');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
   const [offlineAiDifficulty, setOfflineAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
+  const [offlinePlayMode, setOfflinePlayMode] = useState<GamePlayMode>('REALISTIC');
+  const [offlineLaunchCfg, setOfflineLaunchCfg] = useState<OfflineLaunchConfig | null>(null);
+
+  const profileService = useMemo(
+    () =>
+      new ProfileService(
+        new LocalProfileRepository(),
+        new MockLocalStoreAdapter(),
+        new MockRewardedAdAdapter({ durationSec: 3, tickDelayMs: 1000 }),
+      ),
+    [],
+  );
+  const redeemVerifier = useMemo(() => new RedeemCodeVerifier(), []);
+  const [profile, setProfile] = useState<PlayerProfile>(() => profileService.getProfile());
+
   const [initialInviteCode] = useState<string | null>(() =>
     typeof window !== 'undefined' ? parseRoomCodeFromSearch(window.location.search) : null,
   );
@@ -23,6 +51,11 @@ export function App() {
   const [onlineIntent, setOnlineIntent] = useState<OnlineLaunchIntent | null>(null);
   const [confirmExitOpen, setConfirmExitOpen] = useState<boolean>(false);
   const [splashVisible, setSplashVisible] = useState<boolean>(true);
+
+  // Single persistent WebGLRenderer host shared across Living Arena Lobby & Offline Match
+  const stageHostRef = useRef<HTMLDivElement | null>(null);
+  const [sharedViewport, setSharedViewport] = useState<OfflineMatchViewport | null>(null);
+  const usesLivingStage = route === 'lobby' || route === 'offline';
 
   useEffect(() => {
     void enterFullscreenLandscape();
@@ -33,6 +66,57 @@ export function App() {
     return () => {
       clearTimeout(timer);
       unsub();
+    };
+  }, []);
+
+  useEffect(() => {
+    const host = stageHostRef.current;
+    if (!usesLivingStage) {
+      if (sharedViewport) {
+        sharedViewport.dispose();
+        setSharedViewport(null);
+      }
+      return;
+    }
+    if (!host || sharedViewport) {
+      return;
+    }
+    try {
+      const vp = new OfflineMatchViewport(host, { onHUDUpdate: () => {} }, 'singles');
+      vp.setRacketModel(profile.equippedRacketId);
+      vp.setStringTensionLbs(profile.stringTensionLbs);
+      vp.setArcadeEquipment(profile.equippedArcadeWeaponId, profile.equippedUltimateId);
+      vp.setPlayMode(profile.preferredPlayMode);
+      vp.setStageMode('LOBBY_HOME');
+      setSharedViewport(vp);
+    } catch {
+      // Headless / WebGL-unavailable environment fallback
+      setSharedViewport(null);
+    }
+  }, [usesLivingStage]);
+
+  useEffect(() => {
+    if (!sharedViewport) return;
+    if (route === 'lobby') {
+      sharedViewport.setPaused(false);
+      sharedViewport.setStageMode('LOBBY_HOME');
+      sharedViewport.setCallbacks({ onHUDUpdate: () => {} });
+    }
+  }, [route, sharedViewport]);
+
+  const handleProfileChange = (next: PlayerProfile) => {
+    setProfile(next);
+    setOfflinePlayMode(next.preferredPlayMode);
+    if (sharedViewport) {
+      sharedViewport.setRacketModel(next.equippedRacketId);
+      sharedViewport.setStringTensionLbs(next.stringTensionLbs);
+      sharedViewport.setArcadeEquipment(next.equippedArcadeWeaponId, next.equippedUltimateId);
+    }
+  };
+
+  useEffect(() => {
+    return () => {
+      sharedViewport?.dispose();
     };
   }, []);
 
@@ -66,59 +150,82 @@ export function App() {
     </div>
   ) : null;
 
-  let content = (
-    <LobbyView
-      initialRoomCode={initialInviteCode}
-      reconnectCandidate={
-        reconnectHint
-          ? {
-              roomCode: reconnectHint.roomCode,
-              playerName: reconnectHint.playerName,
-              serverUrl: reconnectHint.serverUrl || getDefaultServerUrl(),
-              reconnectToken: reconnectHint.reconnectToken,
-            }
-          : null
-      }
-      onEnterOffline={(mMode, aiDiff) => {
-        setOfflineMatchMode(mMode);
-        setOfflineAiDifficulty(aiDiff);
-        saveAiDifficulty(aiDiff);
-        setRoute('offline');
-      }}
-      onEnterSandbox={() => setRoute('sandbox')}
-      onEnterOnline={(intent) => {
-        setOnlineIntent(intent);
-        setRoute('online');
-      }}
-    />
-  );
-
-  if (route === 'offline') {
-    content = (
-      <OfflineMatchView
-        initialMatchMode={offlineMatchMode}
-        initialAiDifficulty={offlineAiDifficulty}
-        onSwitchMode={(next) => setRoute(next === 'sandbox' ? 'sandbox' : 'lobby')}
-      />
-    );
-  } else if (route === 'sandbox') {
-    content = (
-      <SandboxView
-        onSwitchMode={(next) => setRoute(next === 'match' ? 'offline' : 'lobby')}
-      />
-    );
-  } else if (route === 'online' && onlineIntent) {
-    content = (
-      <OnlineMatchView
-        launchIntent={onlineIntent}
-        onExitToLobby={() => setRoute('lobby')}
-      />
-    );
-  }
-
   return (
     <>
-      {content}
+      {/* Persistent Living Arena 3D Canvas (zero WebGLRenderer rebuild between Lobby/Workshop/Tour/Match) */}
+      {usesLivingStage && (
+        <div
+          ref={stageHostRef}
+          className="living-stage-canvas-host"
+          aria-hidden="true"
+        />
+      )}
+
+      {route === 'lobby' && (
+        <LobbyView
+          profileService={profileService}
+          redeemVerifier={redeemVerifier}
+          profile={profile}
+          onProfileChange={handleProfileChange}
+          initialRoomCode={initialInviteCode}
+          reconnectCandidate={
+            reconnectHint
+              ? {
+                  roomCode: reconnectHint.roomCode,
+                  playerName: reconnectHint.playerName,
+                  serverUrl: reconnectHint.serverUrl || getDefaultServerUrl(),
+                  reconnectToken: reconnectHint.reconnectToken,
+                }
+              : null
+          }
+          onStageModeChange={(m) => sharedViewport?.setStageMode(m)}
+          onPreviewArenaTheme={(t) => sharedViewport?.applyArenaTheme(t)}
+          onInspectWorkshopItem={(kind, id) => sharedViewport?.setWorkshopInspectItem(kind, id)}
+          onRotateWorkshopInspect={(dx, dy) => sharedViewport?.rotateWorkshopInspect(dx, dy)}
+          onPluckTensionPreview={(lbs) => sharedViewport?.playStringPluckPreview(lbs)}
+          onEnterOffline={(mMode, aiDiff, extra) => {
+            setOfflineMatchMode(mMode);
+            setOfflineAiDifficulty(aiDiff);
+            setOfflinePlayMode(extra?.playMode ?? profile.preferredPlayMode);
+            setOfflineLaunchCfg(extra ?? null);
+            saveAiDifficulty(aiDiff);
+            setRoute('offline');
+          }}
+          onEnterSandbox={() => setRoute('sandbox')}
+          onEnterOnline={(intent) => {
+            setOnlineIntent(intent);
+            setRoute('online');
+          }}
+        />
+      )}
+
+      {route === 'offline' && (
+        <OfflineMatchView
+          initialMatchMode={offlineMatchMode}
+          initialAiDifficulty={offlineAiDifficulty}
+          initialPlayMode={offlinePlayMode}
+          sharedViewport={sharedViewport}
+          tourStop={offlineLaunchCfg?.tourStop ?? null}
+          careerStage={offlineLaunchCfg?.careerStage ?? null}
+          profileService={profileService}
+          onProfileChange={handleProfileChange}
+          onSwitchMode={(next) => setRoute(next === 'sandbox' ? 'sandbox' : 'lobby')}
+        />
+      )}
+
+      {route === 'sandbox' && (
+        <SandboxView
+          onSwitchMode={(next) => setRoute(next === 'match' ? 'offline' : 'lobby')}
+        />
+      )}
+
+      {route === 'online' && onlineIntent && (
+        <OnlineMatchView
+          launchIntent={onlineIntent}
+          onExitToLobby={() => setRoute('lobby')}
+        />
+      )}
+
       <OrientationGuard />
       {exitOverlay}
       {splashVisible && (

@@ -1,4 +1,4 @@
-import type { Vec3 } from '@aeroshuttle/shared';
+import type { GamePlayMode, Vec3 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
 import { OrbitControls } from 'three/examples/jsm/controls/OrbitControls.js';
 import type { CameraMode } from '../sandbox/launcherConfig.js';
@@ -232,6 +232,7 @@ export class CameraRig {
   private wasExternalControl = false;
   private inspectInitialized = false;
   private mobileMode = false;
+  private playMode: GamePlayMode = 'ARCADE';
   private viewportWidth = 1280;
   private cameraShakeEnabled = loadCameraShakeEnabled();
   private impactPunchFovDeg = 0;
@@ -285,6 +286,42 @@ export class CameraRig {
 
   public setMobileMode(enabled: boolean): void {
     this.mobileMode = enabled;
+  }
+
+  public setPlayMode(mode: GamePlayMode): void {
+    this.playMode = mode;
+    if (mode === 'REALISTIC') {
+      this.impactPunchFovDeg = 0;
+      this.impactShakeAmpM = 0;
+    }
+  }
+
+  public getPlayMode(): GamePlayMode {
+    return this.playMode;
+  }
+
+  public applyCinematicPose(
+    pos: Vec3,
+    lookAt: Vec3,
+    fovDeg: number,
+    dt: number,
+    smoothTime = 0.28,
+  ): void {
+    const safeDt = clamp(dt, 1 / 240, 0.08);
+    this.targetPos.set(pos.x, pos.y, pos.z);
+    this.targetLookAt.set(lookAt.x, lookAt.y, lookAt.z);
+    smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, smoothTime, safeDt);
+    smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, smoothTime, safeDt);
+    this.camera.fov = clamp(
+      smoothDampScalar(this.camera.fov, fovDeg, this.fovVel, smoothTime, safeDt),
+      32,
+      72,
+    );
+    this.camera.up.set(0, 1, 0);
+    this.camera.lookAt(this.lookAtTarget);
+    lockCameraHorizonZeroRoll(this.camera);
+    this.camera.updateProjectionMatrix();
+    this.camera.updateMatrixWorld();
   }
 
   public setCameraShakeEnabled(enabled: boolean): void {
@@ -485,8 +522,9 @@ export class CameraRig {
       this.targetPos.set(eyeX, eyeY, eyeZ);
 
       // Smooth yaw toward court centerline with gentle aim/shuttle lead;
-      // hard-clamp FPV pitch within [-14°, +20°] (+17° mobile 54° FOV) so net & far court stay grounded
-      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
+      // REALISTIC theater FPV tracks high lobs smoothly up to +48°; ARCADE preserves <= +20° (+17° mobile)
+      const fpvMaxPitch =
+        this.playMode === 'REALISTIC' ? 48 : this.isMobileLandscapeFraming() ? 17 : 20;
       const fpvFov = this.isMobileLandscapeFraming() ? 54 : 60;
       const lookZ = eyeZ + 5.6 * s;
       const rawLeadX = ((aimTarget?.x ?? 0) * 0.35 + shuttlePos.x * 0.65) - eyeX;
@@ -495,8 +533,8 @@ export class CameraRig {
 
       const horizDist = Math.max(0.8, Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ));
       const desiredPitchDeg =
-        Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5
-          ? -6
+        isDeadBall || (Math.hypot(shuttlePos.x - eyeX, shuttlePos.z - eyeZ) < 0.7 && shuttlePos.y < 1.5)
+          ? -2
           : clamp(
               THREE.MathUtils.radToDeg(Math.atan2(shuttlePos.y - eyeY, horizDist)),
               -14,
@@ -800,16 +838,25 @@ export class CameraRig {
 
     if (this.mode === 'first_person') {
       const fpvBaseFov = this.isMobileLandscapeFraming() ? 54 : 60;
-      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
+      const fpvMaxPitch =
+        this.playMode === 'REALISTIC' ? 48 : this.isMobileLandscapeFraming() ? 17 : 20;
       smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, 0.075, dt);
       if (this.facingSign === 1) {
         this.camera.position.z = Math.min(-0.42, this.camera.position.z);
       } else {
         this.camera.position.z = Math.max(0.42, this.camera.position.z);
       }
-      smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, isClimbing ? 0.08 : 0.14, dt);
+      const lookSmoothTau =
+        this.playMode === 'REALISTIC'
+          ? isDeadBall || shuttlePos.y < 2.2
+            ? 0.048
+            : 0.085
+          : isClimbing
+            ? 0.08
+            : 0.14;
+      smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, lookSmoothTau, dt);
 
-      // Post-smooth hard clamp on pitch in [-14°, +20°] (+17° mobile) to prevent transient skyward flip
+      // Post-smooth hard clamp on pitch (<= +48° in REALISTIC, <= +20° / +17° mobile in ARCADE)
       _nextDir.subVectors(this.lookAtTarget, this.camera.position);
       const lookDist = Math.max(0.5, _nextDir.length());
       _nextDir.divideScalar(lookDist);

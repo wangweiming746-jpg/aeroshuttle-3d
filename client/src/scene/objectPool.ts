@@ -1,5 +1,10 @@
-import type { Vec3 } from '@aeroshuttle/shared';
+import {
+  getArcadeUltimateSpec,
+  type ArcadeUltimateId,
+  type Vec3,
+} from '@aeroshuttle/shared';
 import * as THREE from 'three';
+import { applyShuttleOrientation, createShuttlecockGroup } from './ShuttlecockMesh.js';
 
 /**
  * Traverses any Three.js Object3D subtree and disposes all geometries, materials, and textures.
@@ -144,6 +149,8 @@ export class ImpactVfxPool {
   private readonly ripplePool: ObjectPool<RingVfxSlot>;
   private readonly starburstPool: ObjectPool<StarburstSlot>;
   private readonly dustPool: ObjectPool<DustSlot>;
+  private readonly mirageShuttles: [THREE.Group, THREE.Group];
+  private realisticMode = false;
 
   constructor(scene: THREE.Scene) {
     this.impactPool = new ObjectPool<RingVfxSlot>(IMPACT_POOL_CAP, () => {
@@ -237,7 +244,89 @@ export class ImpactVfxPool {
       return { mesh, mat, vel: new THREE.Vector3(), ageSec: 0, durationSec: 0.38 };
     });
 
+    const mirageA = createShuttlecockGroup({ ghost: true, opacity: 0.72 });
+    const mirageB = createShuttlecockGroup({ ghost: true, opacity: 0.72 });
+    mirageA.traverse((obj) => { obj.visible = false; });
+    mirageB.traverse((obj) => { obj.visible = false; });
+    this.mirageShuttles = [mirageA, mirageB];
+    this.root.add(mirageA, mirageB);
+
     scene.add(this.root);
+  }
+
+  public setRealisticMode(enabled: boolean): void {
+    this.realisticMode = enabled;
+    if (enabled) {
+      this.impactPool.forAll((item, slot) => {
+        item.mesh.visible = false;
+        this.impactPool.release(slot);
+      });
+      this.starburstPool.forAll((item, slot) => {
+        item.barA.visible = false;
+        item.barB.visible = false;
+        item.group.visible = false;
+        this.starburstPool.release(slot);
+      });
+      this.sparkPool.forAll((item, slot) => {
+        item.mesh.visible = false;
+        this.sparkPool.release(slot);
+      });
+      this.mirageShuttles[0].traverse((obj) => { obj.visible = false; });
+      this.mirageShuttles[1].traverse((obj) => { obj.visible = false; });
+    }
+  }
+
+  public isRealisticMode(): boolean {
+    return this.realisticMode;
+  }
+
+  public syncMirageShuttles(
+    positions: [Vec3, Vec3] | null,
+    noseAxis: Vec3,
+    spinAngle: number,
+    scale: number,
+  ): void {
+    if (!positions || this.realisticMode) {
+      this.mirageShuttles[0].traverse((obj) => { obj.visible = false; });
+      this.mirageShuttles[1].traverse((obj) => { obj.visible = false; });
+      return;
+    }
+    for (let i = 0; i < 2; i++) {
+      const m = this.mirageShuttles[i];
+      const p = positions[i];
+      m.position.set(p.x, p.y, p.z);
+      m.scale.setScalar(scale);
+      applyShuttleOrientation(m, noseAxis, spinAngle);
+      m.traverse((obj) => { obj.visible = true; });
+    }
+  }
+
+  public spawnUltimateBurst(pos: Vec3, ultimateId: ArcadeUltimateId): void {
+    if (this.realisticMode) return;
+    const spec = getArcadeUltimateSpec(ultimateId);
+    const { item: ring } = this.impactPool.acquire();
+    ring.ageSec = 0;
+    ring.durationSec = 0.42;
+    ring.startScale = 0.5;
+    ring.endScale = 4.2;
+    ring.mat.color.setHex(spec.accentColor);
+    ring.mat.opacity = 0.92;
+    ring.mesh.position.set(pos.x, Math.max(0.25, pos.y), pos.z);
+    ring.mesh.scale.setScalar(ring.startScale);
+    ring.mesh.visible = true;
+
+    for (let i = 0; i < 8; i++) {
+      const { item: sp } = this.sparkPool.acquire();
+      const angle = (i / 8) * Math.PI * 2;
+      sp.ageSec = 0;
+      sp.durationSec = 0.34;
+      sp.mat.color.setHex(spec.accentColor);
+      sp.mat.opacity = 0.95;
+      sp.mesh.position.set(pos.x, Math.max(0.3, pos.y), pos.z);
+      sp.mesh.scale.setScalar(1.25);
+      sp.vel.set(Math.cos(angle) * 3.4, Math.sin(angle) * 2.5 + 1.1, Math.sin(angle * 2) * 1.4);
+      sp.mesh.visible = true;
+    }
   }
 
   public spawnHitPulse(
@@ -247,6 +336,9 @@ export class ImpactVfxPool {
     _swingNormal?: Vec3,
     isHeavySmash = false,
   ): void {
+    if (this.realisticMode) {
+      return;
+    }
     // M8 Pro-Tour Kinetic Realism: calm rallies stay clean; sweet-spot heavy smashes fire crisp ring + starburst + streaks
     if (!isSweetSpot || !isHeavySmash) {
       return;
@@ -465,6 +557,8 @@ export class ImpactVfxPool {
     this.ripplePool.forAll((item) => item.mat.dispose());
     this.starburstPool.forAll((item) => item.mat.dispose());
     this.dustPool.forAll((item) => item.mat.dispose());
+    disposeObject3D(this.mirageShuttles[0]);
+    disposeObject3D(this.mirageShuttles[1]);
     this.root.parent?.remove(this.root);
   }
 }

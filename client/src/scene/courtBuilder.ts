@@ -3,6 +3,8 @@ import {
   BWF_RULES,
   BWF_SHUTTLE,
   getCourtLines,
+  isTheaterTheme,
+  type ArenaThemeId,
   type Vec3,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
@@ -44,6 +46,10 @@ export interface ArenaObjects {
   getCrowdWaveState: () => { active: boolean; elapsedSec: number; durationSec: number };
   getWindBannerState: () => { count: number; swayAngleRad: number; windDirectionSign: number };
   setAdBoardMessages: (messages: string[], clubBadge?: string) => void;
+  applyTheme: (themeId: ArenaThemeId) => void;
+  getActiveTheme: () => ArenaThemeId;
+  setCrowdWaveAllowed: (allowed: boolean) => void;
+  getDrawCallEstimate: () => number;
   applyQualityPreset: (
     anisotropy: number,
     shadowRadius: number,
@@ -263,23 +269,80 @@ function createTournamentBannerTexture(title: string, subtitle: string, accentHe
   return tex;
 }
 
+function createAeroPostBadgeTexture(): THREE.CanvasTexture | null {
+  if (typeof document === 'undefined') return null;
+  const canvas = document.createElement('canvas');
+  canvas.width = 256;
+  canvas.height = 96;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return null;
+
+  ctx.fillStyle = '#1d4ed8';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  // Subtle top/bottom border lines
+  ctx.fillStyle = '#93c5fd';
+  ctx.fillRect(0, 0, canvas.width, 4);
+  ctx.fillRect(0, canvas.height - 4, canvas.width, 4);
+
+  // Original geometric double-chevron mark (zero real commercial trademarks)
+  ctx.strokeStyle = '#f8fafc';
+  ctx.lineWidth = 7;
+  ctx.lineCap = 'round';
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  ctx.moveTo(30, 62);
+  ctx.lineTo(50, 34);
+  ctx.lineTo(70, 62);
+  ctx.stroke();
+  ctx.strokeStyle = '#bfdbfe';
+  ctx.lineWidth = 5;
+  ctx.beginPath();
+  ctx.moveTo(46, 62);
+  ctx.lineTo(66, 34);
+  ctx.lineTo(86, 62);
+  ctx.stroke();
+
+  ctx.fillStyle = '#f8fafc';
+  ctx.font = 'bold 42px "Segoe UI", system-ui, sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'middle';
+  ctx.fillText('AERO', 102, 50);
+
+  const tex = new THREE.CanvasTexture(canvas);
+  tex.colorSpace = THREE.SRGBColorSpace;
+  tex.needsUpdate = true;
+  return tex;
+}
+
 function drawElectronicAdBoard(
   canvas: HTMLCanvasElement,
   messages: string[],
   clubBadge?: string,
+  theaterDarkBlue = false,
 ): void {
   const ctx = canvas.getContext('2d');
   if (!ctx) return;
-  ctx.fillStyle = '#0c1628';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
 
-  // Subtle LED horizontal scanline glow
-  ctx.fillStyle = '#0ea5e9';
-  ctx.fillRect(0, 0, canvas.width, 6);
-  ctx.fillStyle = '#f97316';
-  ctx.fillRect(0, canvas.height - 6, canvas.width, 6);
+  if (theaterDarkBlue) {
+    ctx.fillStyle = '#0b1b3d';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.fillStyle = '#1d4ed8';
+    ctx.fillRect(0, 0, canvas.width, 7);
+    ctx.fillRect(0, canvas.height - 7, canvas.width, 7);
+    ctx.fillStyle = 'rgba(147, 197, 253, 0.25)';
+    ctx.fillRect(0, 7, canvas.width, 2);
+  } else {
+    ctx.fillStyle = '#0c1628';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    // Subtle LED horizontal scanline glow
+    ctx.fillStyle = '#0ea5e9';
+    ctx.fillRect(0, 0, canvas.width, 6);
+    ctx.fillStyle = '#f97316';
+    ctx.fillRect(0, canvas.height - 6, canvas.width, 6);
+  }
 
-  const items = messages.length > 0 ? messages : ['AEROSHUTTLE OPEN', 'PRO TOUR · 240Hz'];
+  const items = messages.length > 0 ? messages : ['AEROSHUTTLE OPEN', 'PRO TOUR - 240Hz'];
   const slotW = canvas.width / items.length;
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
@@ -290,7 +353,13 @@ function drawElectronicAdBoard(
       ctx.font = 'bold 22px system-ui, sans-serif';
       ctx.fillText(clubBadge, cx - slotW * 0.3, canvas.height * 0.5);
     }
-    ctx.fillStyle = i % 2 === 0 ? '#f8fafc' : '#38bdf8';
+    ctx.fillStyle = theaterDarkBlue
+      ? i % 2 === 0
+        ? '#f8fafc'
+        : '#bfdbfe'
+      : i % 2 === 0
+        ? '#f8fafc'
+        : '#38bdf8';
     ctx.font = 'bold 26px "Segoe UI", system-ui, sans-serif';
     ctx.fillText(items[i], cx, canvas.height * 0.52);
   }
@@ -370,6 +439,14 @@ export function buildBwfArena(
   const rimLight = new THREE.DirectionalLight(0xdcebff, 0.72);
   rimLight.position.set(-6.5, 9.8, -5.5);
   root.add(rimLight);
+
+  // Theater vertical overhead spotlight (activated only in REALISTIC / theater themes)
+  const theaterSpotLight = new THREE.SpotLight(0xfffef8, 0, 26, Math.PI * 0.34, 0.55, 1.0);
+  theaterSpotLight.name = 'arena_theater_spotlight';
+  theaterSpotLight.position.set(0, 11.1, 0);
+  theaterSpotLight.target.position.set(0, 0, 0);
+  root.add(theaterSpotLight);
+  root.add(theaterSpotLight.target);
 
   // 2. Hardwood Maple Subfloor (36 m x 26 m) + BWF Pro PVC Green Mat (15.4 m x 8.1 m)
   const mapleTex = createMapleWoodTexture();
@@ -893,6 +970,116 @@ export function buildBwfArena(
   }
   root.add(bannersGroup);
 
+  // 7b. M9 Theater Ceiling 4x6 Rectangular LED Matrix (1 InstancedMesh draw call)
+  const ledMatrixGeo = new THREE.PlaneGeometry(1.55, 0.34);
+  const ledMatrixMat = new THREE.MeshBasicMaterial({
+    color: 0xffffff,
+    side: THREE.DoubleSide,
+  });
+  const theaterLedMatrix = new THREE.InstancedMesh(ledMatrixGeo, ledMatrixMat, 24);
+  theaterLedMatrix.name = 'arena_theater_led_matrix';
+  const ledDummy = new THREE.Object3D();
+  let lmIdx = 0;
+  for (const xPos of [-5.2, -1.8, 1.8, 5.2]) {
+    for (const zPos of [-8.4, -5.0, -1.7, 1.7, 5.0, 8.4]) {
+      ledDummy.position.set(xPos, 10.9, zPos);
+      ledDummy.rotation.set(Math.PI / 2, 0, 0);
+      ledDummy.updateMatrix();
+      theaterLedMatrix.setMatrixAt(lmIdx++, ledDummy.matrix);
+    }
+  }
+  theaterLedMatrix.instanceMatrix.needsUpdate = true;
+  theaterLedMatrix.visible = false;
+  root.add(theaterLedMatrix);
+  disposables.push(ledMatrixGeo, ledMatrixMat);
+
+  // 7c. M9 Realistic Tournament Courtside Props (Umpire Chair, Service Judge Chair, Towel Boxes)
+  const realisticPropsGroup = new THREE.Group();
+  realisticPropsGroup.name = 'arena_realistic_props';
+  const propMetalMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.42, metalness: 0.65 });
+  const propSeatMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.58, metalness: 0.15 });
+  const towelBoxMat = new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.72, metalness: 0.12 });
+  const towelAccentMat = new THREE.MeshStandardMaterial({ color: 0x1d4ed8, roughness: 0.85, metalness: 0.0 });
+  const legGeo = new THREE.BoxGeometry(0.055, 1.65, 0.055);
+  const seatGeoUmp = new THREE.BoxGeometry(0.56, 0.08, 0.52);
+  const backGeoUmp = new THREE.BoxGeometry(0.56, 0.48, 0.07);
+  const footRestGeo = new THREE.BoxGeometry(0.56, 0.06, 0.34);
+  const lowLegGeo = new THREE.BoxGeometry(0.045, 0.48, 0.045);
+  const towelBoxGeo = new THREE.BoxGeometry(0.68, 0.42, 0.46);
+  const towelFoldGeo = new THREE.BoxGeometry(0.42, 0.08, 0.28);
+  disposables.push(
+    propMetalMat,
+    propSeatMat,
+    towelBoxMat,
+    towelAccentMat,
+    legGeo,
+    seatGeoUmp,
+    backGeoUmp,
+    footRestGeo,
+    lowLegGeo,
+    towelBoxGeo,
+    towelFoldGeo,
+  );
+
+  // Elevated Main Umpire Chair (x = -4.15, z = 0)
+  const umpireChair = new THREE.Group();
+  umpireChair.name = 'arena_umpire_chair';
+  for (const lx of [-0.24, 0.24]) {
+    for (const lz of [-0.24, 0.24]) {
+      const leg = new THREE.Mesh(legGeo, propMetalMat);
+      leg.position.set(lx, 0.825, lz);
+      umpireChair.add(leg);
+    }
+  }
+  const umpSeat = new THREE.Mesh(seatGeoUmp, propSeatMat);
+  umpSeat.position.set(0, 1.68, 0);
+  const umpBack = new THREE.Mesh(backGeoUmp, propSeatMat);
+  umpBack.position.set(-0.24, 1.94, 0);
+  umpBack.rotation.y = Math.PI / 2;
+  const umpFoot = new THREE.Mesh(footRestGeo, propMetalMat);
+  umpFoot.position.set(0.18, 1.12, 0);
+  umpFoot.rotation.y = Math.PI / 2;
+  umpireChair.add(umpSeat, umpBack, umpFoot);
+  umpireChair.position.set(-4.15, 0, 0);
+  realisticPropsGroup.add(umpireChair);
+
+  // Low Service Judge Chair (x = +4.15, z = 0)
+  const serviceChair = new THREE.Group();
+  serviceChair.name = 'arena_service_judge_chair';
+  for (const lx of [-0.2, 0.2]) {
+    for (const lz of [-0.2, 0.2]) {
+      const leg = new THREE.Mesh(lowLegGeo, propMetalMat);
+      leg.position.set(lx, 0.24, lz);
+      serviceChair.add(leg);
+    }
+  }
+  const sjSeat = new THREE.Mesh(seatGeoUmp, propSeatMat);
+  sjSeat.scale.set(0.84, 1, 0.84);
+  sjSeat.position.set(0, 0.5, 0);
+  const sjBack = new THREE.Mesh(backGeoUmp, propSeatMat);
+  sjBack.scale.set(0.84, 0.8, 1);
+  sjBack.position.set(0.2, 0.72, 0);
+  sjBack.rotation.y = Math.PI / 2;
+  serviceChair.add(sjSeat, sjBack);
+  serviceChair.position.set(4.15, 0, 0);
+  realisticPropsGroup.add(serviceChair);
+
+  // Courtside Black Towel Boxes
+  for (const [bx, bz] of [
+    [-3.95, -2.5],
+    [-3.95, 2.5],
+    [3.95, -2.5],
+    [3.95, 2.5],
+  ] as const) {
+    const box = new THREE.Mesh(towelBoxGeo, towelBoxMat);
+    box.position.set(bx, 0.21, bz);
+    const towel = new THREE.Mesh(towelFoldGeo, towelAccentMat);
+    towel.position.set(bx, 0.45, bz);
+    realisticPropsGroup.add(box, towel);
+  }
+  realisticPropsGroup.visible = false;
+  root.add(realisticPropsGroup);
+
   // 8. Parabolic BWF Net + Folded White Top Tape
   const netData = computeParabolicNetMeshData(64);
   const netGridTex = createNetGridTexture();
@@ -938,15 +1125,25 @@ export function buildBwfArena(
     20,
   );
   const postMat = new THREE.MeshStandardMaterial({
-    color: 0x334155,
-    roughness: 0.36,
-    metalness: 0.68,
+    color: 0x1e3a8a,
+    roughness: 0.38,
+    metalness: 0.58,
   });
-  const baseGeo = new THREE.CylinderGeometry(0.14, 0.16, 0.08, 20);
+  const baseGeo = new THREE.BoxGeometry(0.32, 0.14, 0.44);
   const baseMat = new THREE.MeshStandardMaterial({
-    color: 0x0f172a,
-    roughness: 0.65,
-    metalness: 0.38,
+    color: 0x1d4ed8,
+    roughness: 0.46,
+    metalness: 0.28,
+  });
+  const aeroBadgeTex = createAeroPostBadgeTexture();
+  if (aeroBadgeTex) disposables.push(aeroBadgeTex);
+  const aeroBadgeGeo = new THREE.PlaneGeometry(0.28, 0.1);
+  const aeroBadgeMat = new THREE.MeshStandardMaterial({
+    color: aeroBadgeTex ? 0xffffff : 0x1d4ed8,
+    roughness: 0.52,
+    metalness: 0.08,
+    side: THREE.DoubleSide,
+    ...(aeroBadgeTex ? { map: aeroBadgeTex } : {}),
   });
   const serveRingGeo = new THREE.CylinderGeometry(
     BWF_COURT.NET_POST_RADIUS * 1.18,
@@ -959,7 +1156,16 @@ export function buildBwfArena(
     roughness: 0.45,
     metalness: 0.12,
   });
-  disposables.push(postGeo, postMat, baseGeo, baseMat, serveRingGeo, serveRingMat);
+  disposables.push(
+    postGeo,
+    postMat,
+    baseGeo,
+    baseMat,
+    aeroBadgeGeo,
+    aeroBadgeMat,
+    serveRingGeo,
+    serveRingMat,
+  );
 
   for (const sign of [-1, 1] as const) {
     const xPos = sign * BWF_COURT.DOUBLES_HALF_WIDTH;
@@ -969,10 +1175,17 @@ export function buildBwfArena(
     root.add(post);
 
     const base = new THREE.Mesh(baseGeo, baseMat);
-    base.position.set(xPos, 0.04, 0);
+    base.name = 'arena_net_post_weight_base';
+    base.position.set(xPos + sign * 0.12, 0.07, 0);
     base.castShadow = true;
     base.receiveShadow = true;
     root.add(base);
+
+    const badge = new THREE.Mesh(aeroBadgeGeo, aeroBadgeMat);
+    badge.name = 'arena_net_post_aero_badge';
+    badge.userData.brandMark = 'AERO';
+    badge.position.set(xPos + sign * 0.12, 0.07, 0.222);
+    root.add(badge);
 
     const ring = new THREE.Mesh(serveRingGeo, serveRingMat);
     ring.position.set(xPos, BWF_RULES.SERVE_MAX_HEIGHT, 0);
@@ -1037,10 +1250,215 @@ export function buildBwfArena(
   let currentWindSwayRad = 0;
   let currentWindSign = 1;
   let flashesEnabled = true;
+  let crowdWaveAllowed = true;
+  let activeTheme: ArenaThemeId = 'PRO_TOUR_ARCADE';
+
+  const applyTheme = (themeId: ArenaThemeId) => {
+    activeTheme = themeId;
+    const theater = isTheaterTheme(themeId);
+    let bgHex = 0x162033;
+    let fogDensity = 0.0075;
+    let courtTint = 0xffffff;
+    let apronTint = 0xffffff;
+    let boardTrimHex = 0x0ea5e9;
+    let hemiInt = 1.08;
+    let keyInt = 1.68;
+    let rimInt = 0.72;
+    let spotInt = 0;
+    let envInt = 0.85;
+    let wallTint = 0xffffff;
+    let riserHex = 0x1f2e47;
+    let seatTint = 0xffffff;
+    let specTint = 0xffffff;
+    let messages = ['AEROSHUTTLE OPEN', 'PRO TOUR - 240Hz', 'KINETIC - VORTEX'];
+
+    if (themeId === 'THEATER_REALISTIC' || themeId === 'ALL_ENGLAND_THEATER') {
+      bgHex = 0x050811;
+      fogDensity = 0.011;
+      courtTint = 0xdbeee4;
+      apronTint = 0x1a3b70;
+      boardTrimHex = 0x1d4ed8;
+      hemiInt = 0.24;
+      keyInt = 2.05;
+      rimInt = 0.14;
+      spotInt = 48;
+      envInt = 0.34;
+      wallTint = 0x222d42;
+      riserHex = 0x060a12;
+      seatTint = 0x101727;
+      specTint = 0x2a3345;
+      messages =
+        themeId === 'ALL_ENGLAND_THEATER'
+          ? ['ALL-ENGLAND CLASSIC', 'PRO THEATER - 240Hz', 'WORLD SERIES']
+          : ['AEROSHUTTLE OPEN', 'PRO TOUR - 240Hz', 'KINETIC - VORTEX'];
+    } else if (themeId === 'FINALS_GOLD') {
+      bgHex = 0x08070f;
+      fogDensity = 0.0105;
+      courtTint = 0xe2efe8;
+      apronTint = 0x1e293b;
+      boardTrimHex = 0xd4a63a;
+      hemiInt = 0.28;
+      keyInt = 2.15;
+      rimInt = 0.2;
+      spotInt = 52;
+      envInt = 0.42;
+      wallTint = 0x2a241c;
+      riserHex = 0x0d0b14;
+      seatTint = 0x3b2f1d;
+      specTint = 0x342f2a;
+      messages = ['WORLD FINALS', 'CHAMPIONSHIP COURT', 'GOLD EDITION'];
+    } else if (themeId === 'COMMUNITY_WOOD') {
+      bgHex = 0x222c3d;
+      fogDensity = 0.0055;
+      courtTint = 0xf4f4ec;
+      apronTint = 0x7c5a38;
+      boardTrimHex = 0xf59e0b;
+      hemiInt = 1.2;
+      keyInt = 1.5;
+      rimInt = 0.55;
+      messages = ['COMMUNITY CLUB', 'FRIENDLY COURT', 'WARM-UP OPEN'];
+    } else if (themeId === 'TAIPEI_OCEAN') {
+      bgHex = 0x0e2a47;
+      fogDensity = 0.0068;
+      courtTint = 0xdaf4ee;
+      apronTint = 0x2563eb;
+      boardTrimHex = 0x38bdf8;
+      hemiInt = 1.12;
+      keyInt = 1.72;
+      rimInt = 0.78;
+      messages = ['TAIPEI OPEN', 'OCEAN ARENA', 'ASIA TOUR'];
+    } else if (themeId === 'JAKARTA_EMBER') {
+      bgHex = 0x2c1414;
+      fogDensity = 0.0072;
+      courtTint = 0xeee8df;
+      apronTint = 0x9a3412;
+      boardTrimHex = 0xf97316;
+      hemiInt = 1.05;
+      keyInt = 1.82;
+      rimInt = 0.8;
+      messages = ['JAKARTA MASTERS', 'EMBER STADIUM', 'ASIA TOUR'];
+    } else if (themeId === 'TOKYO_ZEN') {
+      bgHex = 0x101d28;
+      fogDensity = 0.008;
+      courtTint = 0xdcf0e6;
+      apronTint = 0x1e3a5f;
+      boardTrimHex = 0x94a3b8;
+      hemiInt = 0.72;
+      keyInt = 1.85;
+      rimInt = 0.42;
+      messages = ['TOKYO SUPER', 'ZEN DOME · 240Hz', 'PRECISION COURT'];
+    }
+
+    if (scene.background instanceof THREE.Color) {
+      scene.background.setHex(bgHex);
+    } else {
+      scene.background = new THREE.Color(bgHex);
+    }
+    if (scene.fog instanceof THREE.FogExp2) {
+      scene.fog.color.setHex(bgHex);
+      scene.fog.density = fogDensity;
+    }
+    (scene as THREE.Scene & { environmentIntensity?: number }).environmentIntensity = envInt;
+
+    hemi.intensity = hemiInt;
+    keyLight.intensity = keyInt;
+    rimLight.intensity = rimInt;
+    theaterSpotLight.intensity = spotInt;
+
+    courtMat.color.setHex(courtTint);
+    courtMat.roughness = theater ? 0.45 : 0.64;
+    courtMat.metalness = theater ? 0.08 : 0.02;
+    courtMat.envMapIntensity = theater ? 0.55 : 0.35;
+    apronMat.color.setHex(apronTint);
+    boardTrimMat.color.setHex(boardTrimHex);
+    wallMat.color.setHex(wallTint);
+    riserMat.color.setHex(riserHex);
+    seatMat.color.setHex(seatTint);
+    seatMat.roughness = theater ? 0.92 : 0.78;
+    specTorsoMat.color.setHex(specTint);
+    specTorsoMat.roughness = theater ? 0.94 : 0.78;
+    specHeadMat.color.setHex(theater ? 0x47424c : 0xffffff);
+    roofDeckMat.color.setHex(theater ? 0x05070e : 0x101828);
+
+    // M9.1: Swap spectator instance colors to understated dark theater tones vs vivid Arcade crowd
+    const darkTheaterShirtPalette = [0x151c29, 0x1c2434, 0x202736, 0x191d27, 0x232a38, 0x17202e];
+    const darkTheaterSkinPalette = [0x5c4d45, 0x4d4039, 0x695950];
+    for (let i = 0; i < spectatorCount; i++) {
+      const s = activeSpectators[i];
+      if (theater) {
+        spectatorsTorso.setColorAt(
+          i,
+          tmpColor.setHex(darkTheaterShirtPalette[(i * 7 + 3) % darkTheaterShirtPalette.length]),
+        );
+        spectatorsHead.setColorAt(
+          i,
+          tmpColor.setHex(darkTheaterSkinPalette[i % darkTheaterSkinPalette.length]),
+        );
+      } else {
+        spectatorsTorso.setColorAt(i, tmpColor.setHex(s.shirtColor));
+        spectatorsHead.setColorAt(i, tmpColor.setHex(s.skinColor));
+      }
+    }
+    if (spectatorsTorso.instanceColor) spectatorsTorso.instanceColor.needsUpdate = true;
+    if (spectatorsHead.instanceColor) spectatorsHead.instanceColor.needsUpdate = true;
+    spectatorsTorso.userData.theaterDarkened = theater;
+
+    root.userData.adBoardMessages = messages;
+    root.userData.adBoardStyle = theater ? 'dark_blue_theater' : 'arcade';
+
+    theaterLedMatrix.visible = theater;
+    realisticPropsGroup.visible = theater || themeId === 'TOKYO_ZEN';
+    if (theater) {
+      volumetricGroup.visible = false;
+      flashesEnabled = false;
+      crowdWaveAllowed = false;
+      crowdWaveActive = false;
+      crowdWaveElapsed = 0;
+      for (const fl of flashSprites) fl.sprite.visible = false;
+    } else {
+      crowdWaveAllowed = true;
+    }
+
+    if (adCanvas && adTexture) {
+      drawElectronicAdBoard(adCanvas, messages, undefined, theater);
+      adTexture.needsUpdate = true;
+    }
+  };
 
   return {
     root,
     keyLight,
+    applyTheme,
+    getActiveTheme() {
+      return activeTheme;
+    },
+    setCrowdWaveAllowed(allowed: boolean) {
+      crowdWaveAllowed = allowed;
+      if (!allowed) {
+        crowdWaveActive = false;
+        crowdWaveElapsed = 0;
+      }
+    },
+    getDrawCallEstimate() {
+      let count = 0;
+      root.traverse((obj) => {
+        if (!obj.visible) return;
+        let ancestorHidden = false;
+        let p = obj.parent;
+        while (p) {
+          if (!p.visible) {
+            ancestorHidden = true;
+            break;
+          }
+          p = p.parent;
+        }
+        if (ancestorHidden) return;
+        if ((obj as THREE.Mesh).isMesh || (obj as THREE.InstancedMesh).isInstancedMesh) {
+          count += 1;
+        }
+      });
+      return count;
+    },
     setLandingMarker(x: number, z: number, inBounds: boolean) {
       landingMarker.position.set(x, 0.006, z);
       landingMat.color.setHex(inBounds ? 0x22c55e : 0xef4444);
@@ -1075,6 +1493,7 @@ export function buildBwfArena(
       return netMeshMat.opacity;
     },
     triggerCrowdWave() {
+      if (!crowdWaveAllowed) return;
       crowdWaveActive = true;
       crowdWaveElapsed = 0;
     },

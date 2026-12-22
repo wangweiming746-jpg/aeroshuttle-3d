@@ -26,6 +26,7 @@ export interface PlayerFrameInput {
   aimTarget: Vec3;
   touchAimActive?: boolean;
   inputDeviceMode?: 'DESKTOP' | 'TOUCH';
+  ultimatePressed?: boolean;
   gamepadConnected: boolean;
 }
 
@@ -98,6 +99,7 @@ export class InputManager {
   private lungeEdgeQueued = false;
   private diveEdgeQueued = false;
   private jumpEdgeQueued = false;
+  private ultimateEdgeQueued = false;
 
   private activeChannel: ActiveChargeChannel | null = null;
   private queuedReleaseIntent: ShotIntent | null = null;
@@ -210,6 +212,7 @@ export class InputManager {
     this.lungeEdgeQueued = false;
     this.diveEdgeQueued = false;
     this.jumpEdgeQueued = false;
+    this.ultimateEdgeQueued = false;
     this.cancelActiveCharge();
     this.touchController?.resetAll();
   }
@@ -347,6 +350,8 @@ export class InputManager {
       this.jumpEdgeQueued = true;
     } else if (e.code === 'KeyQ') {
       this.splitEdgeQueued = true;
+    } else if (e.code === 'KeyZ') {
+      this.ultimateEdgeQueued = true;
     } else if (KEY_BINDINGS[e.code]) {
       this.beginChargeChannel('key', e.code, KEY_BINDINGS[e.code]);
     }
@@ -373,11 +378,13 @@ export class InputManager {
     let lungePressed = this.lungeEdgeQueued;
     let divePressed = this.diveEdgeQueued;
     let jumpPressed = this.jumpEdgeQueued;
+    let ultimatePressed = this.ultimateEdgeQueued;
 
     this.splitEdgeQueued = false;
     this.lungeEdgeQueued = false;
     this.diveEdgeQueued = false;
     this.jumpEdgeQueued = false;
+    this.ultimateEdgeQueued = false;
 
     let releaseIntent = this.queuedReleaseIntent;
     let releaseCategory = this.queuedReleaseCategory;
@@ -463,6 +470,7 @@ export class InputManager {
       if (tf.lungePressed) lungePressed = true;
       if (tf.divePressed) divePressed = true;
       if (tf.jumpPressed) jumpPressed = true;
+      if (tf.ultimatePressed) ultimatePressed = true;
       if (tf.holdIntent !== null) {
         holdIntent = tf.holdIntent;
         holdCategory = tf.holdCategory;
@@ -505,6 +513,7 @@ export class InputManager {
       aimTarget,
       touchAimActive,
       inputDeviceMode: this.touchController ? 'TOUCH' : this.inputDeviceMode,
+      ultimatePressed,
       gamepadConnected,
     };
   }

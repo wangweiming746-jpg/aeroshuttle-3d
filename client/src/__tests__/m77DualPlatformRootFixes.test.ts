@@ -561,7 +561,7 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     expect(visibleSprites).toBe(0);
     avatar.dispose();
 
-    // P1-4: Lobby renders 2-col landscape offline card + folded sandbox drawer
+    // P1-4: Living Arena Lobby renders cleanly with 4-corner anchors, PLAY CTA & Workshop
     const lobbyHtml = renderToStaticMarkup(
       React.createElement(LobbyView, {
         onEnterOffline: () => {},
@@ -569,9 +569,9 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
         onEnterOnline: () => {},
       }),
     );
-    expect(lobbyHtml).toContain('lobby-landscape-2col');
-    expect(lobbyHtml).toContain('data-testid="lobby-offline-card"');
-    expect(lobbyHtml).toContain('data-testid="lobby-sandbox-drawer"');
+    expect(lobbyHtml).toContain('data-testid="living-arena-lobby"');
+    expect(lobbyHtml).toContain('data-testid="lobby-play-btn"');
+    expect(lobbyHtml).toContain('data-testid="lobby-workshop-btn"');
 
     const cssSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, 'styles.css'), 'utf8');
     expect(cssSrc).toContain('.touch-overlay-locked');
@@ -588,6 +588,6 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     expect(offlineSrc).toContain('!isPureMobileTouch');
 
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v6');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v7');
   });
 });

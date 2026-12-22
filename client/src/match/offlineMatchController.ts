@@ -1,4 +1,5 @@
 import {
+  ARCADE_ENERGY_GAINS,
   BWF_COURT,
   BWF_SHUTTLE,
   BwfMatchStateMachine,
@@ -12,13 +13,23 @@ import {
   SparringAI,
   UNIVERSAL_CHARGE_FULL_SEC,
   Vec3Math,
+  addArcadeEnergy,
+  applyMeteorSmashModifier,
   canLocalPlayerChallenge,
+  canTriggerUltimate,
   clampEgregiousErrorRate,
   computeContactSweetSpotOffset,
+  computeMirageDecoyPositions,
+  consumeArcadeEnergy,
+  createActiveUltimate,
+  createArcadeEnergyState,
   createMatchRuleConfig,
   createPlayerState,
   createShuttleState,
   getActiveBalanceConfig,
+  getGaleShiftWindVector,
+  getRacketPhysicsModifiers,
+  getTimeFreezeScales,
   intentToTacticalCategory,
   isPlayerJumpAirborne,
   normalizeChargeFromHold,
@@ -30,14 +41,21 @@ import {
   resolveWind,
   shouldAIChallenge,
   slotToTeam,
+  stepActiveUltimate,
+  stepPhantomDropModifier,
   stepPlayerFootwork,
   stepShuttle,
   type AIDifficulty,
+  type ActiveUltimateState,
+  type ArcadeEnergyState,
+  type ArcadeUltimateId,
+  type ArcadeWeaponId,
   type ChargeZone,
   type CompetitorId,
   type ContextualShotDecision,
   type FootworkAction,
   type FootworkAssistMode,
+  type GamePlayMode,
   type HawkEyeChallengeOutcome,
   type HitQuality,
   type HitResolutionResult,
@@ -50,6 +68,8 @@ import {
   type PlayerState,
   type PointEligibilityEvent,
   type PointReasonCode,
+  type RacketModelId,
+  type RacketPhysicsModifiers,
   type RulePresetId,
   type ServiceCourt,
   type ShotCategory,
@@ -179,6 +199,12 @@ export interface MatchHUDState {
   assistMode: FootworkAssistMode;
   autoSplitEnabled: boolean;
   doublesOwnership: 'mine' | 'partner' | null;
+  playMode?: GamePlayMode;
+  arcadeEnergy?: ArcadeEnergyState;
+  humanUltimateReady?: boolean;
+  activeUltimate?: ActiveUltimateState | null;
+  equippedUltimateId?: ArcadeUltimateId;
+  mirageDecoyPositions?: [Vec3, Vec3] | null;
 }
 
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
@@ -265,6 +291,17 @@ export class OfflineMatchController {
   private debugForceError = false;
   private debugForceBlunder = false;
 
+  // M9 Dual-mode & Arcade Ultimate state (strictly isolated from REALISTIC mode)
+  private playMode: GamePlayMode = 'ARCADE';
+  private equippedRacketModifiers: RacketPhysicsModifiers | undefined = undefined;
+  private equippedArcadeWeaponId: ArcadeWeaponId | null = null;
+  private equippedUltimateId: ArcadeUltimateId = 'METEOR_SMASH';
+  private aiUltimateId: ArcadeUltimateId = 'GALE_SHIFT';
+  private arcadeEnergy: ArcadeEnergyState = createArcadeEnergyState();
+  private activeUltimate: ActiveUltimateState | null = null;
+  private mirageDecoyPositions: [Vec3, Vec3] | null = null;
+  private ultimateActivatedThisTick: ActiveUltimateState | null = null;
+
   constructor(
     difficulty: AIDifficulty = 'normal',
     presetId: RulePresetId = 'BWF_21',
@@ -344,6 +381,119 @@ export class OfflineMatchController {
 
   public getMatchMode(): MatchMode {
     return this.matchMode;
+  }
+
+  public setPlayMode(mode: GamePlayMode): void {
+    this.playMode = mode;
+    this.arcadeEnergy = createArcadeEnergyState();
+    this.activeUltimate = null;
+    this.mirageDecoyPositions = null;
+  }
+
+  public getPlayMode(): GamePlayMode {
+    return this.playMode;
+  }
+
+  public setEquipment(params: {
+    racketId?: RacketModelId | null;
+    applyRacketMods?: boolean;
+    arcadeWeaponId?: ArcadeWeaponId | null;
+    ultimateId?: ArcadeUltimateId;
+  }): void {
+    if (params.applyRacketMods && params.racketId) {
+      this.equippedRacketModifiers = getRacketPhysicsModifiers(params.racketId);
+    } else if (params.applyRacketMods === false) {
+      this.equippedRacketModifiers = undefined;
+    }
+    if (params.arcadeWeaponId !== undefined) {
+      this.equippedArcadeWeaponId = params.arcadeWeaponId;
+    }
+    if (params.ultimateId) {
+      this.equippedUltimateId = params.ultimateId;
+    }
+  }
+
+  public getEquippedArcadeWeaponId(): ArcadeWeaponId | null {
+    return this.equippedArcadeWeaponId;
+  }
+
+  public configureCustomMatch(params: {
+    targetPoints: number;
+    bestOfGames: number;
+    aiDifficulty: AIDifficulty;
+    hawkEyeEnabled: boolean;
+    windEnabled: boolean;
+    windStrengthZ: number;
+    playMode: GamePlayMode;
+    matchMode?: MatchMode;
+  }): void {
+    this.setPlayMode(params.playMode);
+    this.setAIDifficulty(params.aiDifficulty);
+    if (params.matchMode) {
+      this.matchMode = params.matchMode;
+    }
+    this.baseWind = { x: 0, y: 0, z: params.windEnabled ? params.windStrengthZ : 0 };
+    const gamesToWin = Math.max(1, Math.ceil(params.bestOfGames / 2));
+    const capPoints = params.targetPoints + 6;
+    const presetId: RulePresetId =
+      params.targetPoints >= 21 ? 'BWF_21' : params.targetPoints >= 15 ? 'BWF_15' : 'BWF_11_SINGLE';
+    this.ruleMachine.reset(
+      createMatchRuleConfig(presetId, {
+        label: `${params.targetPoints} 分制${params.bestOfGames > 1 ? `（${params.bestOfGames}戰${gamesToWin}勝）` : '（單局）'}`,
+        matchMode: this.matchMode,
+        bestOfGames: params.bestOfGames,
+        gamesToWin,
+        targetPoints: params.targetPoints,
+        deuceThreshold: params.targetPoints - 1,
+        capPoints,
+        intervalPoints: Math.ceil(params.targetPoints / 2),
+        decidingGameChangeEndsPoints: Math.ceil(params.targetPoints / 2),
+        hawkEyeEnabled: params.hawkEyeEnabled,
+        windEnabled: params.windEnabled,
+        challengesPerGame: params.hawkEyeEnabled ? 2 : 0,
+      }),
+    );
+    this.hawkEyeReplay = null;
+    this.intervalBanner = null;
+    this.gameEndSummary = null;
+    this.matchEndSummary = null;
+    this.gameHumanWinners = 0;
+    this.gameAiErrors = 0;
+    this.gameLongestRally = 0;
+    this.matchHumanWinners = 0;
+    this.matchAiErrors = 0;
+    this.matchLongestRally = 0;
+    this.lineJudgeAnnouncement = null;
+    this.debugEdgeActive = false;
+    this.prepareNextPoint();
+  }
+
+  public triggerHumanUltimate(): boolean {
+    if (this.playMode !== 'ARCADE') return false;
+    if (this.phase !== 'IN_RALLY' && this.phase !== 'SERVE_READY') return false;
+    if (!canTriggerUltimate(this.arcadeEnergy, 'human')) return false;
+    this.activateUltimate(this.equippedUltimateId, 'human');
+    return true;
+  }
+
+  public consumeUltimateActivatedEvent(): ActiveUltimateState | null {
+    const evt = this.ultimateActivatedThisTick;
+    this.ultimateActivatedThisTick = null;
+    return evt;
+  }
+
+  private activateUltimate(id: ArcadeUltimateId, caster: 'human' | 'ai'): void {
+    this.arcadeEnergy = consumeArcadeEnergy(this.arcadeEnergy, caster);
+    const casterSide = this.ruleMachine.getCompetitorSide(caster === 'human' ? 'playerA' : 'playerB');
+    const created = createActiveUltimate(id, caster, casterSide);
+    this.activeUltimate = created;
+    this.ultimateActivatedThisTick = created;
+
+    if (id === 'METEOR_SMASH') {
+      this.shuttle = applyMeteorSmashModifier(this.shuttle, casterSide);
+    } else if (id === 'MIRAGE_SHUTTLE') {
+      this.mirageDecoyPositions = computeMirageDecoyPositions(this.shuttle, 0);
+    }
   }
 
   public setAssistMode(mode: FootworkAssistMode): void {
@@ -466,12 +616,17 @@ export class OfflineMatchController {
 
   private getEffectiveSimOptions(): ShuttleSimOptions {
     const mult = this.ruleMachine.getState().windMultiplier;
+    const base = {
+      x: this.baseWind.x * mult,
+      y: 0,
+      z: this.baseWind.z * mult,
+    };
+    const wind =
+      this.playMode === 'ARCADE'
+        ? getGaleShiftWindVector(this.activeUltimate, base)
+        : base;
     return {
-      wind: {
-        x: this.baseWind.x * mult,
-        y: 0,
-        z: this.baseWind.z * mult,
-      },
+      wind,
       stopOnGround: true,
     };
   }
@@ -556,6 +711,8 @@ export class OfflineMatchController {
     this.lastAssistOutput = null;
     this.lastHumanShotTarget = null;
     this.trajectoryRecorder.clear();
+    this.activeUltimate = null;
+    this.mirageDecoyPositions = null;
     this.phase = 'SERVE_READY';
     this.rallyId += 1;
     this.rallyCount = 0;
@@ -922,6 +1079,9 @@ export class OfflineMatchController {
     const allowHoldInput = this.phase === 'IN_RALLY' || (this.phase === 'SERVE_READY' && isHumanServer);
 
     const human = this.players.playerA1;
+    if (frameInput.ultimatePressed && this.playMode === 'ARCADE') {
+      this.triggerHumanUltimate();
+    }
     if (allowHoldInput && frameInput.holdIntent !== null) {
       human.isHoldingSwing = true;
       human.holdChargeTime = frameInput.holdDurationSec;
@@ -1023,6 +1183,11 @@ export class OfflineMatchController {
         isDeadBall: this.phase !== 'IN_RALLY',
         opponentLastHitTime:
           this.lastTeamHitTime.playerB > -100 ? this.lastTeamHitTime.playerB : undefined,
+        staminaCostMult: this.equippedRacketModifiers?.staminaCostMult,
+        timeScale:
+          this.playMode === 'ARCADE'
+            ? getTimeFreezeScales(this.activeUltimate, 'human').playerTimeScale
+            : 1.0,
       };
       splitConsumed = true;
       lungeConsumed = true;
@@ -1163,9 +1328,29 @@ export class OfflineMatchController {
     }
 
     if (isHumanTeam) {
+      if (this.playMode === 'ARCADE') {
+        if (res.quality === 'sweet_spot') {
+          this.arcadeEnergy = addArcadeEnergy(this.arcadeEnergy, 'human', ARCADE_ENERGY_GAINS.SWEET_SPOT);
+        }
+        const hitter = this.players[hitterSlot];
+        if (hitter.action === 'lunge' || hitter.action === 'dive') {
+          this.arcadeEnergy = addArcadeEnergy(this.arcadeEnergy, 'human', ARCADE_ENERGY_GAINS.RESCUE_SAVE);
+        }
+      }
       this.aiBots.playerB1.onOpponentHit(this.simTime, res.deceptionFactor);
       this.aiBots.playerB2.onOpponentHit(this.simTime, res.deceptionFactor);
     } else {
+      if (this.playMode === 'ARCADE') {
+        if (res.quality === 'sweet_spot') {
+          this.arcadeEnergy = addArcadeEnergy(this.arcadeEnergy, 'ai', ARCADE_ENERGY_GAINS.SWEET_SPOT);
+        }
+        if (canTriggerUltimate(this.arcadeEnergy, 'ai') && !this.activeUltimate && this.phase === 'IN_RALLY') {
+          const aiPool: ArcadeUltimateId[] = ['METEOR_SMASH', 'PHANTOM_DROP', 'GALE_SHIFT', 'MIRAGE_SHUTTLE'];
+          const pick = aiPool[this.rallyCount % aiPool.length];
+          this.aiUltimateId = pick;
+          this.activateUltimate(this.aiUltimateId, 'ai');
+        }
+      }
       this.aiBots.playerA2.onOpponentHit(this.simTime, res.deceptionFactor);
     }
   }
@@ -1184,6 +1369,15 @@ export class OfflineMatchController {
       this.matchAiErrors += 1;
     }
     this.ruleMachine.recordNonChallengeableFault(faultWho, reason, reasonCode);
+    if (this.playMode === 'ARCADE') {
+      this.arcadeEnergy = addArcadeEnergy(
+        this.arcadeEnergy,
+        faultWho === 'playerA' ? 'ai' : 'human',
+        ARCADE_ENERGY_GAINS.POINT_SCORED,
+      );
+    }
+    this.activeUltimate = null;
+    this.mirageDecoyPositions = null;
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
     this.pointBanner = reason;
     this.lineJudgeAnnouncement = null;
@@ -1208,11 +1402,14 @@ export class OfflineMatchController {
       const dvz = (next.velocity.z - prev.velocity.z) / FIXED_DT;
       const decel = Math.hypot(dvx, dvz);
       const braking = dvx * prev.velocity.x + dvz * prev.velocity.z < -2.0;
-      if (prevSpeed > 2.2 && braking && decel > 14.5) {
+      const isReal = this.playMode === 'REALISTIC';
+      const minSpeed = isReal ? 1.5 : 2.2;
+      const minDecel = isReal ? 10.2 : 14.5;
+      if (prevSpeed > minSpeed && braking && decel > minDecel) {
         this.audioEvents.push({
           type: 'squeak',
           pos: Vec3Math.clone(next.position),
-          intensity: Math.min(1, decel / 24),
+          intensity: Math.min(1, decel / (isReal ? 19 : 24)),
         });
       }
     }
@@ -1261,11 +1458,34 @@ export class OfflineMatchController {
     }
 
     // IN_RALLY
+    if (this.playMode === 'ARCADE' && this.activeUltimate) {
+      this.activeUltimate = stepActiveUltimate(this.activeUltimate, FIXED_DT);
+      if (this.activeUltimate?.id === 'MIRAGE_SHUTTLE') {
+        this.mirageDecoyPositions = computeMirageDecoyPositions(
+          this.shuttle,
+          this.activeUltimate.elapsedSec,
+        );
+      } else {
+        this.mirageDecoyPositions = null;
+      }
+    } else {
+      this.mirageDecoyPositions = null;
+    }
+
     this.stepSlotWithSqueakCheck('playerA1', humanMoveInput);
 
     const simOpts = this.getEffectiveSimOptions();
-    const shuttleRes = stepShuttle(this.shuttle, simOpts, FIXED_DT);
+    const shuttleTimeScale =
+      this.playMode === 'ARCADE'
+        ? getTimeFreezeScales(this.activeUltimate, 'human').shuttleTimeScale
+        : 1.0;
+    const shuttleRes = stepShuttle(this.shuttle, simOpts, FIXED_DT * shuttleTimeScale);
     this.shuttle = shuttleRes.state;
+    if (this.playMode === 'ARCADE' && this.activeUltimate?.id === 'PHANTOM_DROP') {
+      const ph = stepPhantomDropModifier(this.shuttle, this.activeUltimate, FIXED_DT * shuttleTimeScale);
+      this.shuttle = ph.shuttle;
+      this.activeUltimate = ph.active;
+    }
     const axialRate = Vec3Math.dot(this.shuttle.angularVelocity, this.shuttle.noseAxis);
     this.axialSpinAngle += axialRate * FIXED_DT;
 
@@ -1380,6 +1600,7 @@ export class OfflineMatchController {
             matchMode: this.matchMode,
             wind: resolveWind(simOpts.wind, this.shuttle.position, this.simTime),
             inputMode: this.humanSwingInputMode,
+            racketModifiers: this.equippedRacketModifiers,
           });
           this.isServeFlight = false;
           this.wasShuttleNearHuman = false;
@@ -1406,7 +1627,13 @@ export class OfflineMatchController {
           FIXED_DT,
           this.isServeFlight,
         );
-        this.stepSlotWithSqueakCheck('playerB1', aiOut.moveInput);
+        this.stepSlotWithSqueakCheck('playerB1', {
+          ...aiOut.moveInput,
+          timeScale:
+            this.playMode === 'ARCADE'
+              ? getTimeFreezeScales(this.activeUltimate, 'ai').playerTimeScale
+              : 1.0,
+        });
         if (aiOut.hitResult) {
           this.isServeFlight = false;
           this.applyHitResult(aiOut.hitResult, 'playerB1');
@@ -1502,6 +1729,15 @@ export class OfflineMatchController {
       }
 
       const updatedRs = this.ruleMachine.getState();
+      if (this.playMode === 'ARCADE') {
+        this.arcadeEnergy = addArcadeEnergy(
+          this.arcadeEnergy,
+          resolution.winner === 'playerA' ? 'human' : 'ai',
+          ARCADE_ENERGY_GAINS.POINT_SCORED,
+        );
+      }
+      this.activeUltimate = null;
+      this.mirageDecoyPositions = null;
       const lineCall = resolution.lineCall;
       this.groundRipples.push({
         pos: Vec3Math.clone(impact.position),
@@ -1668,6 +1904,15 @@ export class OfflineMatchController {
       assistMode: this.assistEngine.getMode(),
       autoSplitEnabled: this.assistEngine.isAutoSplitEnabled(),
       doublesOwnership: this.lastAssistOutput?.doublesOwnership ?? null,
+      playMode: this.playMode,
+      arcadeEnergy: { ...this.arcadeEnergy },
+      humanUltimateReady:
+        this.playMode === 'ARCADE' && canTriggerUltimate(this.arcadeEnergy, 'human'),
+      activeUltimate: this.activeUltimate ? { ...this.activeUltimate } : null,
+      equippedUltimateId: this.equippedUltimateId,
+      mirageDecoyPositions: this.mirageDecoyPositions
+        ? [{ ...this.mirageDecoyPositions[0] }, { ...this.mirageDecoyPositions[1] }]
+        : null,
     };
   }
 }

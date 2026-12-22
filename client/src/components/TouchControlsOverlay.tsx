@@ -1,4 +1,4 @@
-import type { TacticalShotCategory } from '@aeroshuttle/shared';
+import type { GamePlayMode, TacticalShotCategory } from '@aeroshuttle/shared';
 import { useEffect, useRef, useState } from 'react';
 import type { TouchInputController, TouchVisualState } from '../input/TouchInputController.js';
 import type { HapticStyle } from '../platform/NativeBridge.js';
@@ -10,6 +10,8 @@ export interface TouchControlsOverlayProps {
   isServePhase?: boolean;
   modalLocked?: boolean;
   canRenderChargeBar?: boolean;
+  playMode?: GamePlayMode;
+  ultimateReady?: boolean;
   onUnlockAudio: () => void;
   onTriggerHaptic?: (style: HapticStyle) => void;
 }
@@ -179,6 +181,8 @@ export function TouchControlsOverlay({
   isServePhase = false,
   modalLocked = false,
   canRenderChargeBar = true,
+  playMode = 'ARCADE',
+  ultimateReady = false,
   onUnlockAudio,
   onTriggerHaptic,
 }: TouchControlsOverlayProps) {
@@ -278,8 +282,11 @@ export function TouchControlsOverlay({
 
   return (
     <div
-      className={`touch-overlay-root ${modalLocked ? 'touch-overlay-locked' : ''}`}
+      className={`touch-overlay-root ${modalLocked ? 'touch-overlay-locked' : ''} ${
+        playMode === 'REALISTIC' ? 'touch-realistic-minimal' : ''
+      }`}
       data-modal-locked={modalLocked ? 'true' : 'false'}
+      data-play-mode={playMode}
     >
       {/* Left 3-in-1 Floating Smart Move / Split-Step / Lunge Joystick */}
       <UnifiedMoveJoystick
@@ -291,6 +298,23 @@ export function TouchControlsOverlay({
 
       {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Airborne Jump */}
       <div className="touch-right-cluster">
+        {playMode === 'ARCADE' && ultimateReady && !modalLocked && (
+          <button
+            type="button"
+            className="touch-btn touch-ultimate-btn"
+            data-testid="touch-ultimate-btn"
+            onPointerDown={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              onUnlockAudio();
+              controller.triggerUltimate();
+              onTriggerHaptic?.('heavy');
+            }}
+          >
+            <span aria-hidden="true">⚡</span>
+            <span className="touch-btn-main">大招</span>
+          </button>
+        )}
         {showCancelChip && (
           <div
             ref={cancelZoneRef}

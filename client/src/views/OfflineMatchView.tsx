@@ -1,15 +1,22 @@
 import {
   AI_DIFFICULTY_META,
   AI_DIFFICULTY_ORDER,
+  ARCADE_ULTIMATE_CATALOG,
+  getMatchExperienceConfig,
   normalizeAiDifficulty,
   type AiDifficulty,
+  type CareerStageSpec,
   type FootworkAssistMode,
+  type GamePlayMode,
   type HitQuality,
   type LineJudgeMode,
   type MatchMode,
+  type PlayerProfile,
   type RacketModelId,
   type RulePresetId,
+  type WorldTourStopSpec,
 } from '@aeroshuttle/shared';
+import type { MatchSettlementResult, ProfileService } from '../profile/LocalProfileRepository.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadge.js';
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
@@ -71,6 +78,12 @@ import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
 export interface OfflineMatchViewProps {
   initialMatchMode?: MatchMode;
   initialAiDifficulty?: AiDifficulty;
+  initialPlayMode?: GamePlayMode;
+  sharedViewport?: OfflineMatchViewport | null;
+  tourStop?: WorldTourStopSpec | null;
+  careerStage?: CareerStageSpec | null;
+  profileService?: ProfileService;
+  onProfileChange?: (next: PlayerProfile) => void;
   onSwitchMode: (mode: 'lobby' | 'sandbox') => void;
 }
 
@@ -158,10 +171,20 @@ function ChallengePips({ count, total = 2 }: { count: number; total?: number }) 
 export function OfflineMatchView({
   initialMatchMode = 'singles',
   initialAiDifficulty,
+  initialPlayMode = 'REALISTIC',
+  sharedViewport = null,
+  tourStop = null,
+  careerStage = null,
+  profileService,
+  onProfileChange,
   onSwitchMode,
 }: OfflineMatchViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
-  const viewportRef = useRef<OfflineMatchViewport | null>(null);
+  const viewportRef = useRef<OfflineMatchViewport | null>(sharedViewport);
+  const activePlayMode: GamePlayMode = tourStop?.playMode ?? careerStage?.playMode ?? initialPlayMode;
+  const modeCfg = getMatchExperienceConfig(activePlayMode);
+  const [settlement, setSettlement] = useState<MatchSettlementResult | null>(null);
+  const settledMatchRef = useRef<boolean>(false);
 
   const [hud, setHud] = useState<MatchHUDState>(() => ({
     ...INITIAL_HUD,
@@ -177,7 +200,7 @@ export function OfflineMatchView({
     pitchDeg: -10,
   });
   const [fps, setFps] = useState<number>(60);
-  const [cameraMode, setCameraMode] = useState<CameraMode>('chase');
+  const [cameraMode, setCameraMode] = useState<CameraMode>(modeCfg.defaultCameraMode);
   const [difficulty, setDifficulty] = useState<AiDifficulty>(() =>
     normalizeAiDifficulty(initialAiDifficulty ?? loadAiDifficulty()),
   );
@@ -305,26 +328,70 @@ export function OfflineMatchView({
   }, [hud.phase, hud.lineJudgeAnnouncement, touchActive, toastController]);
 
   useEffect(() => {
-    const host = hostRef.current;
-    if (!host) return;
-    const viewport = new OfflineMatchViewport(
-      host,
-      {
-        onHUDUpdate: (nextHud, measuredFps, nextCam, nextPerf) => {
-          setHud(nextHud);
-          setFps(measuredFps);
-          if (nextCam) setCamTelemetry(nextCam);
-          if (nextPerf) setPerfMetrics(nextPerf);
-        },
+    const callbacks = {
+      onHUDUpdate: (nextHud: MatchHUDState, measuredFps: number, nextCam?: SmartCameraTelemetry, nextPerf?: PerfMetrics) => {
+        setHud(nextHud);
+        setFps(measuredFps);
+        if (nextCam) setCamTelemetry(nextCam);
+        if (nextPerf) setPerfMetrics(nextPerf);
       },
-      initialMatchMode,
-    );
+    };
+
+    const ownsViewport = !sharedViewport;
+    let viewport: OfflineMatchViewport;
+    if (sharedViewport) {
+      viewport = sharedViewport;
+      viewport.setCallbacks(callbacks);
+    } else {
+      const host = hostRef.current;
+      if (!host) return;
+      viewport = new OfflineMatchViewport(host, callbacks, initialMatchMode);
+    }
     viewportRef.current = viewport;
-    viewport.setAIDifficulty(difficulty);
-    viewport.setShuttleScale(shuttleScale);
+    viewport.setPaused(false);
     viewport.setLandingIndicatorStyle(landingStyle);
     viewport.setFirstPersonRacketMode(fpvRacketMode);
     viewport.setTouchMode(touchActive);
+
+    const prof = profileService?.getProfile();
+    if (prof) {
+      viewport.setRacketModel(prof.equippedRacketId);
+      viewport.setStringTensionLbs(prof.stringTensionLbs);
+      viewport.setArcadeEquipment(prof.equippedArcadeWeaponId, prof.equippedUltimateId);
+    }
+
+    if (tourStop) {
+      viewport.match.configureCustomMatch({
+        targetPoints: tourStop.targetPoints,
+        bestOfGames: tourStop.bestOfGames,
+        aiDifficulty: tourStop.aiDifficulty,
+        hawkEyeEnabled: tourStop.hawkEyeEnabled,
+        windEnabled: tourStop.windEnabled,
+        windStrengthZ: tourStop.windStrengthZ,
+        playMode: tourStop.playMode,
+        matchMode: initialMatchMode,
+      });
+      viewport.setPlayMode(tourStop.playMode, tourStop.arenaTheme);
+    } else if (careerStage) {
+      viewport.match.configureCustomMatch({
+        targetPoints: careerStage.targetPoints,
+        bestOfGames: careerStage.bestOfGames,
+        aiDifficulty: careerStage.aiDifficulty,
+        hawkEyeEnabled: careerStage.playMode === 'REALISTIC',
+        windEnabled: careerStage.chapter >= 2,
+        windStrengthZ: careerStage.chapter === 2 ? 1.2 : careerStage.chapter === 3 ? 1.5 : 0,
+        playMode: careerStage.playMode,
+        matchMode: initialMatchMode,
+      });
+      viewport.setPlayMode(careerStage.playMode, careerStage.arenaTheme);
+    } else {
+      viewport.setPlayMode(activePlayMode);
+      viewport.configureMatch('BWF_21', 'realistic', difficulty, initialMatchMode);
+      viewport.setPlayMode(activePlayMode);
+    }
+    viewport.setStageMode('MATCH');
+    setCameraMode(modeCfg.defaultCameraMode);
+    viewport.setCameraMode(modeCfg.defaultCameraMode);
 
     const lifecycle = new AppLifecycleManager({
       onBackground: () => {
@@ -343,10 +410,14 @@ export function OfflineMatchView({
     return () => {
       lifecycle.dispose();
       viewport.attachTouchController(null);
-      viewport.dispose();
+      if (ownsViewport) {
+        viewport.dispose();
+      } else {
+        viewport.setStageMode('LOBBY_HOME');
+      }
       viewportRef.current = null;
     };
-  }, [initialMatchMode]);
+  }, [initialMatchMode, sharedViewport]);
 
   useEffect(() => {
     viewportRef.current?.attachTouchController(touchActive ? touchController : null);
@@ -547,6 +618,10 @@ export function OfflineMatchView({
   const replay = hud.hawkEyeReplay;
 
   useEffect(() => {
+    if (!modeCfg.smashBannerEnabled) {
+      setSmashBanner(null);
+      return;
+    }
     if (
       hud.phase !== 'IN_RALLY' ||
       isPaused ||
@@ -573,7 +648,33 @@ export function OfflineMatchView({
       }
     }
     return undefined;
-  }, [lastHit, hud.phase, hud.rallyCount, isPaused, showSettings, mobileMenuOpen]);
+  }, [lastHit, hud.phase, hud.rallyCount, isPaused, showSettings, mobileMenuOpen, modeCfg.smashBannerEnabled]);
+
+  useEffect(() => {
+    if (hud.phase === 'MATCH_OVER' && !settledMatchRef.current && profileService) {
+      settledMatchRef.current = true;
+      const prof = profileService.getProfile();
+      const usedTrial =
+        prof.equippedArcadeWeaponId && !prof.unlockedWeapons.includes(prof.equippedArcadeWeaponId)
+          ? prof.equippedArcadeWeaponId
+          : null;
+      const res = profileService.settleMatch({
+        won: hud.matchWinner === 'human',
+        difficulty,
+        rallyCount: hud.matchEndSummary?.longestRally ?? hud.gameLongestRally,
+        humanScore: hud.humanScore,
+        aiScore: hud.aiScore,
+        tourStopId: tourStop?.id ?? null,
+        careerStageId: careerStage?.id ?? null,
+        usedTrialWeaponId: usedTrial,
+      });
+      setSettlement(res);
+      onProfileChange?.(res.profile);
+    } else if (hud.phase === 'SERVE_READY' && hud.humanScore === 0 && hud.aiScore === 0) {
+      settledMatchRef.current = false;
+      setSettlement(null);
+    }
+  }, [hud.phase, hud.matchWinner, hud.humanScore, hud.aiScore]);
 
   const activeModal: ActiveModal =
     hud.phase === 'MATCH_OVER'
@@ -639,13 +740,102 @@ export function OfflineMatchView({
         isCompactMobile ? 'compact-mobile-layout' : ''
       }`}
     >
-      <div className="canvas-host" ref={hostRef} />
+      {!sharedViewport && <div className="canvas-host" ref={hostRef} />}
+
+      {/* M9 TIME_FREEZE Frost Border */}
+      {activePlayMode === 'ARCADE' && hud.activeUltimate?.id === 'TIME_FREEZE' && (
+        <div className="arcade-frost-border" aria-hidden="true" />
+      )}
+
+      {/* M9 Active Ultimate Banner */}
+      {activePlayMode === 'ARCADE' && hud.activeUltimate && hudVis.showTopScoreboard && (
+        <div className="arcade-ult-banner" role="status">
+          <span>⚡ {hud.activeUltimate.caster === 'human' ? '我方' : '對手'}發動</span>
+          <strong>{ARCADE_ULTIMATE_CATALOG[hud.activeUltimate.id].name}</strong>
+          <small>{hud.activeUltimate.remainingSec.toFixed(1)}s</small>
+        </div>
+      )}
+
+      {/* M9 REALISTIC 95% Clear Minimalist TV Broadcast Score Strip */}
+      {activePlayMode === 'REALISTIC' && hudVis.showTopScoreboard && (
+        <div className="realistic-tv-strip" data-testid="realistic-tv-score-strip">
+          <div className="realistic-tv-row">
+            <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
+            <span className="rtv-name">YOU</span>
+            <span className="rtv-games">{hud.humanGamesWon}</span>
+            <span className="rtv-score">{hud.humanScore}</span>
+          </div>
+          <div className="realistic-tv-row">
+            <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
+            <span className="rtv-name">{aiBadgeLabel}</span>
+            <span className="rtv-games">{hud.aiGamesWon}</span>
+            <span className="rtv-score">{hud.aiScore}</span>
+          </div>
+          <div className="realistic-tv-actions">
+            <button
+              type="button"
+              className="rtv-mini-btn"
+              onClick={() =>
+                handleCameraChange(
+                  cameraMode === 'first_person'
+                    ? 'chase'
+                    : cameraMode === 'chase'
+                      ? 'broadcast'
+                      : 'first_person',
+                )
+              }
+            >
+              {cameraMode === 'first_person' ? '1P' : cameraMode === 'chase' ? '追尾' : '轉播'}
+            </button>
+            <button type="button" className="rtv-mini-btn" onClick={handlePauseMatch}>
+              暫停
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* M9 ARCADE Dual Ultimate Energy Gauges */}
+      {activePlayMode === 'ARCADE' && hudVis.showTopScoreboard && (
+        <div
+          className={`arcade-energy-dock ${showKeyGuide && !touchActive ? 'with-shortcut-bar' : ''}`}
+          data-testid="arcade-energy-dock"
+        >
+          <div className="arcade-gauge-wrap">
+            <span>你 {Math.round(hud.arcadeEnergy?.human ?? 0)}%</span>
+            <div className="arcade-gauge-bg">
+              <div
+                className={`arcade-gauge-fill ${hud.humanUltimateReady ? 'is-ready' : ''}`}
+                style={{ width: `${Math.min(100, hud.arcadeEnergy?.human ?? 0)}%` }}
+              />
+            </div>
+          </div>
+          {hud.humanUltimateReady && !touchActive && (
+            <button
+              type="button"
+              className="arcade-ult-trigger-btn"
+              data-testid="arcade-ult-btn"
+              onClick={() => viewportRef.current?.triggerHumanUltimate()}
+            >
+              ⚡ 大招 [Z]
+            </button>
+          )}
+          <div className="arcade-gauge-wrap">
+            <span>AI {Math.round(hud.arcadeEnergy?.ai ?? 0)}%</span>
+            <div className="arcade-gauge-bg">
+              <div
+                className="arcade-gauge-fill is-ai"
+                style={{ width: `${Math.min(100, hud.arcadeEnergy?.ai ?? 0)}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* M7.3 + M7.7 P0-5/P1-2 Unified Top Stack: Inline Wind Badge + Scoreboard Capsule + <= 1 Verdict Pill */}
       {hudVis.showTopScoreboard && (
         <div className="hud-top-stack">
           <div className="hud-scoreboard-row">
-            {isCompactMobile && (
+            {isCompactMobile && activePlayMode !== 'REALISTIC' && (
               <div className="mobile-score-capsule">
                 <span className="mobile-capsule-side">
                   <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
@@ -710,7 +900,7 @@ export function OfflineMatchView({
           </div>
         )}
 
-      {isCompactMobile && hudVis.showTopScoreboard && (
+      {isCompactMobile && activePlayMode !== 'REALISTIC' && hudVis.showTopScoreboard && (
         <div className="mobile-top-actions">
           <button
             type="button"
@@ -742,8 +932,8 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {/* Top-Left Desktop Broadcast Scoreboard (hidden when any modal active) */}
-      {hudVis.showTopScoreboard && (
+      {/* Top-Left Desktop Broadcast Scoreboard (hidden in REALISTIC 95% mode or when modal active) */}
+      {hudVis.showTopScoreboard && activePlayMode !== 'REALISTIC' && (
       <div className="hud-card hud-top-left">
         <div className="brand-row">
           <span className="brand-title">AEROSHUTTLE // 離線 AI 對打</span>
@@ -905,8 +1095,8 @@ export function OfflineMatchView({
       </div>
       )}
 
-      {/* Top-Right: Hit Quality & Launch Speed HUD (hidden during rally & modals for single-focus play) */}
-      {hudVis.showTopScoreboard && hud.phase !== 'IN_RALLY' && (
+      {/* Top-Right: Hit Quality & Launch Speed HUD (hidden in REALISTIC mode, during rally & modals) */}
+      {hudVis.showTopScoreboard && activePlayMode !== 'REALISTIC' && hud.phase !== 'IN_RALLY' && (
       <div className="hud-card hud-top-right">
         <div className="panel-heading">
           <span>即時擊球品質與球速</span>
@@ -1003,12 +1193,12 @@ export function OfflineMatchView({
 
       <SmashSpeedBanner
         key={smashBanner?.key ?? 0}
-        visible={hudVis.showTopScoreboard && smashBanner !== null}
+        visible={modeCfg.smashBannerEnabled && hudVis.showTopScoreboard && smashBanner !== null}
         speedKmh={smashBanner?.speedKmh ?? 0}
       />
 
-      {/* Bottom-Left: Biomechanics Stamina & Split-Step (hidden during rally and modals) */}
-      {hudVis.showTopScoreboard && hud.phase !== 'IN_RALLY' && (
+      {/* Bottom-Left: Biomechanics Stamina & Split-Step (hidden in REALISTIC mode, during rally and modals) */}
+      {hudVis.showTopScoreboard && activePlayMode !== 'REALISTIC' && hud.phase !== 'IN_RALLY' && (
       <div className="hud-card hud-bottom-left">
         <div className="panel-heading">
           <span>生物力學體能與啟動步</span>
@@ -1040,9 +1230,9 @@ export function OfflineMatchView({
       </div>
       )}
 
-      {/* Bottom-Right: Collapsible Controls Cheat Sheet (hidden completely in touch mode or during rally/modals) */}
-      {hudVis.showTopScoreboard && !touchActive && hud.phase !== 'IN_RALLY' && (
-        <div className="hud-card hud-bottom-right">
+      {/* Bottom-Right: Collapsible Controls Guide (hidden in REALISTIC, touch mode, rally, modals) */}
+      {hudVis.showTopScoreboard && activePlayMode !== 'REALISTIC' && !touchActive && hud.phase !== 'IN_RALLY' && (
+        <div className={`hud-card hud-bottom-right ${showKeyGuide && !touchActive ? 'with-shortcut-bar' : ''}`}>
           <div className="panel-heading">
             <span>操作按鍵說明（鍵鼠／手把）</span>
             <button
@@ -1077,6 +1267,8 @@ export function OfflineMatchView({
           hud.phase === 'CHALLENGE_WINDOW') && (
           <TouchControlsOverlay
             controller={touchController}
+            playMode={activePlayMode}
+            ultimateReady={Boolean(hud.humanUltimateReady)}
             isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
             isServePhase={hud.phase === 'SERVE_READY'}
             modalLocked={hud.phase === 'CHALLENGE_WINDOW' && hud.canHumanChallenge}
@@ -1604,6 +1796,23 @@ export function OfflineMatchView({
                       <span>總致勝分 {hud.matchEndSummary.totalHumanWinners}</span>
                       <span>對手總失誤 {hud.matchEndSummary.totalAiErrors}</span>
                       <span>整場最長多拍 {hud.matchEndSummary.longestRally} 拍</span>
+                    </div>
+                  </div>
+                )}
+                {settlement && (
+                  <div className="match-reward-box" data-testid="match-reward-box">
+                    <strong>獲得金幣 +{settlement.totalCoinsEarned.toLocaleString()}</strong>
+                    <div className="match-reward-meta">
+                      <span>對戰 +{settlement.matchCoins}</span>
+                      {settlement.firstClearCoins > 0 && <span>巡迴首通 +{settlement.firstClearCoins.toLocaleString()}</span>}
+                      {settlement.starCoins > 0 && (
+                        <span>
+                          生涯 {settlement.starsEarned}★ +{settlement.starCoins.toLocaleString()}
+                        </span>
+                      )}
+                      {settlement.unlockedWokFree && (
+                        <span className="match-reward-unlock">🎁 首勝免費解鎖「黑鐵炒鍋」！</span>
+                      )}
                     </div>
                   </div>
                 )}

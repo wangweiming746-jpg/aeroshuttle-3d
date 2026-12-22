@@ -315,9 +315,9 @@ describe('M8 Pro-Tour Kinetic Realism & Complete P0/P1 Acceptance Suite', () => 
     expect(GRAPHICS_QUALITY_PRESETS.POWER_SAVER.cameraFlashesEnabled).toBe(false);
     expect(GRAPHICS_QUALITY_PRESETS.POWER_SAVER.cameraShakeAllowed).toBe(false);
 
-    // PWA v6 cache check
+    // PWA v7 cache check
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
-    expect(viteSrc).toContain('aeroshuttle-pwa-v6');
+    expect(viteSrc).toContain('aeroshuttle-pwa-v7');
 
     console.info(
       `[M8 Broadcast/VFX] mobileBroadcastCourtWidth=${(widthFrac * 100).toFixed(1)}%, fovPunch=${(camRig.camera.fov - fovBefore).toFixed(2)}°`,

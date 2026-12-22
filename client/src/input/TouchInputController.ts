@@ -162,6 +162,7 @@ export interface TouchFrameOutput {
   sliceVelocity: Vec3;
   aimTarget: Vec3;
   hasAimOverride: boolean;
+  ultimatePressed?: boolean;
 }
 
 export const JOYSTICK_RADIUS_PX = 54;
@@ -211,6 +212,7 @@ export class TouchInputController {
   private lungeEdge = false;
   private diveEdge = false;
   private jumpEdge = false;
+  private ultimateEdge = false;
   private lastLungeTriggerMs = -9999;
   private lastLungeMoveDir: { x: number; z: number } | null = null;
   private splitFeedbackId = 0;
@@ -593,16 +595,22 @@ export class TouchInputController {
     };
   }
 
+  public triggerUltimate(): void {
+    this.ultimateEdge = true;
+  }
+
   public consumeTouchFrame(nowMs: number = this.nowProvider()): TouchFrameOutput {
     const splitStepPressed = this.splitEdge;
     const lungePressed = this.lungeEdge;
     const divePressed = this.diveEdge;
     const jumpPressed = this.jumpEdge;
+    const ultimatePressed = this.ultimateEdge;
     const lungeDirFallback = this.lastLungeMoveDir;
     this.splitEdge = false;
     this.lungeEdge = false;
     this.diveEdge = false;
     this.jumpEdge = false;
+    this.ultimateEdge = false;
     this.lastLungeMoveDir = null;
 
     let releaseIntent = this.queuedReleaseIntent;
@@ -656,6 +664,7 @@ export class TouchInputController {
       sliceVelocity,
       aimTarget: { ...this.aimWorld },
       hasAimOverride,
+      ultimatePressed,
     };
   }
 }
