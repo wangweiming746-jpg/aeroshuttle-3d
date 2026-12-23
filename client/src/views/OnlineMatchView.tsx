@@ -15,6 +15,7 @@ import { PerformancePanel } from '../components/PerformancePanel.js';
 import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
 import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
+import { IconExitFullscreen, IconFullscreen, IconSettings } from '../components/UiIcons.js';
 import {
   type InputDeviceMode,
   type InputModePreference,
@@ -684,7 +685,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
             aria-label="全螢幕切換"
           >
-            {isFullscreen ? '⤫' : '⛶'}
+            {isFullscreen ? <IconExitFullscreen size={17} /> : <IconFullscreen size={17} />}
           </button>
           <button
             type="button"
@@ -693,7 +694,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
             title="展開對戰選單與設定"
             aria-label="設定選單"
           >
-            ⚙
+            <IconSettings size={17} />
           </button>
         </div>
       )}

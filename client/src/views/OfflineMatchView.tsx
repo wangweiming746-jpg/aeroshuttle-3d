@@ -26,6 +26,12 @@ import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
 import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import {
+  IconExitFullscreen,
+  IconFullscreen,
+  IconPause,
+  IconSettings,
+} from '../components/UiIcons.js';
+import {
   type InputDeviceMode,
   type InputModePreference,
   TouchInputController,
@@ -791,6 +797,7 @@ export function OfflineMatchView({
             <button
               type="button"
               className="rtv-mini-btn"
+              aria-label={`切換視角，目前 ${cameraMode === 'first_person' ? '第一人稱' : cameraMode === 'chase' ? '追尾' : '轉播'}`}
               onClick={() =>
                 handleCameraChange(
                   cameraMode === 'first_person'
@@ -803,7 +810,12 @@ export function OfflineMatchView({
             >
               {cameraMode === 'first_person' ? '1P' : cameraMode === 'chase' ? '追尾' : '轉播'}
             </button>
-            <button type="button" className="rtv-mini-btn" onClick={handlePauseMatch}>
+            <button
+              type="button"
+              className="rtv-mini-btn"
+              aria-label="暫停比賽"
+              onClick={handlePauseMatch}
+            >
               暫停
             </button>
           </div>
@@ -820,7 +832,7 @@ export function OfflineMatchView({
             title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
             aria-label="全螢幕切換"
           >
-            {isFullscreen ? '⤫' : '⛶'}
+            {isFullscreen ? <IconExitFullscreen size={17} /> : <IconFullscreen size={17} />}
           </button>
           <button
             type="button"
@@ -829,7 +841,7 @@ export function OfflineMatchView({
             title="展開對戰選單與設定"
             aria-label="設定選單"
           >
-            ⚙
+            <IconSettings size={17} />
           </button>
         </div>
       )}
@@ -954,7 +966,7 @@ export function OfflineMatchView({
             title="暫停比賽"
             aria-label="暫停比賽"
           >
-            ⏸
+            <IconPause size={16} />
           </button>
           <button
             type="button"
@@ -963,7 +975,7 @@ export function OfflineMatchView({
             title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
             aria-label="全螢幕切換"
           >
-            {isFullscreen ? '⤫' : '⛶'}
+            {isFullscreen ? <IconExitFullscreen size={17} /> : <IconFullscreen size={17} />}
           </button>
           <button
             type="button"
@@ -972,7 +984,7 @@ export function OfflineMatchView({
             title="展開對戰選單與設定"
             aria-label="設定選單"
           >
-            ⚙
+            <IconSettings size={17} />
           </button>
         </div>
       )}

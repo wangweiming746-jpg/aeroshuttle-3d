@@ -1,12 +1,13 @@
 import { useEffect, useState } from 'react';
 import { detectTouchDevice } from '../input/TouchInputController.js';
 import { enterFullscreenLandscape } from '../platform/NativeBridge.js';
+import { IconClose, IconRotatePhone } from './UiIcons.js';
 
 function isPortraitTouchViewport(): boolean {
   if (typeof window === 'undefined') return false;
   const touch = detectTouchDevice();
-  const narrow = window.innerWidth <= 960;
-  return (touch || narrow) && window.innerHeight > window.innerWidth;
+  const narrowPhone = window.innerWidth <= 640;
+  return (touch || narrowPhone) && window.innerHeight > window.innerWidth;
 }
 
 export function OrientationGuard() {
@@ -35,7 +36,9 @@ export function OrientationGuard() {
 
   return (
     <div className="orientation-toast-banner" role="status" aria-live="polite">
-      <span className="orientation-toast-icon" aria-hidden="true">📱↻</span>
+      <span className="orientation-toast-icon" aria-hidden="true">
+        <IconRotatePhone size={16} />
+      </span>
       <span>建議橫屏全螢幕，雙手操作視野更廣</span>
       <button
         type="button"
@@ -52,7 +55,7 @@ export function OrientationGuard() {
         onClick={() => setDismissed(true)}
         aria-label="關閉提示"
       >
-        ✕
+        <IconClose size={14} />
       </button>
     </div>
   );

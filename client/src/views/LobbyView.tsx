@@ -43,6 +43,19 @@ import type { LivingStageMode } from '../scene/OfflineMatchViewport.js';
 import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
 import { parseRoomCodeFromSearch } from '../utils/roomInvite.js';
 import type { RedeemCodeVerifier } from '@aeroshuttle/shared';
+import {
+  IconClose,
+  IconCoins,
+  IconMusicNote,
+  IconPlay,
+  IconRacket,
+  IconSettings,
+  IconShield,
+  IconSparkles,
+  IconStore,
+  IconTrophy,
+  IconUsers,
+} from '../components/UiIcons.js';
 
 export type OnlineLaunchIntent =
   | { kind: 'create'; playerName: string; serverUrl: string; options: RoomRuleOptions }
@@ -255,8 +268,23 @@ export function LobbyView({
     });
   };
 
+  useEffect(() => {
+    if (panel === 'HOME') return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        openPanel('HOME');
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
   return (
-    <div className="living-lobby-root" data-testid="living-arena-lobby">
+    <div
+      className="living-lobby-root"
+      data-testid="living-arena-lobby"
+      data-play-mode={playMode}
+    >
       {/* Transparent 3D Racket Rack drag surface when in Workshop */}
       {panel === 'WORKSHOP' && (
         <div
@@ -296,7 +324,9 @@ export function LobbyView({
           </span>
         </div>
         <div className="living-wallet-pill" data-testid="lobby-wallet">
-          <span className="living-coin-dot">●</span>
+          <span className="living-coin-dot" aria-hidden="true">
+            <IconCoins size={15} />
+          </span>
           <strong>{coins.toLocaleString()}</strong>
           <button
             type="button"
@@ -313,31 +343,37 @@ export function LobbyView({
           <button
             type="button"
             className="living-mini-btn living-mini-accent"
+            aria-expanded={panel === 'STORE'}
             onClick={() => openPanel('STORE')}
           >
-            商店
+            <IconStore size={13} />
+            <span>商店</span>
           </button>
         </div>
         {!isOnline && <div className="living-offline-chip">離線單機模式</div>}
       </header>
 
       {/* Top-Right Corner Anchor: Friends 6-Code Room + Settings */}
-      <nav className="living-anchor living-top-right">
+      <nav className="living-anchor living-top-right" aria-label="大廳工具列">
         <button
           type="button"
           className={`living-chip-btn ${panel === 'FRIENDS' ? 'is-active' : ''}`}
           data-testid="lobby-friends-btn"
+          aria-expanded={panel === 'FRIENDS'}
           onClick={() => openPanel(panel === 'FRIENDS' ? 'HOME' : 'FRIENDS')}
         >
-          好友連線
+          <IconUsers size={15} />
+          <span>好友連線</span>
         </button>
         <button
           type="button"
           className={`living-chip-btn ${panel === 'SETTINGS' ? 'is-active' : ''}`}
           data-testid="lobby-settings-btn"
+          aria-expanded={panel === 'SETTINGS'}
           onClick={() => openPanel(panel === 'SETTINGS' ? 'HOME' : 'SETTINGS')}
         >
-          設定
+          <IconSettings size={15} />
+          <span>設定</span>
         </button>
       </nav>
 
@@ -348,17 +384,21 @@ export function LobbyView({
             type="button"
             className={`living-mode-pill ${playMode === 'REALISTIC' ? 'is-active-pro' : ''}`}
             data-testid="lobby-mode-realistic"
+            aria-pressed={playMode === 'REALISTIC'}
             onClick={() => handleModeSwitch('REALISTIC')}
           >
-            劇院寫實
+            <IconShield size={14} />
+            <span>劇院寫實</span>
           </button>
           <button
             type="button"
             className={`living-mode-pill ${playMode === 'ARCADE' ? 'is-active-arcade' : ''}`}
             data-testid="lobby-mode-arcade"
+            aria-pressed={playMode === 'ARCADE'}
             onClick={() => handleModeSwitch('ARCADE')}
           >
-            娛樂大招
+            <IconSparkles size={14} />
+            <span>娛樂大招</span>
           </button>
         </div>
         <div className="living-nav-row">
@@ -366,17 +406,25 @@ export function LobbyView({
             type="button"
             className={`living-nav-btn ${panel === 'WORKSHOP' ? 'is-active' : ''}`}
             data-testid="lobby-workshop-btn"
+            aria-expanded={panel === 'WORKSHOP'}
             onClick={() => openPanel(panel === 'WORKSHOP' ? 'HOME' : 'WORKSHOP')}
           >
-            裝備工坊
+            <span className="living-nav-inner">
+              <IconRacket size={15} />
+              <span>裝備工坊</span>
+            </span>
           </button>
           <button
             type="button"
             className={`living-nav-btn ${panel === 'TOUR' ? 'is-active' : ''}`}
             data-testid="lobby-tour-btn"
+            aria-expanded={panel === 'TOUR'}
             onClick={() => openPanel(panel === 'TOUR' ? 'HOME' : 'TOUR')}
           >
-            巡迴／生涯
+            <span className="living-nav-inner">
+              <IconTrophy size={15} />
+              <span>巡迴／生涯</span>
+            </span>
           </button>
         </div>
       </div>
@@ -384,10 +432,11 @@ export function LobbyView({
       {/* Bottom-Right Corner Anchor: Quick Match Options + Slanted PLAY CTA */}
       {panel === 'HOME' && (
         <div className="living-anchor living-bottom-right">
-          <div className="living-quick-opts">
+          <div className="living-quick-opts" role="group" aria-label="快速開打設定">
             <button
               type="button"
               className={`living-mini-btn ${offlineMatchMode === 'singles' ? 'is-on' : ''}`}
+              aria-pressed={offlineMatchMode === 'singles'}
               onClick={() => setOfflineMatchMode('singles')}
             >
               1v1
@@ -395,6 +444,7 @@ export function LobbyView({
             <button
               type="button"
               className={`living-mini-btn ${offlineMatchMode === 'doubles' ? 'is-on' : ''}`}
+              aria-pressed={offlineMatchMode === 'doubles'}
               onClick={() => setOfflineMatchMode('doubles')}
             >
               2v2
@@ -404,6 +454,7 @@ export function LobbyView({
                 key={d}
                 type="button"
                 className={`living-mini-btn ${aiDifficulty === d ? 'is-on' : ''}`}
+                aria-pressed={aiDifficulty === d}
                 onClick={() => {
                   setAiDifficulty(d);
                   saveAiDifficulty(d);
@@ -425,7 +476,10 @@ export function LobbyView({
               })
             }
           >
-            <span>立即開打</span>
+            <span className="living-play-main">
+              <IconPlay size={16} />
+              <span>立即開打</span>
+            </span>
             <small>PLAY</small>
           </button>
         </div>
@@ -437,7 +491,8 @@ export function LobbyView({
           <div className="living-dock-head">
             <h3>球拍架工坊</h3>
             <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              返回
+              <IconClose size={13} />
+              <span>返回</span>
             </button>
           </div>
           <div className="cam-row">
@@ -648,7 +703,8 @@ export function LobbyView({
                 flashToast(`已試音 ${tensionLbs} lbs 線床`);
               }}
             >
-              撥弦試音
+              <IconMusicNote size={13} />
+              <span>撥弦試音</span>
             </button>
           </div>
         </aside>
@@ -660,7 +716,8 @@ export function LobbyView({
           <div className="living-dock-head">
             <h3>世界巡迴與生涯試煉</h3>
             <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              返回
+              <IconClose size={13} />
+              <span>返回</span>
             </button>
           </div>
           <div className="cam-row">
@@ -772,7 +829,8 @@ export function LobbyView({
           <div className="living-dock-head">
             <h3>特惠商店</h3>
             <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              關閉
+              <IconClose size={13} />
+              <span>關閉</span>
             </button>
           </div>
           <div className="living-dock-scroll">
@@ -838,7 +896,8 @@ export function LobbyView({
           <div className="living-dock-head">
             <h3>好友連線（6 碼房）</h3>
             <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              關閉
+              <IconClose size={13} />
+              <span>關閉</span>
             </button>
           </div>
           <div className="living-form-stack">
@@ -882,6 +941,7 @@ export function LobbyView({
               <input
                 type="text"
                 maxLength={6}
+                aria-label="6 碼房間代碼"
                 value={roomCode}
                 onChange={(e) => setRoomCode(e.target.value.toUpperCase())}
                 placeholder="輸入 6 碼房號"
@@ -949,7 +1009,8 @@ export function LobbyView({
           <div className="living-dock-head">
             <h3>設定</h3>
             <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              關閉
+              <IconClose size={13} />
+              <span>關閉</span>
             </button>
           </div>
           <div className="living-dock-scroll">
@@ -999,6 +1060,7 @@ export function LobbyView({
                 <div className="cam-row">
                   <input
                     type="text"
+                    aria-label="活動序號"
                     value={redeemInput}
                     onChange={(e) => setRedeemInput(e.target.value)}
                     placeholder="輸入活動序號"
@@ -1045,7 +1107,11 @@ export function LobbyView({
         </div>
       )}
 
-      {toast && <div className="living-toast">{toast}</div>}
+      {toast && (
+        <div className="living-toast" role="status" aria-live="polite">
+          {toast}
+        </div>
+      )}
     </div>
   );
 }
