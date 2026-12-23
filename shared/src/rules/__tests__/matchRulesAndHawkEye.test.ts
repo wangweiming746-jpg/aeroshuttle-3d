@@ -210,7 +210,7 @@ describe('BWF Dual Formats (BWF_21 & BWF_15), Law 1.3 & Hawk-Eye IRS', () => {
 
     // 4. Failed challenges deduct 1 each; at 0 remaining, further challenges are rejected
     sm.recordGroundLanding({
-      impactPos: { x: 2.8, y: 0.0135, z: 4.0 }, // clearly OUT
+      impactPos: { x: 2.66, y: 0.0135, z: 4.0 }, // clearly OUT, within 100 mm of 2.59 m singles sideline
       lastHitter: 'playerA',
       isServeShot: false,
       forceLineJudgeError: false,
@@ -221,7 +221,7 @@ describe('BWF Dual Formats (BWF_21 & BWF_15), Law 1.3 & Hawk-Eye IRS', () => {
     expect(sm.getState().challengesRemaining.playerA).toBe(1);
 
     sm.recordGroundLanding({
-      impactPos: { x: 2.8, y: 0.0135, z: 4.0 },
+      impactPos: { x: 2.66, y: 0.0135, z: 4.0 },
       lastHitter: 'playerA',
       isServeShot: false,
       forceLineJudgeError: false,
@@ -231,7 +231,7 @@ describe('BWF Dual Formats (BWF_21 & BWF_15), Law 1.3 & Hawk-Eye IRS', () => {
     expect(sm.getState().challengesRemaining.playerA).toBe(0);
 
     sm.recordGroundLanding({
-      impactPos: { x: 2.8, y: 0.0135, z: 4.0 },
+      impactPos: { x: 2.66, y: 0.0135, z: 4.0 },
       lastHitter: 'playerA',
       isServeShot: false,
       forceLineJudgeError: false,

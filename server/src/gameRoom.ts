@@ -10,6 +10,7 @@ import {
   LUNGE_REACH,
   NORMAL_REACH,
   RallyTrajectoryRecorder,
+  SERVER_MIN_SWING_INTERVAL_SEC,
   SparringAI,
   Vec3Math,
   canLocalPlayerChallenge,
@@ -180,6 +181,12 @@ export class GameRoom {
     playerB2: 0,
   };
   private readonly lastSlotHitTime: Record<PlayerSlotId, number> = {
+    playerA1: -999,
+    playerA2: -999,
+    playerB1: -999,
+    playerB2: -999,
+  };
+  private readonly lastSlotSwingTime: Record<PlayerSlotId, number> = {
     playerA1: -999,
     playerA2: -999,
     playerB1: -999,
@@ -757,6 +764,10 @@ export class GameRoom {
   }
 
   private prepareNextPoint(): void {
+    this.lastSlotSwingTime.playerA1 = -999;
+    this.lastSlotSwingTime.playerA2 = -999;
+    this.lastSlotSwingTime.playerB1 = -999;
+    this.lastSlotSwingTime.playerB2 = -999;
     const rs = this.ruleMachine.getState();
     if (rs.matchWinner) {
       this.phase = 'MATCH_OVER';
@@ -935,8 +946,13 @@ export class GameRoom {
       return;
     }
 
-    if (this.lastHitter === team || (this.lastSlotHitTime[slotId] > -100 && this.simTime - this.lastSlotHitTime[slotId] < 0.12)) {
-      this.recordViolation(slotId, 'DOUBLE_HIT_REJECTED', '120 ms 內同隊／同球員連擊違例');
+    // Check server-side 350 ms swing interval against lastSlotHitTime / lastSlotSwingTime
+    if (
+      this.lastHitter === team ||
+      (this.lastSlotHitTime[slotId] > -100 && this.simTime - this.lastSlotHitTime[slotId] < SERVER_MIN_SWING_INTERVAL_SEC) ||
+      (this.lastSlotSwingTime[slotId] > -100 && this.simTime - this.lastSlotSwingTime[slotId] < SERVER_MIN_SWING_INTERVAL_SEC)
+    ) {
+      this.recordViolation(slotId, 'DOUBLE_HIT_REJECTED', '350 ms 內同隊／同球員連擊違例');
       this.sendRejectHit(slotId, claim.sequence, '不可連擊', 'DOUBLE_HIT_REJECTED');
       return;
     }
@@ -1013,6 +1029,8 @@ export class GameRoom {
       this.sendRejectHit(slotId, claim.sequence, '球體高度超出可擊範圍', 'OUT_OF_REACH_HIT');
       return;
     }
+    // Record swing timestamp after spoof/reach checks so invalid spoof claims cannot poison slot cooldown
+    this.lastSlotSwingTime[slotId] = this.simTime;
 
     const boundedOffset = Math.max(
       0.05,

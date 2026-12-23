@@ -959,6 +959,7 @@ export function solveControlledBallistic(params: {
   maxElevDeg: number;
   preferFlat: boolean;
   minNetClearance?: number;
+  maxApexY?: number;
   hitterSide: 1 | -1;
   wind?: Vec3;
 }): BallisticSolution {
@@ -975,6 +976,7 @@ export function solveControlledBallistic(params: {
     maxElevDeg,
     preferFlat,
     minNetClearance = 0.06,
+    maxApexY,
     hitterSide,
     wind,
   } = params;
@@ -1009,7 +1011,9 @@ export function solveControlledBallistic(params: {
       }
       const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
       const flatBias = preferFlat ? Math.max(0, elev) * 0.035 + sol.sim.flightTime * 0.8 : -elev * 0.02;
-      const cost = rErr * 30 + flatBias;
+      const apexPenalty =
+        maxApexY !== undefined && sol.sim.peakY > maxApexY ? (sol.sim.peakY - maxApexY) * 260 : 0;
+      const cost = rErr * 30 + flatBias + apexPenalty;
       if (cost < bestCost) {
         bestCost = cost;
         best = sol;
@@ -1080,9 +1084,9 @@ export function solveControlledBallistic(params: {
 }
 
 /**
- * Inverse ballistic solver specialized for tight frontcourt Net Shots (7–14 m/s):
- * balances exact frontcourt landing distance against desired net tape clearance
- * (0.025–0.09 m for sweet-spot gentle drops; 0.35–0.65 m loose pop-ups when overcharged).
+ * Inverse ballistic solver specialized for tight frontcourt Net Shots:
+ * guarantees legal net passage (+0.035..0.12 m), landing in [0.35, 1.80 m],
+ * and low apex (<= 1.88 m preferred, <= 1.95 m hard target) even from low contacts (y0 = 0.45 m).
  */
 export function solveNetShotBallistic(params: {
   startPos: Vec3;
@@ -1095,6 +1099,7 @@ export function solveNetShotBallistic(params: {
   maxSpeed?: number;
   minClearance?: number;
   preferredClearance?: number;
+  maxApexY?: number;
   hitterSide: 1 | -1;
   wind?: Vec3;
 }): BallisticSolution {
@@ -1105,20 +1110,21 @@ export function solveNetShotBallistic(params: {
     targetR,
     targetX,
     targetZ,
-    minSpeed = 5.5,
-    maxSpeed = 19.5,
-    minClearance = 0.024,
-    preferredClearance = 0.044,
+    minSpeed = 4.5,
+    maxSpeed = 22,
+    minClearance = 0.035,
+    preferredClearance = 0.06,
+    maxApexY = 1.88,
     hitterSide,
     wind,
   } = params;
 
   const tx = targetX ?? startPos.x + dirX * targetR;
   const tz = targetZ ?? startPos.z + dirZ * targetR;
-  const isLow = startPos.y < 1.15;
-  const minElev = isLow ? 22 : 4;
-  const maxElev = 70;
-  const stepDeg = preferredClearance > 0.2 ? 6 : 4.5;
+  const isLow = startPos.y < 1.35;
+  const minElev = isLow ? 10 : 4;
+  const maxElev = 76;
+  const stepDeg = 1.5;
 
   const solveAlongRay = (
     cDirX: number,
@@ -1148,21 +1154,26 @@ export function solveNetShotBallistic(params: {
 
       const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
       const clearErr = Math.abs(sol.sim.netClearance - preferredClearance);
-      const belowBandPenalty = sol.sim.netClearance < minClearance ? 60 : 0;
-      const highPopupPenalty =
-        preferredClearance < 0.15 && sol.sim.netClearance > 0.11
-          ? (sol.sim.netClearance - 0.11) * 90
-          : 0;
+      const belowBandPenalty = sol.sim.netClearance < minClearance ? 180 : 0;
+      const highClearPenalty =
+        sol.sim.netClearance > 0.125 ? (sol.sim.netClearance - 0.125) * 260 : 0;
+      const apexPenalty =
+        sol.sim.peakY > maxApexY ? (sol.sim.peakY - maxApexY) * 420 : 0;
+      const hardApexPenalty =
+        sol.sim.peakY > 1.94 ? 600 + (sol.sim.peakY - 1.94) * 1000 : 0;
       const distBeyondNet = Math.abs(sol.sim.landedZ);
-      const pastServiceLinePenalty =
-        preferredClearance < 0.15 && distBeyondNet > 1.8 ? (distBeyondNet - 1.8) * 60 : 0;
-      const tooCloseNetPenalty =
-        preferredClearance < 0.15 && distBeyondNet < 0.3 ? (0.3 - distBeyondNet) * 60 : 0;
+      const pastServiceLinePenalty = distBeyondNet > 1.8 ? (distBeyondNet - 1.8) * 320 : 0;
+      const tooCloseNetPenalty = distBeyondNet < 0.35 ? (0.35 - distBeyondNet) * 280 : 0;
 
       const cost =
-        preferredClearance < 0.15
-          ? clearErr * 42 + rErr * 8 + belowBandPenalty + highPopupPenalty + pastServiceLinePenalty + tooCloseNetPenalty
-          : rErr * 28 + clearErr * 22 + belowBandPenalty;
+        clearErr * 42 +
+        rErr * 16 +
+        belowBandPenalty +
+        highClearPenalty +
+        apexPenalty +
+        hardApexPenalty +
+        pastServiceLinePenalty +
+        tooCloseNetPenalty;
 
       if (cost < bestCost) {
         bestCost = cost;
@@ -1372,6 +1383,7 @@ export function solveJumpDropBallistic(params: {
   maxElevDeg?: number;
   minNetClearance?: number;
   preferredClearance?: number;
+  maxApexY?: number;
   hitterSide: 1 | -1;
   wind?: Vec3;
 }): BallisticSolution {
@@ -1388,6 +1400,7 @@ export function solveJumpDropBallistic(params: {
     maxElevDeg = 32,
     minNetClearance = 0.055,
     preferredClearance = 0.08,
+    maxApexY = 2.6,
     hitterSide,
     wind,
   } = params;
@@ -1399,12 +1412,14 @@ export function solveJumpDropBallistic(params: {
     const rErr = Math.hypot(sol.sim.landedX - tx, sol.sim.landedZ - tz);
     const belowFloor = sol.sim.netClearance < minNetClearance ? 300 : 0;
     const highPop = sol.sim.netClearance > 0.11 ? (sol.sim.netClearance - 0.11) * 95 : 0;
+    const apexPenalty =
+      sol.sim.peakY > maxApexY ? (sol.sim.peakY - maxApexY) * 280 : 0;
     const clearErr = Math.abs(sol.sim.netClearance - preferredClearance);
     const landAbsZ = Math.abs(sol.sim.landedZ);
     const outFrontPenalty =
-      landAbsZ > 1.95 ? (landAbsZ - 1.95) * 140 : landAbsZ < 0.85 ? (0.85 - landAbsZ) * 140 : 0;
+      landAbsZ > 1.98 ? (landAbsZ - 1.98) * 180 : landAbsZ < 0.85 ? (0.85 - landAbsZ) * 180 : 0;
     const cutSpeedBias = sol.speed < 26 ? (26 - sol.speed) * 0.08 : 0;
-    return rErr * 48 + clearErr * 28 + belowFloor + highPop + outFrontPenalty + cutSpeedBias;
+    return rErr * 48 + clearErr * 28 + belowFloor + highPop + apexPenalty + outFrontPenalty + cutSpeedBias;
   };
 
   const netTopApprox = getNetTopHeight(startPos.x * 0.5) + minNetClearance;

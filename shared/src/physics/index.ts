@@ -10,4 +10,5 @@ export * from './racketHit.js';
 export * from './ballisticSolver.js';
 export * from './contextualShot.js';
 export * from './lookahead.js';
+export * from './swingStateMachine.js';
 export * from './scratchpad.js';

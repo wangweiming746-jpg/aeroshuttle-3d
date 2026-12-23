@@ -522,13 +522,12 @@ export class CameraRig {
         : FIRST_PERSON_EYE_HEIGHT_M + clamp(playerPos?.y ?? 0, 0, 1.2);
       const rawEyeZ = (playerPos ? playerPos.z : this.anchorPos.z) + 0.08 * s;
       const eyeZ =
-        s === 1 ? clamp(rawEyeZ, -6.85, -0.42) : clamp(rawEyeZ, 0.42, 6.85);
+        s === 1 ? clamp(rawEyeZ, -6.85, -0.48) : clamp(rawEyeZ, 0.48, 6.85);
       this.targetPos.set(eyeX, eyeY, eyeZ);
       clampCameraToArenaSafeBounds(this.targetPos);
 
-      // M9.2: Strictly clamp REALISTIC 1P high-lob pitch <= +44° and blend court/net centerline anchor weight
-      const fpvMaxPitch =
-        this.playMode === 'REALISTIC' ? 44 : this.isMobileLandscapeFraming() ? 17 : 20;
+      // M8.1: Hard-clamp 1P pitch to [-14°, +20°] (+17° mobile landscape) in ALL modes (including REALISTIC)
+      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
       const fpvFov = this.isMobileLandscapeFraming() ? 54 : 60;
 
       if (isDeadBall) {
@@ -854,8 +853,7 @@ export class CameraRig {
 
     if (this.mode === 'first_person') {
       const fpvBaseFov = this.isMobileLandscapeFraming() ? 54 : 60;
-      const fpvMaxPitch =
-        this.playMode === 'REALISTIC' ? 44 : this.isMobileLandscapeFraming() ? 17 : 20;
+      const fpvMaxPitch = this.isMobileLandscapeFraming() ? 17 : 20;
       const posSmoothTau = isDeadBall ? 0.045 : 0.075;
       smoothDampVec3(this.camera.position, this.targetPos, this.camPosVel, posSmoothTau, dt);
 
@@ -863,9 +861,9 @@ export class CameraRig {
       const xLim = isDeadBall ? 2.85 : 3.15;
       this.camera.position.x = clamp(this.camera.position.x, -xLim, xLim);
       if (this.facingSign === 1) {
-        this.camera.position.z = clamp(this.camera.position.z, -6.85, -0.42);
+        this.camera.position.z = clamp(this.camera.position.z, -6.85, -0.48);
       } else {
-        this.camera.position.z = clamp(this.camera.position.z, 0.42, 6.85);
+        this.camera.position.z = clamp(this.camera.position.z, 0.48, 6.85);
       }
       clampCameraToArenaSafeBounds(this.camera.position);
 
@@ -880,7 +878,7 @@ export class CameraRig {
             : 0.14;
       smoothDampVec3(this.lookAtTarget, this.targetLookAt, this.lookAtVel, lookSmoothTau, dt);
 
-      // Post-smooth hard clamp on pitch (<= +44° in REALISTIC, <= +20° / +17° mobile in ARCADE)
+      // M8.1: Post-smooth hard clamp on pitch (<= +20° / +17° mobile landscape in ALL modes)
       _nextDir.subVectors(this.lookAtTarget, this.camera.position);
       const lookDist = Math.max(0.5, _nextDir.length());
       _nextDir.divideScalar(lookDist);

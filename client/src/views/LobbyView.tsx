@@ -1,16 +1,9 @@
 import {
   AI_DIFFICULTY_META,
   AI_DIFFICULTY_ORDER,
-  ARCADE_ULTIMATE_CATALOG,
-  ARCADE_WEAPON_CATALOG,
-  ARCADE_WEAPON_ORDER,
   CAREER_CHAPTER_LABELS,
   CAREER_STAGES,
   DAILY_REWARD_COINS,
-  RACKET_CATALOG,
-  RACKET_MODEL_ORDER,
-  STARTER_MILESTONES,
-  STORE_PRODUCTS,
   WORLD_TOUR_STOPS,
   type AiDifficulty,
   type ArcadeWeaponId,
@@ -24,7 +17,7 @@ import {
   type RulePresetId,
   type WorldTourStopSpec,
 } from '@aeroshuttle/shared';
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
   type InputModePreference,
   loadInputModePreference,
@@ -34,19 +27,22 @@ import { getDefaultServerUrl } from '../net/networkTransport.js';
 import type { ProfileService } from '../profile/LocalProfileRepository.js';
 import {
   type GraphicsQualityTier,
-  QUALITY_TIER_LABELS,
   loadGraphicsQuality,
   saveGraphicsQuality,
 } from '../scene/GraphicsQualityManager.js';
 import type { InspectItemKind } from '../scene/RacketRackProp.js';
 import type { LivingStageMode } from '../scene/OfflineMatchViewport.js';
 import { loadAiDifficulty, saveAiDifficulty } from '../utils/aiDifficultyStorage.js';
+import { loadAudioPrefs, saveAudioPrefs } from '../utils/audioPrefsStorage.js';
 import { parseRoomCodeFromSearch } from '../utils/roomInvite.js';
 import type { RedeemCodeVerifier } from '@aeroshuttle/shared';
+import { ArmoryShowcaseModal } from '../components/ArmoryShowcaseModal.js';
+import { GameSegmentedControl } from '../components/GameControls.js';
+import { StorefrontModal } from '../components/StorefrontModal.js';
+import { SystemSettingsModal } from '../components/SystemSettingsModal.js';
 import {
   IconClose,
   IconCoins,
-  IconMusicNote,
   IconPlay,
   IconRacket,
   IconSettings,
@@ -71,10 +67,12 @@ export interface OfflineLaunchConfig {
 }
 
 export interface LobbyViewProps {
+  initialPanel?: 'HOME' | 'WORKSHOP';
   profileService?: ProfileService;
   redeemVerifier?: RedeemCodeVerifier;
   profile?: PlayerProfile;
   onProfileChange?: (next: PlayerProfile) => void;
+  onAudioPrefsChange?: (prefs: { volume: number; muted: boolean }) => void;
   initialRoomCode?: string | null;
   reconnectCandidate?: {
     roomCode: string;
@@ -99,10 +97,12 @@ export interface LobbyViewProps {
 type LobbyPanel = 'HOME' | 'WORKSHOP' | 'TOUR' | 'SETTINGS' | 'FRIENDS' | 'STORE';
 
 export function LobbyView({
+  initialPanel = 'HOME',
   profileService,
   redeemVerifier,
   profile,
   onProfileChange,
+  onAudioPrefsChange,
   initialRoomCode,
   reconnectCandidate,
   onStageModeChange,
@@ -114,7 +114,8 @@ export function LobbyView({
   onEnterSandbox,
   onEnterOnline,
 }: LobbyViewProps) {
-  const [panel, setPanel] = useState<LobbyPanel>('HOME');
+  const [panel, setPanel] = useState<LobbyPanel>(initialPanel);
+  const [audioPrefs, setAudioPrefs] = useState(() => loadAudioPrefs());
   const [playMode, setPlayMode] = useState<GamePlayMode>(profile?.preferredPlayMode ?? 'REALISTIC');
   const [offlineMatchMode, setOfflineMatchMode] = useState<MatchMode>('singles');
   const [aiDifficulty, setAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
@@ -157,7 +158,6 @@ export function LobbyView({
     return coarse && !fineHover;
   });
 
-  const dragRef = useRef<{ active: boolean; x: number; y: number }>({ active: false, x: 0, y: 0 });
   const serverUrl = getDefaultServerUrl();
 
   const flashToast = (msg: string) => {
@@ -269,7 +269,14 @@ export function LobbyView({
   };
 
   useEffect(() => {
-    if (panel === 'HOME') return;
+    if (initialPanel === 'WORKSHOP') {
+      setPanel('WORKSHOP');
+      onStageModeChange?.('LOBBY_WORKSHOP');
+    }
+  }, [initialPanel]);
+
+  useEffect(() => {
+    if (panel === 'HOME' || panel === 'SETTINGS') return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         openPanel('HOME');
@@ -285,429 +292,259 @@ export function LobbyView({
       data-testid="living-arena-lobby"
       data-play-mode={playMode}
     >
-      {/* Transparent 3D Racket Rack drag surface when in Workshop */}
-      {panel === 'WORKSHOP' && (
-        <div
-          className="living-workshop-drag-zone"
-          data-testid="workshop-drag-zone"
-          onPointerDown={(e) => {
-            dragRef.current = { active: true, x: e.clientX, y: e.clientY };
-          }}
-          onPointerMove={(e) => {
-            if (!dragRef.current.active) return;
-            const dx = e.clientX - dragRef.current.x;
-            const dy = e.clientY - dragRef.current.y;
-            dragRef.current.x = e.clientX;
-            dragRef.current.y = e.clientY;
-            onRotateWorkshopInspect?.(dx, dy);
-          }}
-          onPointerUp={() => {
-            dragRef.current.active = false;
-          }}
-          onPointerCancel={() => {
-            dragRef.current.active = false;
-          }}
-          onPointerLeave={() => {
-            dragRef.current.active = false;
-          }}
-        >
-          <span className="living-drag-hint">拖曳 360° 旋轉檢視</span>
-        </div>
-      )}
+      {/* Stage 3/3 Clean 3-Zone Living Arena Lobby (65%+ Central Viewport Open to 3D Court) */}
+      {panel !== 'WORKSHOP' && panel !== 'STORE' && (
+        <>
+          {/* Zone 1: Minimal Top Bar (<= 46px) */}
+          <header className="lobby-topbar" data-testid="lobby-topbar">
+            <div className="lobby-topbar-left">
+              <div className="lobby-logo-slash">
+                <span className="lobby-logo-name">AEROSHUTTLE 3D</span>
+                <span className="lobby-logo-mode">
+                  {playMode === 'REALISTIC' ? 'PRO 劇院寫實' : 'ARCADE 娛樂大招'}
+                </span>
+              </div>
+              {!isOnline && <div className="living-offline-chip">離線</div>}
+            </div>
 
-      {/* Top-Left Corner Anchor: Brand + Coins + Daily +600 */}
-      <header className="living-anchor living-top-left">
-        <div className="living-brand-slash">
-          <span className="living-brand-name">AEROSHUTTLE 3D</span>
-          <span className="living-brand-mode">
-            {playMode === 'REALISTIC' ? 'PRO 劇院寫實' : 'ARCADE 大招派對'}
-          </span>
-        </div>
-        <div className="living-wallet-pill" data-testid="lobby-wallet">
-          <span className="living-coin-dot" aria-hidden="true">
-            <IconCoins size={15} />
-          </span>
-          <strong>{coins.toLocaleString()}</strong>
-          <button
-            type="button"
-            className="living-mini-btn"
-            onClick={() => {
-              if (!profileService) return;
-              const r = profileService.claimDailyReward();
-              onProfileChange?.(r.profile);
-              flashToast(r.message);
-            }}
-          >
-            每日 +{DAILY_REWARD_COINS}
-          </button>
-          <button
-            type="button"
-            className="living-mini-btn living-mini-accent"
-            aria-expanded={panel === 'STORE'}
-            onClick={() => openPanel('STORE')}
-          >
-            <IconStore size={13} />
-            <span>商店</span>
-          </button>
-        </div>
-        {!isOnline && <div className="living-offline-chip">離線單機模式</div>}
-      </header>
-
-      {/* Top-Right Corner Anchor: Friends 6-Code Room + Settings */}
-      <nav className="living-anchor living-top-right" aria-label="大廳工具列">
-        <button
-          type="button"
-          className={`living-chip-btn ${panel === 'FRIENDS' ? 'is-active' : ''}`}
-          data-testid="lobby-friends-btn"
-          aria-expanded={panel === 'FRIENDS'}
-          onClick={() => openPanel(panel === 'FRIENDS' ? 'HOME' : 'FRIENDS')}
-        >
-          <IconUsers size={15} />
-          <span>好友連線</span>
-        </button>
-        <button
-          type="button"
-          className={`living-chip-btn ${panel === 'SETTINGS' ? 'is-active' : ''}`}
-          data-testid="lobby-settings-btn"
-          aria-expanded={panel === 'SETTINGS'}
-          onClick={() => openPanel(panel === 'SETTINGS' ? 'HOME' : 'SETTINGS')}
-        >
-          <IconSettings size={15} />
-          <span>設定</span>
-        </button>
-      </nav>
-
-      {/* Bottom-Left Corner Anchor: Dual-Mode Toggle + Workshop + Tour/Career */}
-      <div className="living-anchor living-bottom-left">
-        <div className="living-mode-toggle" role="group" aria-label="遊戲模式切換">
-          <button
-            type="button"
-            className={`living-mode-pill ${playMode === 'REALISTIC' ? 'is-active-pro' : ''}`}
-            data-testid="lobby-mode-realistic"
-            aria-pressed={playMode === 'REALISTIC'}
-            onClick={() => handleModeSwitch('REALISTIC')}
-          >
-            <IconShield size={14} />
-            <span>劇院寫實</span>
-          </button>
-          <button
-            type="button"
-            className={`living-mode-pill ${playMode === 'ARCADE' ? 'is-active-arcade' : ''}`}
-            data-testid="lobby-mode-arcade"
-            aria-pressed={playMode === 'ARCADE'}
-            onClick={() => handleModeSwitch('ARCADE')}
-          >
-            <IconSparkles size={14} />
-            <span>娛樂大招</span>
-          </button>
-        </div>
-        <div className="living-nav-row">
-          <button
-            type="button"
-            className={`living-nav-btn ${panel === 'WORKSHOP' ? 'is-active' : ''}`}
-            data-testid="lobby-workshop-btn"
-            aria-expanded={panel === 'WORKSHOP'}
-            onClick={() => openPanel(panel === 'WORKSHOP' ? 'HOME' : 'WORKSHOP')}
-          >
-            <span className="living-nav-inner">
-              <IconRacket size={15} />
-              <span>裝備工坊</span>
-            </span>
-          </button>
-          <button
-            type="button"
-            className={`living-nav-btn ${panel === 'TOUR' ? 'is-active' : ''}`}
-            data-testid="lobby-tour-btn"
-            aria-expanded={panel === 'TOUR'}
-            onClick={() => openPanel(panel === 'TOUR' ? 'HOME' : 'TOUR')}
-          >
-            <span className="living-nav-inner">
-              <IconTrophy size={15} />
-              <span>巡迴／生涯</span>
-            </span>
-          </button>
-        </div>
-      </div>
-
-      {/* Bottom-Right Corner Anchor: Quick Match Options + Slanted PLAY CTA */}
-      {panel === 'HOME' && (
-        <div className="living-anchor living-bottom-right">
-          <div className="living-quick-opts" role="group" aria-label="快速開打設定">
-            <button
-              type="button"
-              className={`living-mini-btn ${offlineMatchMode === 'singles' ? 'is-on' : ''}`}
-              aria-pressed={offlineMatchMode === 'singles'}
-              onClick={() => setOfflineMatchMode('singles')}
-            >
-              1v1
-            </button>
-            <button
-              type="button"
-              className={`living-mini-btn ${offlineMatchMode === 'doubles' ? 'is-on' : ''}`}
-              aria-pressed={offlineMatchMode === 'doubles'}
-              onClick={() => setOfflineMatchMode('doubles')}
-            >
-              2v2
-            </button>
-            {AI_DIFFICULTY_ORDER.map((d) => (
+            <nav className="lobby-topbar-right" aria-label="大廳工具列">
+              <div className="lobby-top-wallet" data-testid="lobby-wallet">
+                <span className="living-coin-dot" aria-hidden="true">
+                  <IconCoins size={14} />
+                </span>
+                <strong>{coins.toLocaleString()}</strong>
+                <button
+                  type="button"
+                  className="lobby-daily-chip"
+                  onClick={() => {
+                    if (!profileService) return;
+                    const r = profileService.claimDailyReward();
+                    onProfileChange?.(r.profile);
+                    flashToast(r.message);
+                  }}
+                >
+                  每日 +{DAILY_REWARD_COINS}
+                </button>
+              </div>
               <button
-                key={d}
                 type="button"
-                className={`living-mini-btn ${aiDifficulty === d ? 'is-on' : ''}`}
-                aria-pressed={aiDifficulty === d}
-                onClick={() => {
-                  setAiDifficulty(d);
-                  saveAiDifficulty(d);
-                }}
+                className="lobby-top-btn is-gold"
+                aria-expanded={false}
+                onClick={() => openPanel('STORE')}
               >
-                {AI_DIFFICULTY_META[d].label}
+                <IconStore size={14} />
+                <span>商店</span>
               </button>
-            ))}
-          </div>
-          <button
-            type="button"
-            className="living-play-cta"
-            data-testid="lobby-play-btn"
-            onClick={() =>
-              onEnterOffline(offlineMatchMode, aiDifficulty, {
-                matchMode: offlineMatchMode,
-                aiDifficulty,
-                playMode,
-              })
-            }
-          >
-            <span className="living-play-main">
-              <IconPlay size={16} />
-              <span>立即開打</span>
-            </span>
-            <small>PLAY</small>
-          </button>
-        </div>
+              <button
+                type="button"
+                className={`lobby-top-btn ${panel === 'FRIENDS' ? 'is-active' : ''}`}
+                data-testid="lobby-friends-btn"
+                aria-expanded={panel === 'FRIENDS'}
+                onClick={() => openPanel(panel === 'FRIENDS' ? 'HOME' : 'FRIENDS')}
+              >
+                <IconUsers size={14} />
+                <span>好友連線</span>
+              </button>
+              <button
+                type="button"
+                className={`lobby-top-btn ${panel === 'SETTINGS' ? 'is-active' : ''}`}
+                data-testid="lobby-settings-btn"
+                aria-expanded={panel === 'SETTINGS'}
+                onClick={() => openPanel(panel === 'SETTINGS' ? 'HOME' : 'SETTINGS')}
+              >
+                <IconSettings size={14} />
+                <span>設定</span>
+              </button>
+            </nav>
+          </header>
+
+          {/* Zone 2: Slim Left Navigation Rail (<= 160px) */}
+          <aside className="lobby-left-rail" data-testid="lobby-left-rail">
+            <div className="lobby-mode-card" role="group" aria-label="遊戲模式切換">
+              <button
+                type="button"
+                className={`lobby-mode-tab ${playMode === 'REALISTIC' ? 'is-active-pro' : ''}`}
+                data-testid="lobby-mode-realistic"
+                aria-pressed={playMode === 'REALISTIC'}
+                onClick={() => handleModeSwitch('REALISTIC')}
+              >
+                <IconShield size={14} />
+                <span>
+                  <strong>PRO</strong>
+                  <small>劇院寫實</small>
+                </span>
+              </button>
+              <button
+                type="button"
+                className={`lobby-mode-tab ${playMode === 'ARCADE' ? 'is-active-arcade' : ''}`}
+                data-testid="lobby-mode-arcade"
+                aria-pressed={playMode === 'ARCADE'}
+                onClick={() => handleModeSwitch('ARCADE')}
+              >
+                <IconSparkles size={14} />
+                <span>
+                  <strong>ARCADE</strong>
+                  <small>娛樂大招</small>
+                </span>
+              </button>
+            </div>
+
+            <button
+              type="button"
+              className="lobby-entry-card"
+              data-testid="lobby-workshop-btn"
+              aria-expanded={false}
+              onClick={() => openPanel('WORKSHOP')}
+            >
+              <span className="lobby-entry-icon">
+                <IconRacket size={18} />
+              </span>
+              <span className="lobby-entry-text">
+                <strong>裝備工坊</strong>
+                <small>ARMORY</small>
+              </span>
+            </button>
+
+            <button
+              type="button"
+              className={`lobby-entry-card ${panel === 'TOUR' ? 'is-active' : ''}`}
+              data-testid="lobby-tour-btn"
+              aria-expanded={panel === 'TOUR'}
+              onClick={() => openPanel(panel === 'TOUR' ? 'HOME' : 'TOUR')}
+            >
+              <span className="lobby-entry-icon">
+                <IconTrophy size={18} />
+              </span>
+              <span className="lobby-entry-text">
+                <strong>巡迴生涯</strong>
+                <small>TOUR</small>
+              </span>
+            </button>
+          </aside>
+
+          {/* Zone 3: Bottom-Right Chamfered Launch Config Card (260-290px) */}
+          {panel === 'HOME' && (
+            <section className="lobby-launch-card" data-testid="lobby-launch-card">
+              <div className="lobby-launch-row">
+                <span className="lobby-launch-label">賽制</span>
+                <GameSegmentedControl<MatchMode>
+                  ariaLabel="賽制"
+                  value={offlineMatchMode}
+                  onChange={setOfflineMatchMode}
+                  options={[
+                    { value: 'singles', label: '1v1' },
+                    { value: 'doubles', label: '2v2' },
+                  ]}
+                />
+              </div>
+              <div className="lobby-launch-row">
+                <span className="lobby-launch-label">AI</span>
+                <GameSegmentedControl<AiDifficulty>
+                  ariaLabel="AI 強度"
+                  compact
+                  value={aiDifficulty}
+                  onChange={(d) => {
+                    setAiDifficulty(d);
+                    saveAiDifficulty(d);
+                  }}
+                  options={AI_DIFFICULTY_ORDER.map((d) => ({
+                    value: d,
+                    label: AI_DIFFICULTY_META[d].label,
+                  }))}
+                />
+              </div>
+              <button
+                type="button"
+                className="lobby-play-cta"
+                data-testid="lobby-play-btn"
+                onClick={() =>
+                  onEnterOffline(offlineMatchMode, aiDifficulty, {
+                    matchMode: offlineMatchMode,
+                    aiDifficulty,
+                    playMode,
+                  })
+                }
+              >
+                <IconPlay size={17} />
+                <span>立即開打</span>
+                <small>PLAY</small>
+              </button>
+            </section>
+          )}
+        </>
       )}
 
-      {/* Workshop Side Dock (Physical Racket Rack + 24-30 lbs Pluck + 4 Rackets & 5 Weapons) */}
+      {/* Independent Full-Screen 3D Armory Showcase (52% / 48% Open Split) */}
       {panel === 'WORKSHOP' && (
-        <aside className="living-side-dock living-dock-right" data-testid="workshop-panel">
-          <div className="living-dock-head">
-            <h3>球拍架工坊</h3>
-            <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              <IconClose size={13} />
-              <span>返回</span>
-            </button>
-          </div>
-          <div className="cam-row">
-            <button
-              type="button"
-              className={`btn btn-compact ${workshopTab === 'RACKETS' ? 'btn-active' : ''}`}
-              onClick={() => {
-                setWorkshopTab('RACKETS');
-                onInspectWorkshopItem?.('PRO_RACKET', inspectedRacket);
-              }}
-            >
-              競技球拍 ({RACKET_MODEL_ORDER.length})
-            </button>
-            <button
-              type="button"
-              className={`btn btn-compact ${workshopTab === 'WEAPONS' ? 'btn-active' : ''}`}
-              onClick={() => {
-                setWorkshopTab('WEAPONS');
-                onInspectWorkshopItem?.('ARCADE_WEAPON', inspectedWeapon);
-              }}
-            >
-              娛樂武器 (5)
-            </button>
-          </div>
-
-          <div className="living-dock-scroll">
-            {workshopTab === 'RACKETS' ? (
-              <div className="living-item-list">
-                {RACKET_MODEL_ORDER.map((rid) => {
-                  const s = RACKET_CATALOG[rid];
-                  const owned = unlockedRackets.includes(rid);
-                  const equipped = profile?.equippedRacketId === rid;
-                  return (
-                    <div
-                      key={rid}
-                      className={`living-item-card ${inspectedRacket === rid ? 'is-selected' : ''}`}
-                      onClick={() => {
-                        setInspectedRacket(rid);
-                        onInspectWorkshopItem?.('PRO_RACKET', rid);
-                      }}
-                    >
-                      <div className="living-item-top">
-                        <strong>{s.displayLabel}</strong>
-                        <span className="living-tag-chip">{s.brand}</span>
-                      </div>
-                      <div className="living-item-stats">
-                        速 {s.physicsModifiers.speedMult >= 1 ? '+' : ''}
-                        {Math.round((s.physicsModifiers.speedMult - 1) * 100)}% · 甜區{' '}
-                        {s.physicsModifiers.sweetSpotScale >= 1 ? '+' : ''}
-                        {Math.round((s.physicsModifiers.sweetSpotScale - 1) * 100)}% · 體耗{' '}
-                        {s.physicsModifiers.staminaCostMult >= 1 ? '+' : ''}
-                        {Math.round((s.physicsModifiers.staminaCostMult - 1) * 100)}%
-                      </div>
-                      <div className="living-item-actions">
-                        {owned ? (
-                          <button
-                            type="button"
-                            className={`btn btn-compact ${equipped ? 'btn-active' : ''}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!profileService) return;
-                              const r = profileService.equipRacket(rid);
-                              onProfileChange?.(r.profile);
-                              flashToast(r.message);
-                            }}
-                          >
-                            {equipped ? '已裝備' : '裝備'}
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            className="btn btn-compact btn-primary"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!profileService) return;
-                              const r = profileService.buyRacket(rid);
-                              onProfileChange?.(r.profile);
-                              flashToast(r.message);
-                            }}
-                          >
-                            {s.priceCoins.toLocaleString()} 金幣
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            ) : (
-              <div className="living-item-list">
-                {ARCADE_WEAPON_ORDER.map((wid) => {
-                  const w = ARCADE_WEAPON_CATALOG[wid];
-                  const ult = ARCADE_ULTIMATE_CATALOG[w.ultimateId];
-                  const owned = unlockedWeapons.includes(wid);
-                  const trials = trialCounts[wid] ?? 0;
-                  const equipped = profile?.equippedArcadeWeaponId === wid;
-                  return (
-                    <div
-                      key={wid}
-                      className={`living-item-card ${inspectedWeapon === wid ? 'is-selected' : ''}`}
-                      onClick={() => {
-                        setInspectedWeapon(wid);
-                        onInspectWorkshopItem?.('ARCADE_WEAPON', wid);
-                      }}
-                    >
-                      <div className="living-item-top">
-                        <strong>{w.name}</strong>
-                        <span className="living-tag-chip">{ult.shortLabel}</span>
-                      </div>
-                      <div className="living-item-stats">{w.description}</div>
-                      <div className="living-item-actions">
-                        {owned || trials > 0 ? (
-                          <button
-                            type="button"
-                            className={`btn btn-compact ${equipped ? 'btn-active' : ''}`}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!profileService) return;
-                              const r = profileService.equipArcadeWeapon(wid);
-                              onProfileChange?.(r.profile);
-                              flashToast(r.message);
-                            }}
-                          >
-                            {equipped ? '已裝備' : owned ? '裝備' : `試用 (${trials} 場)`}
-                          </button>
-                        ) : w.unlockKind === 'FIRST_WIN_FREE' ? (
-                          <span className="living-muted">首勝免費解鎖</span>
-                        ) : w.unlockKind === 'COINS' ? (
-                          <button
-                            type="button"
-                            className="btn btn-compact btn-primary"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              if (!profileService) return;
-                              const r = profileService.buyArcadeWeaponWithCoins(wid);
-                              onProfileChange?.(r.profile);
-                              flashToast(r.message);
-                            }}
-                          >
-                            {w.priceCoins.toLocaleString()} 金幣
-                          </button>
-                        ) : (
-                          <>
-                            <button
-                              type="button"
-                              className="btn btn-compact btn-primary"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!profileService || !w.sku) return;
-                                void profileService
-                                  .purchaseStoreProduct(w.sku as 'weapon_plasma_saber')
-                                  .then((r) => {
-                                    onProfileChange?.(r.profile);
-                                    flashToast(r.message);
-                                  });
-                              }}
-                            >
-                              NT$ {w.priceTwd}
-                            </button>
-                            <button
-                              type="button"
-                              className="btn btn-compact"
-                              onClick={(e) => {
-                                e.stopPropagation();
-                                if (!profileService) return;
-                                void profileService
-                                  .grantWeaponTrialViaAd(wid, (left) => setAdCountdown(left > 0 ? left : null))
-                                  .then((r) => {
-                                    setAdCountdown(null);
-                                    onProfileChange?.(r.profile);
-                                    flashToast(r.message);
-                                  });
-                              }}
-                            >
-                              廣告試用
-                            </button>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-
-          <div className="living-tension-bar">
-            <label htmlFor="tension-slider">穿線磅數：{tensionLbs} lbs</label>
-            <input
-              id="tension-slider"
-              type="range"
-              min={24}
-              max={30}
-              step={1}
-              value={tensionLbs}
-              onChange={(e) => {
-                const v = Number(e.target.value);
-                setTensionLbs(v);
-                if (profileService) onProfileChange?.(profileService.setStringTension(v));
-              }}
-            />
-            <button
-              type="button"
-              className="btn btn-compact btn-active"
-              data-testid="workshop-pluck-btn"
-              onClick={() => {
-                onPluckTensionPreview?.(tensionLbs);
-                flashToast(`已試音 ${tensionLbs} lbs 線床`);
-              }}
-            >
-              <IconMusicNote size={13} />
-              <span>撥弦試音</span>
-            </button>
-          </div>
-        </aside>
+        <ArmoryShowcaseModal
+          tab={workshopTab}
+          onTabChange={setWorkshopTab}
+          inspectedRacket={inspectedRacket}
+          onInspectRacket={setInspectedRacket}
+          inspectedWeapon={inspectedWeapon}
+          onInspectWeapon={setInspectedWeapon}
+          equippedRacketId={profile?.equippedRacketId ?? 'starter_alloy'}
+          equippedWeaponId={profile?.equippedArcadeWeaponId ?? null}
+          unlockedRackets={unlockedRackets}
+          unlockedWeapons={unlockedWeapons}
+          trialCounts={trialCounts}
+          coins={coins}
+          tensionLbs={tensionLbs}
+          onTensionChange={(v) => {
+            setTensionLbs(v);
+            if (profileService) onProfileChange?.(profileService.setStringTension(v));
+          }}
+          onPluckTension={(v) => {
+            onPluckTensionPreview?.(v);
+            flashToast(`已試音 ${v} lbs 線床`);
+          }}
+          onRotate={(dx, dy) => onRotateWorkshopInspect?.(dx, dy)}
+          onEquipRacket={(rid) => {
+            if (!profileService) return;
+            const r = profileService.equipRacket(rid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onBuyRacket={(rid) => {
+            if (!profileService) return;
+            const r = profileService.buyRacket(rid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onEquipWeapon={(wid) => {
+            if (!profileService) return;
+            const r = profileService.equipArcadeWeapon(wid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onBuyWeaponCoins={(wid) => {
+            if (!profileService) return;
+            const r = profileService.buyArcadeWeaponWithCoins(wid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onBuyWeaponStore={(sku) => {
+            if (!profileService) return;
+            void profileService
+              .purchaseStoreProduct(sku as 'weapon_plasma_saber')
+              .then((r) => {
+                onProfileChange?.(r.profile);
+                flashToast(r.message);
+              });
+          }}
+          onTrialWeaponAd={(wid) => {
+            if (!profileService) return;
+            void profileService
+              .grantWeaponTrialViaAd(wid, (left) => setAdCountdown(left > 0 ? left : null))
+              .then((r) => {
+                setAdCountdown(null);
+                onProfileChange?.(r.profile);
+                flashToast(r.message);
+              });
+          }}
+          onInspectChange={(kind, id) => onInspectWorkshopItem?.(kind, id)}
+          onClose={() => openPanel('HOME')}
+        />
       )}
 
       {/* World Tour (6 Stops) & Career (3 Chapters x 5 Stages = 15) */}
@@ -823,71 +660,62 @@ export function LobbyView({
         </aside>
       )}
 
-      {/* Store Modal (MockLocalStoreAdapter — ready for M10 Billing v8) */}
+      {/* Full-Screen 3-Column Commercial Storefront Showcase */}
       {panel === 'STORE' && (
-        <aside className="living-side-dock living-dock-right" data-testid="store-panel">
-          <div className="living-dock-head">
-            <h3>特惠商店</h3>
-            <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              <IconClose size={13} />
-              <span>關閉</span>
-            </button>
-          </div>
-          <div className="living-dock-scroll">
-            <div className="living-item-list">
-              {STORE_PRODUCTS.map((p) => {
-                const owned = profile?.purchasedSkus.includes(p.id) ?? false;
-                return (
-                  <div key={p.id} className="living-item-card">
-                    <div className="living-item-top">
-                      <strong>{p.title}</strong>
-                      <span className="living-tag-chip">{p.priceLabel}</span>
-                    </div>
-                    <div className="living-item-stats">{p.description}</div>
-                    <button
-                      type="button"
-                      disabled={owned}
-                      className={`btn btn-compact ${owned ? '' : 'btn-primary'}`}
-                      onClick={() => {
-                        if (!profileService) return;
-                        void profileService.purchaseStoreProduct(p.id).then((r) => {
-                          onProfileChange?.(r.profile);
-                          flashToast(r.message);
-                        });
-                      }}
-                    >
-                      {owned ? '已擁有' : `購買 ${p.priceLabel}`}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="living-milestones">
-              <h4>新手里程碑</h4>
-              {STARTER_MILESTONES.map((m) => {
-                const claimed = profile?.claimedMilestones.includes(m.id) ?? false;
-                return (
-                  <div key={m.id} className="living-milestone-row">
-                    <span>{m.label}</span>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      disabled={claimed}
-                      onClick={() => {
-                        if (!profileService) return;
-                        const r = profileService.claimStarterMilestone(m.id);
-                        onProfileChange?.(r.profile);
-                        if (r.ok) flashToast(`+${r.coinsGranted.toLocaleString()} 金幣`);
-                      }}
-                    >
-                      {claimed ? '已領取' : `+${m.coins.toLocaleString()}`}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </div>
-        </aside>
+        <StorefrontModal
+          profile={profile}
+          coins={coins}
+          onBuyStoreSku={(sku) => {
+            if (!profileService) return;
+            void profileService
+              .purchaseStoreProduct(sku as 'all_access_bundle')
+              .then((r) => {
+                onProfileChange?.(r.profile);
+                flashToast(r.message);
+              });
+          }}
+          onBuyWeaponCoins={(wid) => {
+            if (!profileService) return;
+            const r = profileService.buyArcadeWeaponWithCoins(wid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onTrialWeaponAd={(wid) => {
+            if (!profileService) return;
+            void profileService
+              .grantWeaponTrialViaAd(wid, (left) => setAdCountdown(left > 0 ? left : null))
+              .then((r) => {
+                setAdCountdown(null);
+                onProfileChange?.(r.profile);
+                flashToast(r.message);
+              });
+          }}
+          onBuyRacket={(rid) => {
+            if (!profileService) return;
+            const r = profileService.buyRacket(rid);
+            onProfileChange?.(r.profile);
+            flashToast(r.message);
+          }}
+          onClaimMilestone={(id) => {
+            if (!profileService) return;
+            const r = profileService.claimStarterMilestone(id as 'first_win');
+            onProfileChange?.(r.profile);
+            if (r.ok) flashToast(`+${r.coinsGranted.toLocaleString()} 金幣`);
+          }}
+          onGoToEquip={(kind, id) => {
+            if (kind === 'ARCADE_WEAPON') {
+              setWorkshopTab('WEAPONS');
+              setInspectedWeapon(id as ArcadeWeaponId);
+            } else {
+              setWorkshopTab('RACKETS');
+              setInspectedRacket(id as RacketModelId);
+            }
+            setPanel('WORKSHOP');
+            onStageModeChange?.('LOBBY_WORKSHOP');
+            onInspectWorkshopItem?.(kind, id);
+          }}
+          onClose={() => openPanel('HOME')}
+        />
       )}
 
       {/* Friends 6-Code Online Room Modal (Preserved Render Multiplayer) */}
@@ -1003,97 +831,56 @@ export function LobbyView({
         </aside>
       )}
 
-      {/* Settings Drawer (Quality, Input, Offline Redeem Code Box, Folded Lab) */}
+      {/* Unified Commercial Full-Screen System Settings Modal (92% x 88%, defaults to AV tab) */}
       {panel === 'SETTINGS' && (
-        <aside className="living-side-dock living-dock-right" data-testid="lobby-settings-panel">
-          <div className="living-dock-head">
-            <h3>設定</h3>
-            <button type="button" className="living-mini-btn" onClick={() => openPanel('HOME')}>
-              <IconClose size={13} />
-              <span>關閉</span>
-            </button>
-          </div>
-          <div className="living-dock-scroll">
-            <div className="living-form-stack">
-              {!isPureMobileTouch && (
-                <div className="lobby-field">
-                  <span>操作裝置</span>
-                  <div className="cam-row">
-                    {(['auto', 'desktop', 'touch'] as const).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={`btn btn-compact ${inputPref === m ? 'btn-active' : ''}`}
-                        onClick={() => {
-                          setInputPref(m);
-                          saveInputModePreference(m);
-                        }}
-                      >
-                        {m === 'auto' ? '自動' : m === 'desktop' ? '鍵鼠' : '觸控'}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              )}
-
-              <div className="lobby-field">
-                <span>畫質預設</span>
-                <div className="cam-row">
-                  {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
-                    <button
-                      key={tier}
-                      type="button"
-                      className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        setQualityTier(tier);
-                        saveGraphicsQuality(tier);
-                      }}
-                    >
-                      {QUALITY_TIER_LABELS[tier]}
-                    </button>
-                  ))}
-                </div>
-              </div>
-
-              <div className="lobby-field living-redeem-box" data-testid="redeem-code-section">
-                <span>序號兌換</span>
-                <div className="cam-row">
-                  <input
-                    type="text"
-                    aria-label="活動序號"
-                    value={redeemInput}
-                    onChange={(e) => setRedeemInput(e.target.value)}
-                    placeholder="輸入活動序號"
-                    autoComplete="off"
-                    spellCheck={false}
-                    className="living-room-input"
-                  />
-                  <button
-                    type="button"
-                    className="btn btn-compact btn-active"
-                    onClick={() => void handleRedeem()}
-                  >
-                    兌換
-                  </button>
-                </div>
-                {redeemStatus && <small className="living-muted">{redeemStatus}</small>}
-              </div>
-
-              <details className="lobby-dev-details" data-testid="lobby-lab-drawer">
-                <summary>{profile?.labUnlocked ? '物理實驗室（已啟用）' : '進階選項'}</summary>
-                <div className="lobby-dev-body">
-                  <button
-                    type="button"
-                    className="btn btn-compact btn-active"
-                    onClick={onEnterSandbox}
-                  >
-                    開啟物理實驗室
-                  </button>
-                </div>
-              </details>
-            </div>
-          </div>
-        </aside>
+        <SystemSettingsModal
+          context="lobby"
+          initialTab="AV"
+          testId="lobby-settings-panel"
+          fps={60}
+          isPureMobileTouch={isPureMobileTouch}
+          difficulty={aiDifficulty}
+          onDifficultyChange={(d) => {
+            setAiDifficulty(d);
+            saveAiDifficulty(d);
+          }}
+          draftMatchMode={offlineMatchMode}
+          onDraftMatchModeChange={setOfflineMatchMode}
+          draftRulePreset={presetId}
+          onDraftRulePresetChange={setPresetId}
+          volume={audioPrefs.volume}
+          onVolumeChange={(v) => {
+            const next = { ...audioPrefs, volume: v };
+            setAudioPrefs(next);
+            saveAudioPrefs(next);
+            onAudioPrefsChange?.(next);
+          }}
+          muted={audioPrefs.muted}
+          onMutedChange={(m) => {
+            const next = { ...audioPrefs, muted: m };
+            setAudioPrefs(next);
+            saveAudioPrefs(next);
+            onAudioPrefsChange?.(next);
+          }}
+          qualityTier={qualityTier}
+          onQualityTierChange={(tier) => {
+            setQualityTier(tier);
+            saveGraphicsQuality(tier);
+          }}
+          inputPref={inputPref}
+          onInputPrefChange={(m) => {
+            setInputPref(m);
+            saveInputModePreference(m);
+          }}
+          redeemInput={redeemInput}
+          onRedeemInputChange={setRedeemInput}
+          onRedeemSubmit={() => void handleRedeem()}
+          redeemStatus={redeemStatus}
+          labUnlocked={Boolean(profile?.labUnlocked)}
+          onEnterSandbox={onEnterSandbox}
+          onApplyAndReturn={() => openPanel('HOME')}
+          onClose={() => openPanel('HOME')}
+        />
       )}
 
       {/* 3-Second Mock Rewarded Ad Overlay */}

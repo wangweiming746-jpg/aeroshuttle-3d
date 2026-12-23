@@ -16,6 +16,9 @@ export interface TouchControlsOverlayProps {
   armedSecRemaining?: number;
   ultimateIcon?: string;
   ultimateShortLabel?: string;
+  swingCooldownRatio?: number;
+  swingIsWhiff?: boolean;
+  swingLocked?: boolean;
   onUnlockAudio: () => void;
   onTriggerHaptic?: (style: HapticStyle) => void;
 }
@@ -130,50 +133,69 @@ function CircularChargeRing({
   active,
   progress,
   goldenRange,
+  inCancelZone = false,
+  radius = 30,
 }: {
   active: boolean;
   progress: number;
   goldenRange: [number, number];
+  inCancelZone?: boolean;
+  radius?: number;
 }) {
   if (!active) return null;
-  const r = 30;
-  const c = 2 * Math.PI * r;
+  const size = radius * 2 + 12;
+  const center = size / 2;
+  const c = 2 * Math.PI * radius;
   const clamped = Math.max(0, Math.min(1, progress));
   const [gStart, gEnd] = goldenRange;
   const sweetStart = Math.max(0, Math.min(1, gStart));
   const sweetLen = Math.max(0, Math.min(1 - sweetStart, gEnd - sweetStart));
-  const strokeColor =
-    clamped >= gEnd
+  const strokeColor = inCancelZone
+    ? '#FF3D2E'
+    : clamped >= gEnd
       ? '#f97316'
       : clamped >= gStart && clamped <= gEnd
-        ? '#facc15'
-        : '#34d399';
+        ? '#FFB800'
+        : '#00E5FF';
   return (
-    <svg className="touch-charge-ring" viewBox="0 0 68 68" aria-hidden="true">
-      <circle cx="34" cy="34" r={r} fill="none" stroke="rgba(255,255,255,0.18)" strokeWidth="3.5" />
+    <svg
+      className={`touch-charge-ring ${inCancelZone ? 'is-cancelling' : ''}`}
+      viewBox={`0 0 ${size} ${size}`}
+      aria-hidden="true"
+    >
       <circle
-        data-testid="touch-sweet-zone-arc"
-        cx="34"
-        cy="34"
-        r={r}
+        cx={center}
+        cy={center}
+        r={radius}
         fill="none"
-        stroke="rgba(250, 204, 21, 0.58)"
-        strokeWidth="4.5"
-        strokeDasharray={`${c * sweetLen} ${c}`}
-        strokeDashoffset={-c * sweetStart}
-        transform="rotate(-90 34 34)"
+        stroke={inCancelZone ? 'rgba(255, 61, 46, 0.4)' : 'rgba(255,255,255,0.2)'}
+        strokeWidth="4"
       />
+      {!inCancelZone && (
+        <circle
+          data-testid="touch-sweet-zone-arc"
+          cx={center}
+          cy={center}
+          r={radius}
+          fill="none"
+          stroke="rgba(255, 184, 0, 0.72)"
+          strokeWidth="5"
+          strokeDasharray={`${c * sweetLen} ${c}`}
+          strokeDashoffset={-c * sweetStart}
+          transform={`rotate(-90 ${center} ${center})`}
+        />
+      )}
       <circle
-        cx="34"
-        cy="34"
-        r={r}
+        cx={center}
+        cy={center}
+        r={radius}
         fill="none"
         stroke={strokeColor}
-        strokeWidth="3.5"
+        strokeWidth="4"
         strokeLinecap="round"
-        strokeDasharray={c}
-        strokeDashoffset={c * (1 - clamped)}
-        transform="rotate(-90 34 34)"
+        strokeDasharray={inCancelZone ? undefined : c}
+        strokeDashoffset={inCancelZone ? undefined : c * (1 - clamped)}
+        transform={`rotate(-90 ${center} ${center})`}
       />
     </svg>
   );
@@ -191,13 +213,14 @@ export function TouchControlsOverlay({
   armedSecRemaining = 0,
   ultimateIcon = '⚡',
   ultimateShortLabel = '大招',
+  swingCooldownRatio = 0,
+  swingIsWhiff = false,
+  swingLocked = false,
   onUnlockAudio,
   onTriggerHaptic,
 }: TouchControlsOverlayProps) {
-  const [vis, setVis] = useState<TouchVisualState>(INITIAL_VISUAL);
-  const [dragHintCount, setDragHintCount] = useState<number>(() => readDragHintCount());
-  const cancelZoneRef = useRef<HTMLDivElement | null>(null);
-  const prevVisRef = useRef<TouchVisualState>(INITIAL_VISUAL);
+  const [vis, setVis] = useState<TouchVisualState>(() => controller.getVisualState());
+  const prevVisRef = useRef<TouchVisualState>(vis);
 
   // Only show serve-3-button arc during our own serve turn; both SERVE_OPPONENT & IN_RALLY show all 4 play buttons
   const isServeSelf = isServePhase && isServeTurn;
@@ -239,17 +262,6 @@ export function TouchControlsOverlay({
     };
   }, [controller, modalLocked, canRenderChargeBar]);
 
-  const checkCancelZoneHit = (clientX: number, clientY: number): boolean | undefined => {
-    const el = cancelZoneRef.current;
-    if (!el) return undefined;
-    const r = el.getBoundingClientRect();
-    if (r.width === 0 || r.height === 0) return undefined;
-    if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
-      return true;
-    }
-    return undefined;
-  };
-
   const handleShotDown =
     (category: TacticalShotCategory) => (e: React.PointerEvent<HTMLButtonElement>) => {
       if (modalLocked) return;
@@ -261,13 +273,13 @@ export function TouchControlsOverlay({
       } catch {
         // ignore synthetic events
       }
-      setDragHintCount(incrementDragHintCount());
+      incrementDragHintCount();
       controller.beginShot(e.pointerId, category, e.clientX, e.clientY);
     };
 
   const handleShotMove = (e: React.PointerEvent<HTMLButtonElement>) => {
     if (modalLocked) return;
-    controller.moveShot(e.pointerId, e.clientX, e.clientY, checkCancelZoneHit(e.clientX, e.clientY));
+    controller.moveShot(e.pointerId, e.clientX, e.clientY);
   };
 
   const handleShotUp = (e: React.PointerEvent<HTMLButtonElement>) => {
@@ -282,11 +294,23 @@ export function TouchControlsOverlay({
     controller.cancelPointer(e.pointerId);
   };
 
-  const showOnboardingText = dragHintCount <= 3;
-  // M7.8 P1-1: Bind cancel chip strictly to single source of truth (never orphan when not charging / dead-ball)
-  const showCancelChip = Boolean(
-    canRenderChargeBar && !modalLocked && vis.activeShotCategory !== null,
-  );
+  const activeCancel = (cat: TacticalShotCategory) =>
+    canRenderChargeBar && !modalLocked && vis.activeShotCategory === cat && vis.inCancelZone;
+  const clampedCooldown = Math.max(0, Math.min(1, swingCooldownRatio));
+  const showCooldownSweep = clampedCooldown > 0.01 && !modalLocked && !isServeSelf;
+  const renderCooldownSweep = () =>
+    showCooldownSweep ? (
+      <span
+        className={`touch-cooldown-sweep ${swingIsWhiff ? 'is-whiff' : ''}`}
+        data-testid="touch-cooldown-sweep"
+        aria-hidden="true"
+        style={{
+          background: `conic-gradient(${
+            swingIsWhiff ? 'rgba(255, 61, 46, 0.42)' : 'rgba(9, 14, 26, 0.56)'
+          } ${clampedCooldown * 360}deg, transparent 0deg)`,
+        }}
+      />
+    ) : null;
 
   return (
     <div
@@ -304,48 +328,34 @@ export function TouchControlsOverlay({
         onTriggerHaptic={onTriggerHaptic}
       />
 
-      {/* Right-Hand 3-Button Hold-to-Charge + Drag-to-Aim Cluster & Airborne Jump */}
-      <div className="touch-right-cluster">
-        {playMode === 'ARCADE' && (ultimateReady || ultimateArmed) && !modalLocked && (
-          <button
-            type="button"
-            className={`touch-btn touch-ultimate-btn ${ultimateArmed ? 'is-armed' : ''}`}
-            data-testid="touch-ultimate-btn"
-            onPointerDown={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              onUnlockAudio();
-              controller.triggerUltimate();
-              onTriggerHaptic?.('heavy');
-            }}
-          >
-            <span aria-hidden="true">{ultimateIcon}</span>
-            <span className="touch-btn-main">
-              {ultimateArmed ? `${armedSecRemaining.toFixed(0)}s` : ultimateShortLabel}
-            </span>
-          </button>
-        )}
-        {showCancelChip && (
-          <div
-            ref={cancelZoneRef}
-            data-testid="touch-cancel-chip"
-            className={`${
-              showOnboardingText ? 'touch-cancel-zone' : 'touch-cancel-chip'
-            } ${vis.inCancelZone ? 'touch-cancel-zone-active' : ''}`}
-          >
-            {showOnboardingText
-              ? vis.inCancelZone
-                ? '✕ 放開以取消'
-                : '拖曳調整落點 · 上滑至此取消'
-              : '✕ 取消'}
-          </div>
-        )}
+      {/* Right-Hand Ergonomic Fan-Arc Controls (Zero Floating Cancel Capsule — In-Place Crimson Ring) */}
+      <div className="touch-right-cluster touch-fan-cluster">
+        <div className={`touch-fan-arc ${isServeSelf ? 'touch-right-grid-serve' : ''}`}>
+          {/* ARCADE Ultimate dedicated upper-left slot above Jump */}
+          {playMode === 'ARCADE' && (ultimateReady || ultimateArmed) && !modalLocked && (
+            <button
+              type="button"
+              className={`touch-btn touch-ultimate-btn touch-fan-ult ${ultimateArmed ? 'is-armed' : ''}`}
+              data-testid="touch-ultimate-btn"
+              onPointerDown={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onUnlockAudio();
+                controller.triggerUltimate();
+                onTriggerHaptic?.('heavy');
+              }}
+            >
+              <span aria-hidden="true">{ultimateIcon}</span>
+              <span className="touch-btn-main">
+                {ultimateArmed ? `${armedSecRemaining.toFixed(0)}s` : ultimateShortLabel}
+              </span>
+            </button>
+          )}
 
-        <div className={`touch-right-grid ${isServeSelf ? 'touch-right-grid-serve' : ''}`}>
           {!isServeSelf && (
             <button
               type="button"
-              className="touch-btn touch-btn-glass touch-btn-jump"
+              className="touch-btn touch-btn-glass touch-btn-jump touch-fan-jump"
               data-testid="touch-jump-btn"
               onPointerDown={(e) => {
                 if (modalLocked) return;
@@ -363,59 +373,84 @@ export function TouchControlsOverlay({
 
           <button
             type="button"
-            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-attack ${
+            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-attack touch-fan-attack ${
               vis.activeShotCategory === 'ATTACK' ? 'touch-btn-charging' : ''
-            } ${isServeSelf ? 'touch-serve-slot-a' : ''}`}
+            } ${activeCancel('ATTACK') ? 'touch-btn-cancelling' : ''} ${
+              swingLocked && !isServeSelf ? 'touch-btn-swing-locked' : ''
+            } ${
+              isServeSelf ? 'touch-serve-slot-a' : ''
+            }`}
             onPointerDown={handleShotDown('ATTACK')}
             onPointerMove={handleShotMove}
             onPointerUp={handleShotUp}
             onPointerCancel={handleCancelPointer}
           >
+            {renderCooldownSweep()}
             <CircularChargeRing
-              active={vis.activeShotCategory === 'ATTACK'}
+              active={canRenderChargeBar && !swingLocked && vis.activeShotCategory === 'ATTACK'}
               progress={vis.chargeLevel}
               goldenRange={[0.45, 0.95]}
+              inCancelZone={activeCancel('ATTACK')}
+              radius={34}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'flick' : 'attack'} />
-            <span className="touch-btn-main">{isServeSelf ? '平快發' : '攻擊'}</span>
+            <span className="touch-btn-main">
+              {activeCancel('ATTACK') ? '放開取消' : isServeSelf ? '平快發' : '攻擊'}
+            </span>
           </button>
 
           <button
             type="button"
-            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-clear ${
+            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-clear touch-fan-clear ${
               vis.activeShotCategory === 'CLEAR_LIFT' ? 'touch-btn-charging' : ''
-            } ${isServeSelf ? 'touch-serve-slot-b' : ''}`}
+            } ${activeCancel('CLEAR_LIFT') ? 'touch-btn-cancelling' : ''} ${
+              swingLocked && !isServeSelf ? 'touch-btn-swing-locked' : ''
+            } ${
+              isServeSelf ? 'touch-serve-slot-b' : ''
+            }`}
             onPointerDown={handleShotDown('CLEAR_LIFT')}
             onPointerMove={handleShotMove}
             onPointerUp={handleShotUp}
             onPointerCancel={handleCancelPointer}
           >
+            {renderCooldownSweep()}
             <CircularChargeRing
-              active={vis.activeShotCategory === 'CLEAR_LIFT'}
+              active={canRenderChargeBar && !swingLocked && vis.activeShotCategory === 'CLEAR_LIFT'}
               progress={vis.chargeLevel}
               goldenRange={[0.45, 0.95]}
+              inCancelZone={activeCancel('CLEAR_LIFT')}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'high_serve' : 'clear'} />
-            <span className="touch-btn-main">{isServeSelf ? '高遠發' : '高遠/挑'}</span>
+            <span className="touch-btn-main">
+              {activeCancel('CLEAR_LIFT') ? '放開取消' : isServeSelf ? '高遠發' : '高遠/挑'}
+            </span>
           </button>
 
           <button
             type="button"
-            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-net ${
+            className={`touch-btn touch-btn-glass touch-btn-shot touch-shot-net touch-fan-net ${
               vis.activeShotCategory === 'TRANSITION_NET' ? 'touch-btn-charging' : ''
-            } ${isServeSelf ? 'touch-serve-slot-c' : ''}`}
+            } ${activeCancel('TRANSITION_NET') ? 'touch-btn-cancelling' : ''} ${
+              swingLocked && !isServeSelf ? 'touch-btn-swing-locked' : ''
+            } ${
+              isServeSelf ? 'touch-serve-slot-c' : ''
+            }`}
             onPointerDown={handleShotDown('TRANSITION_NET')}
             onPointerMove={handleShotMove}
             onPointerUp={handleShotUp}
             onPointerCancel={handleCancelPointer}
           >
+            {renderCooldownSweep()}
             <CircularChargeRing
-              active={vis.activeShotCategory === 'TRANSITION_NET'}
+              active={canRenderChargeBar && !swingLocked && vis.activeShotCategory === 'TRANSITION_NET'}
               progress={vis.chargeLevel}
               goldenRange={[0.0, 0.5]}
+              inCancelZone={activeCancel('TRANSITION_NET')}
             />
             <ShotGlyphSvg kind={isServeSelf ? 'short_serve' : 'net'} />
-            <span className="touch-btn-main">{isServeSelf ? '網前短' : '過渡/小'}</span>
+            <span className="touch-btn-main">
+              {activeCancel('TRANSITION_NET') ? '放開取消' : isServeSelf ? '網前短' : '小球'}
+            </span>
           </button>
         </div>
       </div>

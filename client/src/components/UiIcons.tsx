@@ -198,3 +198,97 @@ export function IconAlert(props: UiIconProps) {
     </svg>
   );
 }
+
+export function IconSliders(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M4 6h10" />
+      <path d="M18 6h2" />
+      <circle cx="16" cy="6" r="2" />
+      <path d="M4 12h4" />
+      <path d="M12 12h8" />
+      <circle cx="10" cy="12" r="2" />
+      <path d="M4 18h12" />
+      <path d="M20 18h0" />
+      <circle cx="18" cy="18" r="2" />
+    </svg>
+  );
+}
+
+export function IconEye(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M2.5 12s3.5-6.5 9.5-6.5S21.5 12 21.5 12s-3.5 6.5-9.5 6.5S2.5 12 2.5 12Z" />
+      <circle cx="12" cy="12" r="2.8" />
+    </svg>
+  );
+}
+
+export function IconVolume2(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M11 5.5 6.5 9H3.5v6h3L11 18.5v-13Z" />
+      <path d="M15 8.8a4.5 4.5 0 0 1 0 6.4" />
+      <path d="M17.8 6a8.2 8.2 0 0 1 0 12" />
+    </svg>
+  );
+}
+
+export function IconVolumeMute(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M11 5.5 6.5 9H3.5v6h3L11 18.5v-13Z" />
+      <path d="m16 9.5 5 5" />
+      <path d="m21 9.5-5 5" />
+    </svg>
+  );
+}
+
+export function IconKey(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <circle cx="8" cy="12" r="4" />
+      <path d="M12 12h9" />
+      <path d="M17.5 12v3.2" />
+      <path d="M20.5 12v2.4" />
+    </svg>
+  );
+}
+
+export function IconCpu(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <rect x="6" y="6" width="12" height="12" rx="1.8" />
+      <rect x="9.5" y="9.5" width="5" height="5" />
+      <path d="M9 3v3M15 3v3M9 18v3M15 18v3M3 9h3M3 15h3M18 9h3M18 15h3" />
+    </svg>
+  );
+}
+
+export function IconArrowRight(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M5 12h14" />
+      <path d="m13 6 6 6-6 6" />
+    </svg>
+  );
+}
+
+export function IconRefresh(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M20 11a8 8 0 1 0-2.1 5.4" />
+      <path d="M20 5v6h-6" />
+    </svg>
+  );
+}
+
+export function IconExit(props: UiIconProps) {
+  return (
+    <svg {...baseProps(props)}>
+      <path d="M9.5 4.5h-4a1.5 1.5 0 0 0-1.5 1.5v12a1.5 1.5 0 0 0 1.5 1.5h4" />
+      <path d="M15.5 8 19.5 12l-4 4" />
+      <path d="M9 12h10.5" />
+    </svg>
+  );
+}

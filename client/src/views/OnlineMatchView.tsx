@@ -4,7 +4,6 @@ import {
   normalizeAiDifficulty,
   type FootworkAssistMode,
   type HitQuality,
-  type RacketModelId,
   type RulePresetId,
 } from '@aeroshuttle/shared';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -12,8 +11,8 @@ import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadg
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
 import { HawkEyePromptBar } from '../components/HawkEyePromptBar.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
-import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
 import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
+import { SystemSettingsModal } from '../components/SystemSettingsModal.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import { IconExitFullscreen, IconFullscreen, IconSettings } from '../components/UiIcons.js';
 import {
@@ -64,13 +63,13 @@ import {
   saveCameraShakeEnabled,
   type SmartCameraTelemetry,
 } from '../scene/cameraRig.js';
-import { loadStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
-import { loadEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import { OnlineMatchViewport } from '../scene/OnlineMatchViewport.js';
+import { loadAudioPrefs, saveAudioPrefs } from '../utils/audioPrefsStorage.js';
 import type { OnlineLaunchIntent } from './LobbyView.js';
 
 export interface OnlineMatchViewProps {
   launchIntent: OnlineLaunchIntent;
+  onGoToWorkshop?: () => void;
   onExitToLobby: () => void;
 }
 
@@ -96,7 +95,11 @@ function ChallengePips({ count, total = 2 }: { count: number; total?: number }) 
   );
 }
 
-export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchViewProps) {
+export function OnlineMatchView({
+  launchIntent,
+  onGoToWorkshop,
+  onExitToLobby,
+}: OnlineMatchViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewportRef = useRef<OnlineMatchViewport | null>(null);
   const netClientRef = useRef<OnlineMatchClient | null>(null);
@@ -120,13 +123,6 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
     loadFirstPersonRacketMode(),
   );
   const [showSettings, setShowSettings] = useState<boolean>(false);
-  const settingsBodyRef = useRef<HTMLDivElement | null>(null);
-  const [settingsHasMoreBelow, setSettingsHasMoreBelow] = useState<boolean>(true);
-  const updateSettingsScrollHint = () => {
-    const el = settingsBodyRef.current;
-    if (!el) return;
-    setSettingsHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
-  };
   const toastController = useMemo(() => new ToastController(2000), []);
   const [toastMsg, setToastMsg] = useState<ToastMessage | null>(null);
   const lastAnnouncementRef = useRef<string | null>(null);
@@ -203,10 +199,8 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
 
   const [copiedCode, setCopiedCode] = useState<boolean>(false);
   const [copiedInviteUrl, setCopiedInviteUrl] = useState<boolean>(false);
-  const [volume, setVolume] = useState<number>(0.75);
-  const [muted, setMuted] = useState<boolean>(false);
-  const [stringTensionLbs, setStringTensionLbs] = useState<number>(() => loadStringTensionLbs());
-  const [racketModelId, setRacketModelId] = useState<RacketModelId>(() => loadEquippedRacketId());
+  const [volume, setVolume] = useState<number>(() => loadAudioPrefs().volume);
+  const [muted, setMuted] = useState<boolean>(() => loadAudioPrefs().muted);
   const [cameraShakeEnabled, setCameraShakeEnabled] = useState<boolean>(() => loadCameraShakeEnabled());
   const [smashBanner, setSmashBanner] = useState<{ speedKmh: number; key: number } | null>(null);
   const lastSmashSeenRef = useRef<string>('');
@@ -558,11 +552,16 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
       ? hud.pointBanner
       : null;
 
+  const hideMatchCursor =
+    activeModal === null &&
+    hud !== null &&
+    (hud.phase === 'IN_RALLY' || hud.phase === 'SERVE_READY');
+
   return (
     <div
       className={`viewport-root ${touchActive ? 'touch-active-layout' : ''} ${
         isCompactMobile ? 'compact-mobile-layout' : ''
-      }`}
+      } ${hideMatchCursor ? 'match-cursor-hidden' : ''}`}
     >
       <div className="canvas-host" ref={hostRef} />
 
@@ -676,7 +675,7 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           </div>
         )}
 
-      {isCompactMobile && hud && hudVis.showTopScoreboard && (
+      {isCompactMobile && hud && hudVis.showTopScoreboard && hud.phase !== 'HAWKEYE_REPLAY' && (
         <div className="mobile-top-actions">
           <button
             type="button"
@@ -1170,6 +1169,9 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
           hud.phase === 'CHALLENGE_WINDOW') && (
           <TouchControlsOverlay
             controller={touchController}
+            swingCooldownRatio={hud.swingCooldownRatio ?? 0}
+            swingIsWhiff={Boolean(hud.swingIsWhiff)}
+            swingLocked={Boolean(hud.swingLocked)}
             isServeTurn={
               hud.phase === 'SERVE_READY' &&
               (hud.matchMode === 'doubles'
@@ -1194,7 +1196,87 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
       )}
 
       {/* M7.3 Centered Exclusive System Modal Overlay (z-index: 50, zero HUD overlap) */}
-      {hudVis.showModalBackdrop && activeModal !== null && (
+      {hudVis.showModalBackdrop && activeModal === 'SETTINGS' && (
+        <SystemSettingsModal
+          context="online"
+          initialTab="MATCH"
+          fps={fps}
+          matchModeBadge={hud?.matchMode === 'doubles' ? '2V2' : '1V1'}
+          roomCode={hud?.roomCode || undefined}
+          isPureMobileTouch={isPureMobileTouch}
+          pingLabel={hud ? getPingQuality(hud.networkStats.pingMs).label : undefined}
+          pingMs={hud?.networkStats.pingMs}
+          pingDotColor={hud ? getPingQuality(hud.networkStats.pingMs).dotColorHex : undefined}
+          copiedCode={copiedCode}
+          copiedInviteUrl={copiedInviteUrl}
+          onCopyRoomCode={copyRoomCode}
+          onCopyInviteUrl={copyInviteUrl}
+          onRequestResync={() => {
+            netClientRef.current?.requestResync();
+            toastController.show('已向伺服器強制同步最新狀態與發球權', 'info');
+            setShowSettings(false);
+            setMobileMenuOpen(false);
+          }}
+          onProposeRematch={() => {
+            netClientRef.current?.proposeRematch();
+            toastController.show('已送出重開一局邀請給對手', 'info');
+            setShowSettings(false);
+            setMobileMenuOpen(false);
+          }}
+          assistMode={(hud?.assistMode ?? 'standard') as FootworkAssistMode}
+          onAssistModeChange={() => {
+            if (!hud?.assistLocked) netClientRef.current?.cycleAssistMode();
+          }}
+          cameraMode={cameraMode === 'chase' || cameraMode === 'first_person' ? cameraMode : 'broadcast'}
+          onCameraModeChange={handleCameraChange}
+          fpvRacketMode={fpvRacketMode}
+          onFpvRacketModeChange={handleFpvRacketModeChange}
+          landingStyle={landingStyle}
+          onLandingStyleChange={handleLandingStyleChange}
+          cameraShakeEnabled={cameraShakeEnabled}
+          onCameraShakeChange={(next) => {
+            setCameraShakeEnabled(next);
+            saveCameraShakeEnabled(next);
+            viewportRef.current?.setCameraShakeEnabled(next);
+          }}
+          volume={volume}
+          onVolumeChange={(v) => {
+            setVolume(v);
+            saveAudioPrefs({ volume: v, muted });
+            viewportRef.current?.setAudioVolume(v);
+          }}
+          muted={muted}
+          onMutedChange={(next) => {
+            setMuted(next);
+            saveAudioPrefs({ volume, muted: next });
+            viewportRef.current?.setAudioMuted(next);
+          }}
+          qualityTier={qualityTier}
+          onQualityTierChange={(tier) => {
+            setQualityTier(tier);
+            saveGraphicsQuality(tier);
+            viewportRef.current?.setGraphicsQuality(tier);
+          }}
+          touchActive={touchActive}
+          onToggleTouchPreview={() => {
+            toggleTouchPreview();
+            setMobileMenuOpen(false);
+            setShowSettings(false);
+          }}
+          onGoToWorkshop={onGoToWorkshop ?? safeLeaveRoom}
+          onReturnToLobby={safeLeaveRoom}
+          onApplyAndReturn={() => {
+            setShowSettings(false);
+            setMobileMenuOpen(false);
+          }}
+          onClose={() => {
+            setShowSettings(false);
+            setMobileMenuOpen(false);
+          }}
+        />
+      )}
+
+      {hudVis.showModalBackdrop && activeModal !== null && activeModal !== 'SETTINGS' && (
         <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
           <div className="hud-card system-modal-card">
             {activeModal === 'ROOM_PANEL' && (
@@ -1406,291 +1488,6 @@ export function OnlineMatchView({ launchIntent, onExitToLobby }: OnlineMatchView
                   </>
                 )}
               </>
-            )}
-
-            {activeModal === 'SETTINGS' && (
-              <div className="settings-modal-shell">
-                <div className="settings-modal-header">
-                  <span className="settings-modal-title">
-                    房號 {hud?.roomCode || '---'} · {hud?.matchMode === 'doubles' ? '2v2' : '1v1'} · 對戰設定
-                  </span>
-                  <div className="settings-modal-header-right">
-                    <span className="fps-badge">{fps} FPS</span>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      data-testid="settings-close-btn"
-                      onClick={() => {
-                        setShowSettings(false);
-                        setMobileMenuOpen(false);
-                      }}
-                    >
-                      關閉
-                    </button>
-                  </div>
-                </div>
-                <div
-                  className="settings-modal-body"
-                  ref={settingsBodyRef}
-                  onScroll={updateSettingsScrollHint}
-                >
-
-                {/* 1. 連線狀態與救援專區 */}
-                <div className="settings-section-box">
-                  <div className="panel-heading">
-                    <span>連線狀態與救援專區</span>
-                    {hud && (
-                      <span className="ping-pill">
-                        <span
-                          className="ping-dot"
-                          style={{ background: getPingQuality(hud.networkStats.pingMs).dotColorHex }}
-                        />
-                        {getPingQuality(hud.networkStats.pingMs).label} · {hud.networkStats.pingMs} ms
-                      </span>
-                    )}
-                  </div>
-                  <div className="cam-row">
-                    {hud?.roomCode && (
-                      <>
-                        <button type="button" className="btn btn-compact btn-active" onClick={copyRoomCode}>
-                          {copiedCode ? '已複製房號 ✓' : `房號 ${hud.roomCode}`}
-                        </button>
-                        <button type="button" className="btn btn-compact" onClick={copyInviteUrl}>
-                          {copiedInviteUrl ? '已複製網址 ✓' : '複製邀請網址'}
-                        </button>
-                      </>
-                    )}
-                  </div>
-                  <div className="cam-row">
-                    <button
-                      type="button"
-                      className="btn btn-compact btn-primary"
-                      onClick={() => {
-                        netClientRef.current?.requestResync();
-                        toastController.show('已向伺服器強制同步最新狀態與發球權', 'info');
-                        setShowSettings(false);
-                        setMobileMenuOpen(false);
-                      }}
-                    >
-                      強制同步狀態 (Resync)
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      onClick={() => {
-                        netClientRef.current?.proposeRematch();
-                        toastController.show('已送出重開一局邀請給對手', 'info');
-                        setShowSettings(false);
-                        setMobileMenuOpen(false);
-                      }}
-                    >
-                      提議重開一局
-                    </button>
-                    <button type="button" className="btn btn-compact" onClick={safeLeaveRoom}>
-                      安全離開房間
-                    </button>
-                  </div>
-                </div>
-
-                {/* 2. 個人操作與視聽設定（即時生效） */}
-                <div className="cam-row">
-                  <span className="bar-label">主音量：</span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={1}
-                    step={0.05}
-                    value={volume}
-                    onChange={(e) => {
-                      const v = Number(e.target.value);
-                      setVolume(v);
-                      viewportRef.current?.setAudioVolume(v);
-                    }}
-                    aria-label="主音量"
-                    style={{ flex: 1, accentColor: '#38bdf8' }}
-                  />
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
-                    onClick={() => {
-                      const next = !muted;
-                      setMuted(next);
-                      viewportRef.current?.setAudioMuted(next);
-                    }}
-                  >
-                    {muted ? '🔇 靜音' : `🔊 ${Math.round(volume * 100)}%`}
-                  </button>
-                </div>
-                <div className="cam-row">
-                  <span className="bar-label">視角：</span>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
-                    onClick={() => handleCameraChange('chase')}
-                  >
-                    追尾
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
-                    onClick={() => handleCameraChange('first_person')}
-                  >
-                    第一人稱
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
-                    onClick={() => handleCameraChange('broadcast')}
-                  >
-                    轉播
-                  </button>
-                </div>
-                <div className="cam-row">
-                  <span className="bar-label">第一人稱持拍：</span>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${fpvRacketMode === 'racket' ? 'btn-active' : ''}`}
-                    onClick={() => handleFpvRacketModeChange('racket')}
-                  >
-                    俐落球拍
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${fpvRacketMode === 'clean' ? 'btn-active' : ''}`}
-                    onClick={() => handleFpvRacketModeChange('clean')}
-                  >
-                    純淨無拍視角
-                  </button>
-                </div>
-                <div className="cam-row">
-                  <span className="bar-label">落點標記：</span>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
-                    onClick={() => handleLandingStyleChange('soft_realistic')}
-                  >
-                    柔和光暈
-                  </button>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
-                    onClick={() => handleLandingStyleChange('shadow_only')}
-                  >
-                    僅真實陰影
-                  </button>
-                </div>
-                <div className="cam-row">
-                  <span className="bar-label">畫質：</span>
-                  {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
-                    <button
-                      key={tier}
-                      type="button"
-                      className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        setQualityTier(tier);
-                        saveGraphicsQuality(tier);
-                        viewportRef.current?.setGraphicsQuality(tier);
-                      }}
-                    >
-                      {QUALITY_TIER_LABELS[tier]}
-                    </button>
-                  ))}
-                </div>
-                <div className="cam-row">
-                  <span className="bar-label">穿線磅數：</span>
-                  <input
-                    type="range"
-                    min={22}
-                    max={34}
-                    step={1}
-                    value={stringTensionLbs}
-                    onChange={(e) => {
-                      const lbs = Number(e.target.value);
-                      setStringTensionLbs(lbs);
-                      viewportRef.current?.setStringTensionLbs(lbs);
-                    }}
-                    aria-label="穿線磅數"
-                    style={{ flex: 1, accentColor: '#34d399' }}
-                  />
-                  <span className="audio-pct">{stringTensionLbs} lbs</span>
-                </div>
-                <div className="cam-row">
-                  {([24, 26, 28, 30] as const).map((lbs) => (
-                    <button
-                      key={lbs}
-                      type="button"
-                      className={`btn btn-compact ${stringTensionLbs === lbs ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        setStringTensionLbs(lbs);
-                        viewportRef.current?.setStringTensionLbs(lbs);
-                      }}
-                    >
-                      {lbs} lbs
-                    </button>
-                  ))}
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${cameraShakeEnabled ? 'btn-active' : ''}`}
-                    onClick={() => {
-                      const next = !cameraShakeEnabled;
-                      setCameraShakeEnabled(next);
-                      saveCameraShakeEnabled(next);
-                      viewportRef.current?.setCameraShakeEnabled(next);
-                    }}
-                  >
-                    打擊震動：{cameraShakeEnabled ? '開' : '關'}
-                  </button>
-                </div>
-                <ProRacketShowcase
-                  racketId={racketModelId}
-                  stringTensionLbs={stringTensionLbs}
-                  compact
-                  onSelectRacket={(id) => {
-                    setRacketModelId(id);
-                    viewportRef.current?.setRacketModel(id);
-                  }}
-                />
-                <div className="cam-row">
-                  <span className="bar-label">步伐輔助：</span>
-                  <button
-                    type="button"
-                    className={`btn btn-compact ${hud && !hud.assistLocked && hud.assistMode !== 'off' ? 'btn-active' : ''}`}
-                    disabled={hud?.assistLocked}
-                    onClick={() => netClientRef.current?.cycleAssistMode()}
-                  >
-                    {hud?.assistLocked
-                      ? '🔒 房主鎖定關閉'
-                      : formatAssistModeLabel((hud?.assistMode ?? 'standard') as FootworkAssistMode)}
-                  </button>
-                  {!isPureMobileTouch && (
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      onClick={() => {
-                        toggleTouchPreview();
-                        setMobileMenuOpen(false);
-                        setShowSettings(false);
-                      }}
-                    >
-                      {touchActive ? '切回鍵鼠' : '開啟觸控'}
-                    </button>
-                  )}
-                </div>
-                {!touchActive && (
-                  <div className="key-guide-grid" style={{ marginTop: 8 }}>
-                    <div><kbd>WASD</kbd> / <kbd>方向鍵</kbd></div><div>移動</div>
-                    <div><kbd>左鍵</kbd> / <kbd>中鍵</kbd> / <kbd>右鍵</kbd></div><div>殺抽 / 高遠挑 / 過渡小球</div>
-                    <div><kbd>Space</kbd> / <kbd>Shift</kbd></div><div>跳殺 / 啟動步與跨步</div>
-                    <div><kbd>C</kbd> / <kbd>Esc</kbd> / <kbd>H</kbd></div><div>切視角 / 選單 / 隱藏快捷列</div>
-                  </div>
-                )}
-                </div>
-                {settingsHasMoreBelow && (
-                  <div className="settings-scroll-fade" aria-hidden="true">
-                    <span className="settings-scroll-cue">⌄ 下滑更多設定</span>
-                  </div>
-                )}
-              </div>
             )}
 
             {activeModal === 'HAWKEYE_RESULT' && replay && (

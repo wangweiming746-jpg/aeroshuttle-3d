@@ -3,6 +3,7 @@ import { BwfBlastAudioEngine } from './BwfBlastAudioEngine.js';
 
 export type SpatialAudioEvent =
   | { type: 'hit'; pos: Vec3; quality: HitQuality; speedMs: number; shotCategory?: ShotCategory; contactKey?: string }
+  | { type: 'whiff'; pos: Vec3 }
   | { type: 'squeak'; pos: Vec3; intensity: number }
   | { type: 'net'; pos: Vec3; kind: 'mesh' | 'net_cord' | 'post' }
   | { type: 'floor_drop'; pos: Vec3 }
@@ -449,6 +450,9 @@ export class SpatialAudioEngine {
       case 'hit':
         this.playRacketHit(evt.pos, evt.quality, evt.speedMs, evt.shotCategory, evt.contactKey);
         break;
+      case 'whiff':
+        this.playWhiffWhoosh(evt.pos);
+        break;
       case 'squeak':
         this.playShoeSqueak(evt.pos, evt.intensity);
         break;
@@ -493,6 +497,32 @@ export class SpatialAudioEngine {
     const outNode = this.createHrtfPanner(pos, 0);
     if (!outNode) return;
     this.bwfEngine.playHit(outNode, quality, speedMs, shotCategory, contactKey);
+  }
+
+  public playWhiffWhoosh(pos: Vec3): void {
+    if (!this.ctx || this.ctx.state !== 'running' || this.muted || !this.masterGain || !this.noiseBuffer) {
+      return;
+    }
+    const now = this.ctx.currentTime;
+    const src = this.ctx.createBufferSource();
+    src.buffer = this.noiseBuffer;
+
+    const bp = this.ctx.createBiquadFilter();
+    bp.type = 'bandpass';
+    bp.Q.value = 1.9;
+    bp.frequency.setValueAtTime(950, now);
+    bp.frequency.exponentialRampToValueAtTime(260, now + 0.14);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.16, now + 0.025);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + 0.16);
+
+    const outNode = this.createHrtfPanner({ x: pos.x, y: pos.y + 1.4, z: pos.z }, 0.14);
+    if (!outNode) return;
+    src.connect(bp).connect(g).connect(outNode);
+    src.start(now, Math.random() * 0.25);
+    src.stop(now + 0.17);
   }
 
   public playFloorDrop(pos: Vec3): void {

@@ -1,8 +1,11 @@
 import {
   DEFAULT_RACKET_MODEL_ID,
   RACKET_MODEL_ORDER,
+  getArcadeWeaponSpec,
+  getRacketSpec,
   type ArcadeWeaponId,
   type RacketModelId,
+  type RacketRarity,
 } from '@aeroshuttle/shared';
 import * as THREE from 'three';
 import { buildArcadeWeaponMesh } from './ArcadeWeaponBuilder.js';
@@ -12,32 +15,54 @@ export type InspectItemKind = 'PRO_RACKET' | 'ARCADE_WEAPON';
 
 export const RACKET_RACK_WORLD_POS = { x: -4.6, y: 0, z: -3.6 } as const;
 
+export const RARITY_SPOTLIGHT_HEX: Record<RacketRarity, number> = {
+  COMMON: 0x64748b,
+  RARE: 0x00e5ff,
+  EPIC: 0xa855f7,
+  LEGENDARY: 0xffb800,
+};
+
 /**
  * Physical 3D Courtside Racket Rack Workshop mounted inside the Living Arena main scene
  * (zero secondary WebGLRenderer needed). Holds all 4 real Pro rackets in side slots plus
- * a spotlighted center turntable for 360° interactive inspection of rackets or Arcade weapons.
+ * a rarity-tinted spotlighted turntable tilted 15° for 360° interactive inspection.
  */
 export class RacketRackProp {
   public readonly root = new THREE.Group();
   private readonly turntablePivot = new THREE.Group();
   private readonly displayRackets: ProRacketBuildResult[] = [];
   private readonly disposables: Array<{ dispose: () => void }> = [];
+  private readonly accentMat: THREE.MeshBasicMaterial;
+  private readonly outerHaloMat: THREE.MeshBasicMaterial;
+  private readonly rackSpot: THREE.PointLight;
   private inspectedBuild: ProRacketBuildResult | null = null;
   private inspectedKey = '';
   private yaw = 0.55;
-  private pitch = 0.14;
+  private pitch = 0.12;
+  private floatClock = 0;
   private autoRotate = true;
+  private spotlightHex = RARITY_SPOTLIGHT_HEX.COMMON;
 
   constructor(scene: THREE.Scene) {
     this.root.name = 'living_arena_racket_rack';
     this.root.position.set(RACKET_RACK_WORLD_POS.x, RACKET_RACK_WORLD_POS.y, RACKET_RACK_WORLD_POS.z);
     this.root.rotation.y = Math.PI * 0.28;
 
-    const woodMat = new THREE.MeshStandardMaterial({ color: 0x3b281c, roughness: 0.62, metalness: 0.08 });
-    const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.36, metalness: 0.78 });
-    const padMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.42, metalness: 0.4 });
-    const accentMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.55 });
-    this.disposables.push(woodMat, steelMat, padMat, accentMat);
+    const woodMat = new THREE.MeshStandardMaterial({ color: 0x261d18, roughness: 0.62, metalness: 0.12 });
+    const steelMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.34, metalness: 0.82 });
+    const padMat = new THREE.MeshStandardMaterial({ color: 0x090f1d, roughness: 0.35, metalness: 0.55 });
+    this.accentMat = new THREE.MeshBasicMaterial({
+      color: this.spotlightHex,
+      transparent: true,
+      opacity: 0.88,
+    });
+    this.outerHaloMat = new THREE.MeshBasicMaterial({
+      color: this.spotlightHex,
+      transparent: true,
+      opacity: 0.32,
+      side: THREE.DoubleSide,
+    });
+    this.disposables.push(woodMat, steelMat, padMat, this.accentMat, this.outerHaloMat);
 
     // Base platform & wooden back frame
     const baseGeo = new THREE.BoxGeometry(1.75, 0.12, 0.68);
@@ -67,33 +92,54 @@ export class RacketRackProp {
       this.displayRackets.push(built);
     }
 
-    // Forward illuminated inspection pedestal / turntable
-    const pedGeo = new THREE.CylinderGeometry(0.32, 0.36, 0.72, 24);
+    // Forward illuminated inspection pedestal / turntable with concentric rarity glow rings
+    const pedGeo = new THREE.CylinderGeometry(0.34, 0.4, 0.62, 28);
     const pedestal = new THREE.Mesh(pedGeo, padMat);
-    pedestal.position.set(0, 0.36, 0.56);
-    const haloGeo = new THREE.TorusGeometry(0.31, 0.012, 8, 32);
-    const halo = new THREE.Mesh(haloGeo, accentMat);
+    pedestal.position.set(0, 0.31, 0.56);
+    const haloGeo = new THREE.TorusGeometry(0.34, 0.015, 10, 40);
+    const halo = new THREE.Mesh(haloGeo, this.accentMat);
     halo.rotation.x = Math.PI / 2;
-    halo.position.set(0, 0.725, 0.56);
-    this.root.add(pedestal, halo);
-    this.disposables.push(pedGeo, haloGeo);
+    halo.position.set(0, 0.63, 0.56);
+    const outerRingGeo = new THREE.RingGeometry(0.42, 0.58, 40);
+    const outerRing = new THREE.Mesh(outerRingGeo, this.outerHaloMat);
+    outerRing.rotation.x = -Math.PI / 2;
+    outerRing.position.set(0, 0.02, 0.56);
+    this.root.add(pedestal, halo, outerRing);
+    this.disposables.push(pedGeo, haloGeo, outerRingGeo);
 
-    // Dedicated warm-white showcase light above turntable
-    const rackSpot = new THREE.PointLight(0xfff7ed, 3.2, 5.2, 1.5);
-    rackSpot.position.set(0, 2.05, 1.15);
-    this.root.add(rackSpot);
+    // Dedicated rarity-tinted showcase light above turntable
+    this.rackSpot = new THREE.PointLight(this.spotlightHex, 3.8, 5.8, 1.4);
+    this.rackSpot.position.set(0, 2.15, 1.25);
+    this.root.add(this.rackSpot);
 
-    this.turntablePivot.position.set(0, 1.18, 0.56);
+    this.turntablePivot.position.set(0, 1.2, 0.56);
     this.root.add(this.turntablePivot);
 
     this.setInspectedItem('PRO_RACKET', DEFAULT_RACKET_MODEL_ID);
     scene.add(this.root);
   }
 
+  public getSpotlightHex(): number {
+    return this.spotlightHex;
+  }
+
   public setInspectedItem(kind: InspectItemKind, id: RacketModelId | ArcadeWeaponId): void {
     const key = `${kind}:${id}`;
     if (key === this.inspectedKey) return;
     this.inspectedKey = key;
+
+    // Tint spotlight & pedestal rings to match rarity or Arcade weapon accent
+    if (kind === 'ARCADE_WEAPON') {
+      const w = getArcadeWeaponSpec(id);
+      this.spotlightHex = w ? Number(w.accentHex.replace('#', '0x')) : 0x00e5ff;
+    } else {
+      const r = getRacketSpec(id);
+      this.spotlightHex = RARITY_SPOTLIGHT_HEX[r.rarity];
+    }
+    this.accentMat.color.setHex(this.spotlightHex);
+    this.outerHaloMat.color.setHex(this.spotlightHex);
+    this.rackSpot.color.setHex(this.spotlightHex);
+
     if (this.inspectedBuild) {
       this.turntablePivot.remove(this.inspectedBuild.group);
       this.inspectedBuild.dispose();
@@ -103,7 +149,9 @@ export class RacketRackProp {
       kind === 'ARCADE_WEAPON'
         ? buildArcadeWeaponMesh(id as ArcadeWeaponId, { detail: 'full', castShadow: false })
         : buildProRacketMesh(id as RacketModelId, { detail: 'full', castShadow: false });
-    built.group.position.set(0, -0.34, 0);
+    // Scale up to fill ~70% of Armory stage height on the left open showcase
+    built.group.scale.setScalar(1.28);
+    built.group.position.set(0, -0.44, 0);
     this.turntablePivot.add(built.group);
     this.inspectedBuild = built;
   }
@@ -128,10 +176,13 @@ export class RacketRackProp {
 
   public update(dt: number): void {
     const safeDt = Math.max(0, Math.min(0.1, dt));
+    this.floatClock += safeDt;
     if (this.autoRotate) {
-      this.yaw += safeDt * 0.65;
+      this.yaw += safeDt * 0.58;
     }
-    this.turntablePivot.rotation.set(this.pitch, this.yaw, -0.18);
+    this.turntablePivot.position.y = 1.2 + Math.sin(this.floatClock * 2.1) * 0.015;
+    // 15° iconic floating showcase tilt (-0.262 rad)
+    this.turntablePivot.rotation.set(this.pitch, this.yaw, -0.262);
   }
 
   public dispose(): void {

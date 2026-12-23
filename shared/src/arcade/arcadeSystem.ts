@@ -130,7 +130,7 @@ export function stepActiveUltimate(
   if (!active) return null;
   const safeDt = Number.isFinite(dt) ? Math.max(0, Math.min(0.1, dt)) : 0;
   const remainingSec = active.remainingSec - safeDt;
-  if (remainingSec <= 0) {
+  if (remainingSec <= 0.05) {
     return null;
   }
   return {

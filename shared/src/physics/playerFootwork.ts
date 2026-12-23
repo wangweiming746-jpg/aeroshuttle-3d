@@ -5,6 +5,9 @@ import { clone } from './vec3.js';
 
 export type FootworkAction = 'normal' | 'split_step' | 'lunge' | 'dive' | 'jump';
 
+/** M8.1: Hard player net clearance boundary (0.48 m) to prevent frequent net touch faults. */
+export const PLAYER_NET_CLEARANCE_M = 0.48;
+
 export type SplitStepStatus = 'none' | 'hop' | 'boost' | 'missed';
 
 export interface PlayerMoveInput {
@@ -343,10 +346,10 @@ export function stepPlayerFootwork(
     }
   }
 
-  // Horizontal integration & half-court boundaries (enforce >= 0.42 m net clearance)
+  // Horizontal integration & half-court boundaries (M8.1: enforce >= 0.48 m net clearance)
   next.position.x = clamp(next.position.x + next.velocity.x * effDt, -3.75, 3.75);
-  const minZ = next.side === -1 ? -7.4 : 0.42;
-  const maxZ = next.side === -1 ? -0.42 : 7.4;
+  const minZ = next.side === -1 ? -7.4 : PLAYER_NET_CLEARANCE_M;
+  const maxZ = next.side === -1 ? -PLAYER_NET_CLEARANCE_M : 7.4;
   next.position.z = clamp(next.position.z + next.velocity.z * effDt, minZ, maxZ);
 
   // Dual-layer Stamina update

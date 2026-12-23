@@ -10,12 +10,14 @@ import {
   LUNGE_REACH,
   NORMAL_REACH,
   RallyTrajectoryRecorder,
+  SWING_WHIFF_STAMINA_COST,
   SparringAI,
   UNIVERSAL_CHARGE_FULL_SEC,
   Vec3Math,
   addArcadeEnergy,
   applyMeteorSmashModifier,
   canLocalPlayerChallenge,
+  canStartCharge,
   canTriggerUltimate,
   clampEgregiousErrorRate,
   computeContactSweetSpotOffset,
@@ -28,14 +30,20 @@ import {
   createMatchRuleConfig,
   createPlayerState,
   createShuttleState,
+  createSwingState,
   getActiveBalanceConfig,
   getGaleShiftWindVector,
   getRacketPhysicsModifiers,
+  getSwingCooldownProgress,
   getTimeFreezeScales,
   intentToTacticalCategory,
   isPlayerJumpAirborne,
+  isSwingLocked,
   normalizeChargeFromHold,
+  notifySwingHitConnected,
   predictShuttleLookahead,
+  requestSwing,
+  resetSwingState,
   resolveContextualShot,
   resolveRacketHit,
   resolveServePreview,
@@ -48,6 +56,7 @@ import {
   stepPhantomDropModifier,
   stepPlayerFootwork,
   stepShuttle,
+  stepSwingState,
   type AIDifficulty,
   type ActiveUltimateState,
   type ArcadeEnergyState,
@@ -81,6 +90,8 @@ import {
   type ShuttleSimOptions,
   type ShuttleState,
   type SplitStepStatus,
+  type SwingLockContext,
+  type SwingState,
   type TacticalShotCategory,
   type Vec3,
 } from '@aeroshuttle/shared';
@@ -172,6 +183,8 @@ export interface MatchHUDState {
   windZ: number;
   rallyCount: number;
   gameLongestRally: number;
+  gameHumanWinners?: number;
+  gameAiErrors?: number;
   pointBanner: string | null;
   lineJudgeAnnouncement: string | null;
   challengeWindowSecRemaining: number;
@@ -212,6 +225,9 @@ export interface MatchHUDState {
   mirageDecoyPositions?: [Vec3, Vec3] | null;
   mirageClonePositions?: [Vec3, Vec3, Vec3] | null;
   lastPointUsedUltimate?: boolean;
+  swingCooldownRatio?: number;
+  swingIsWhiff?: boolean;
+  swingLocked?: boolean;
 }
 
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
@@ -274,7 +290,7 @@ export class OfflineMatchController {
   private axialSpinAngle = 0;
 
   private lastTeamHitTime: Record<CompetitorId, number> = { playerA: -999, playerB: -999 };
-  private humanSwingWindow = 0;
+  private humanSwingState: SwingState = createSwingState();
   private humanSwingIntent: ShotIntent = 'attack';
   private humanSwingCategory: TacticalShotCategory | undefined = undefined;
   private humanSwingChargeLevel = 0;
@@ -757,7 +773,7 @@ export class OfflineMatchController {
     this.isServeFlight = false;
     this.lastTeamShotWasHighDefense = false;
     this.trailPoints = [];
-    this.humanSwingWindow = 0;
+    this.humanSwingState = resetSwingState(this.humanSwingState);
     this.aiServeWaitTimer = 0.85;
     this.challengeWindowRemaining = 0;
     this.aiChallengeTimer = -1;
@@ -1115,7 +1131,13 @@ export class OfflineMatchController {
 
     const rs = this.ruleMachine.getState();
     const isHumanServer = rs.activeServerSlot === 'playerA1';
-    const allowHoldInput = this.phase === 'IN_RALLY' || (this.phase === 'SERVE_READY' && isHumanServer);
+    const swingLockCtx: SwingLockContext = {
+      phase: this.phase,
+      isHumanServer,
+      myTeamHitLast: this.lastHitterTeam === 'playerA',
+      isShuttleGrounded: this.shuttle.isGrounded,
+    };
+    const allowHoldInput = canStartCharge(this.humanSwingState, swingLockCtx);
 
     const human = this.players.playerA1;
     if (frameInput.ultimatePressed && this.playMode === 'ARCADE') {
@@ -1146,19 +1168,33 @@ export class OfflineMatchController {
 
       if (this.phase === 'SERVE_READY' && isHumanServer) {
         this.executeHumanServe(intent, relCategory, frameInput.aimTarget, frameInput.holdDurationSec, relCharge, relIsHold);
-      } else if (this.phase === 'IN_RALLY' && human.swingCooldown <= 0.08) {
-        const cfg = getActiveBalanceConfig();
-        this.humanSwingWindow = cfg.shotBalance.inputBufferSec;
-        this.humanSwingIntent = intent;
-        this.humanSwingCategory = frameInput.releaseCategory ?? undefined;
-        this.humanSwingChargeLevel = relCharge;
-        this.humanSwingIsHoldRelease = relIsHold;
-        this.humanSwingInputMode = frameInput.inputDeviceMode ?? (frameInput.touchAimActive ? 'TOUCH' : 'DESKTOP');
-        this.humanSwingHoldSec = frameInput.holdDurationSec;
-        this.humanSwingSlice = frameInput.sliceVelocity;
-        human.swingTimer = 0.22;
-        human.swingCooldown = 0.2;
+      } else if (this.phase === 'IN_RALLY') {
+        const req = requestSwing(
+          this.humanSwingState,
+          {
+            intent,
+            category: frameInput.releaseCategory ?? undefined,
+            chargeLevel: relCharge,
+            isHoldRelease: relIsHold,
+            holdDurationSec: frameInput.holdDurationSec,
+            sliceVelocity: Vec3Math.clone(frameInput.sliceVelocity),
+            inputDeviceMode: frameInput.inputDeviceMode ?? (frameInput.touchAimActive ? 'TOUCH' : 'DESKTOP'),
+          },
+          swingLockCtx,
+        );
+        this.humanSwingState = req.state;
+        if (req.accepted) {
+          this.humanSwingIntent = intent;
+          this.humanSwingCategory = frameInput.releaseCategory ?? undefined;
+          this.humanSwingChargeLevel = relCharge;
+          this.humanSwingIsHoldRelease = relIsHold;
+          this.humanSwingInputMode = frameInput.inputDeviceMode ?? (frameInput.touchAimActive ? 'TOUCH' : 'DESKTOP');
+          this.humanSwingHoldSec = frameInput.holdDurationSec;
+          this.humanSwingSlice = Vec3Math.clone(frameInput.sliceVelocity);
+          human.swingTimer = 0.22;
+        }
       }
+      this.clearHumanCharge();
     }
 
     const clampedDt = Math.max(0, Math.min(deltaSec, 0.1));
@@ -1430,6 +1466,7 @@ export class OfflineMatchController {
     this.activeUltimate = null;
     this.mirageDecoyPositions = null;
     this.mirageClonePositions = null;
+    this.humanSwingState = resetSwingState(this.humanSwingState);
     this.audioEvents.push({ type: 'point', winnerIsMe: faultWho !== 'playerA' });
     this.pointBanner = reason;
     this.lineJudgeAnnouncement = null;
@@ -1614,10 +1651,35 @@ export class OfflineMatchController {
       this.lateRescueRemaining = Math.max(0, this.lateRescueRemaining - FIXED_DT);
     }
 
-    if (this.humanSwingWindow > 0) {
-      this.humanSwingWindow = Math.max(0, this.humanSwingWindow - FIXED_DT);
+    // M8.1: Non-interruptible swing state machine (IDLE -> WINDUP 45ms -> ACTIVE_HIT 110ms -> RECOVERY 360/540ms)
+    const swingLockCtx: SwingLockContext = {
+      phase: this.phase,
+      isHumanServer: rs.activeServerSlot === 'playerA1',
+      myTeamHitLast: this.lastHitterTeam === 'playerA',
+      isShuttleGrounded: this.shuttle.isGrounded,
+    };
+    const swingStep = stepSwingState(this.humanSwingState, FIXED_DT, swingLockCtx);
+    this.humanSwingState = swingStep.state;
+    if (swingStep.consumedBufferedSwing && this.humanSwingState.activePayload) {
+      const p = this.humanSwingState.activePayload;
+      this.humanSwingIntent = p.intent;
+      this.humanSwingCategory = p.category;
+      this.humanSwingChargeLevel = p.chargeLevel;
+      this.humanSwingIsHoldRelease = p.isHoldRelease;
+      this.humanSwingInputMode = p.inputDeviceMode;
+      this.humanSwingHoldSec = p.holdDurationSec;
+      this.humanSwingSlice = Vec3Math.clone(p.sliceVelocity);
+      human.swingTimer = 0.22;
+    }
+    if (swingStep.whiffed) {
+      human.burstStamina = Math.max(0, human.burstStamina - SWING_WHIFF_STAMINA_COST);
+      this.audioEvents.push({ type: 'whiff', pos: Vec3Math.clone(human.position) });
+    }
+
+    if (this.humanSwingState.phase === 'ACTIVE_HIT') {
       if (this.lastHitterTeam === 'playerB' && !this.shuttle.isGrounded) {
-        const timingErr = cfg.shotBalance.inputBufferSec * 0.5 - this.humanSwingWindow;
+        const timingErr =
+          this.humanSwingState.phaseRemainingSec - this.humanSwingState.phaseDurationSec * 0.5;
         const contact = computeContactSweetSpotOffset(human, this.shuttle.position, timingErr);
         const inLateRescue =
           this.lateRescueRemaining > 0 && horizDistNow <= expandedDiveReach + 0.25 && this.shuttle.position.y >= 0.04;
@@ -1630,7 +1692,7 @@ export class OfflineMatchController {
               recvCheck.faultReason ?? '雙打發球違例：非指定接發球員！',
               'SERVICE_FAULT',
             );
-            this.humanSwingWindow = 0;
+            this.humanSwingState = resetSwingState(this.humanSwingState);
             return;
           }
           if (horizDistNow > expandedNormalReach && horizDistNow <= expandedLungeReach && human.action === 'normal') {
@@ -1645,13 +1707,20 @@ export class OfflineMatchController {
             human.burstStamina = Math.max(0, human.burstStamina - 18);
           }
 
+          // M8.1: Preserve TRANSITION_NET (小球) even during late rescue — never swap to CLEAR_LIFT
           const effectiveIntent: ShotIntent =
             inLateRescue && this.humanSwingIntent === 'attack' ? 'defense' : this.humanSwingIntent;
+          const effectiveCategory: TacticalShotCategory | undefined =
+            this.humanSwingCategory === 'TRANSITION_NET'
+              ? 'TRANSITION_NET'
+              : inLateRescue
+                ? 'CLEAR_LIFT'
+                : this.humanSwingCategory;
           const hitRes = resolveRacketHit({
             player: human,
             shuttle: this.shuttle,
             intent: effectiveIntent,
-            shotCategory: inLateRescue ? 'CLEAR_LIFT' : this.humanSwingCategory,
+            shotCategory: effectiveCategory,
             isHoldRelease: this.humanSwingIsHoldRelease,
             aimTarget: this.humanAimTarget,
             sliceVelocity: this.humanSwingSlice,
@@ -1671,7 +1740,7 @@ export class OfflineMatchController {
           this.lateRescueRemaining = 0;
           this.lastHumanShotTarget = Vec3Math.clone(this.humanAimTarget);
           this.applyHitResult(hitRes, 'playerA1');
-          this.humanSwingWindow = 0;
+          this.humanSwingState = notifySwingHitConnected(this.humanSwingState);
           return;
         }
       }
@@ -1804,6 +1873,7 @@ export class OfflineMatchController {
       this.activeUltimate = null;
       this.mirageDecoyPositions = null;
       this.mirageClonePositions = null;
+      this.humanSwingState = resetSwingState(this.humanSwingState);
       const lineCall = resolution.lineCall;
       this.groundRipples.push({
         pos: Vec3Math.clone(impact.position),
@@ -1935,6 +2005,8 @@ export class OfflineMatchController {
       windZ: this.baseWind.z * rs.windMultiplier,
       rallyCount: this.rallyCount,
       gameLongestRally: this.gameLongestRally,
+      gameHumanWinners: this.gameHumanWinners,
+      gameAiErrors: this.gameAiErrors,
       pointBanner: this.pointBanner,
       lineJudgeAnnouncement: this.lineJudgeAnnouncement,
       challengeWindowSecRemaining: this.challengeWindowRemaining,
@@ -1989,6 +2061,20 @@ export class OfflineMatchController {
           ]
         : null,
       lastPointUsedUltimate: this.lastPointUsedUltimate,
+      ...(() => {
+        const cd = getSwingCooldownProgress(this.humanSwingState);
+        const locked = isSwingLocked({
+          phase: this.phase,
+          isHumanServer: rs.activeServerSlot === 'playerA1',
+          myTeamHitLast: this.lastHitterTeam === 'playerA',
+          isShuttleGrounded: this.shuttle.isGrounded,
+        });
+        return {
+          swingCooldownRatio: cd.remainingRatio,
+          swingIsWhiff: cd.isWhiff,
+          swingLocked: locked,
+        };
+      })(),
     };
   }
 }

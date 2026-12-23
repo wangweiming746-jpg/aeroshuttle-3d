@@ -4,18 +4,26 @@ import {
   FIXED_DT,
   LUNGE_REACH,
   NORMAL_REACH,
+  SWING_WHIFF_STAMINA_COST,
   UNIVERSAL_CHARGE_FULL_SEC,
   Vec3Math,
   canLocalPlayerChallenge,
+  canStartCharge,
   cloneGameBalanceConfig,
   computeContactSweetSpotOffset,
   createPlayerState,
   createShuttleState,
+  createSwingState,
+  getSwingCooldownProgress,
   intentToTacticalCategory,
   isPlayerJumpAirborne,
+  isSwingLocked,
   normalizeChargeFromHold,
   normalizeAiDifficulty,
+  notifySwingHitConnected,
   predictShuttleLookahead,
+  requestSwing,
+  resetSwingState,
   resolveContextualShot,
   resolveRacketHit,
   resolveServePreview,
@@ -25,6 +33,7 @@ import {
   slotToTeam,
   stepPlayerFootwork,
   stepShuttle,
+  stepSwingState,
   validateGameBalanceConfig,
   type AiDifficulty,
   type ChargeZone,
@@ -56,6 +65,8 @@ import {
   type ShotIntent,
   type ShuttleState,
   type SplitStepStatus,
+  type SwingLockContext,
+  type SwingState,
   type TacticalShotCategory,
   type Vec3,
 } from '@aeroshuttle/shared';
@@ -155,6 +166,9 @@ export interface OnlineHUDState {
   incomingRematchProposal: { fromSlotId: PlayerSlotId; fromName: string } | null;
   opponentLeftNotice: string | null;
   kickedReason: string | null;
+  swingCooldownRatio?: number;
+  swingIsWhiff?: boolean;
+  swingLocked?: boolean;
 }
 
 const ALL_SLOTS: readonly PlayerSlotId[] = ['playerA1', 'playerA2', 'playerB1', 'playerB2'];
@@ -233,7 +247,7 @@ export class OnlineMatchClient {
   private readonly pendingInputs: BufferedInput[] = [];
   private latestSnapshot: OnlineStateSnapshot | null = null;
 
-  private localSwingWindow = 0;
+  private localSwingState: SwingState = createSwingState();
   private localSwingIntent: ShotIntent = 'attack';
   private localSwingCategory: TacticalShotCategory | undefined = undefined;
   private localSwingChargeLevel = 0;
@@ -338,7 +352,7 @@ export class OnlineMatchClient {
 
   public requestResync(): void {
     this.pendingServe = null;
-    this.localSwingWindow = 0;
+    this.localSwingState = resetSwingState(this.localSwingState);
     this.transport.send({ type: 'REQUEST_RESYNC' });
   }
 
@@ -718,6 +732,7 @@ export class OnlineMatchClient {
       this.assistEngine.resetRally();
       this.lastAssistOutput = null;
       this.lastOurShotTarget = null;
+      this.localSwingState = resetSwingState(this.localSwingState);
     }
 
     // 1. Server Reconciliation for local predicted player
@@ -903,7 +918,19 @@ export class OnlineMatchClient {
 
     const activeServerSlot = this.latestSnapshot?.activeServerSlot ?? 'playerA1';
     const isMyServe = phase === 'SERVE_READY' && activeServerSlot === this.mySlotId;
-    const allowHold = phase === 'IN_RALLY' || isMyServe;
+    const myTeamForLock = slotToTeam(this.mySlotId);
+    const snapLastHitterRaw =
+      this.optimisticHitFeedback?.hitter ?? this.latestSnapshot?.lastHitFeedback?.hitter;
+    const myTeamLastForLock = snapLastHitterRaw
+      ? snapLastHitterRaw === myTeamForLock
+      : this.latestSnapshot?.server === myTeamForLock && (this.latestSnapshot?.rallyCount ?? 0) === 1;
+    const swingLockCtx: SwingLockContext = {
+      phase,
+      isHumanServer: isMyServe,
+      myTeamHitLast: myTeamLastForLock,
+      isShuttleGrounded: this.localShuttle.isGrounded,
+    };
+    const allowHold = canStartCharge(this.localSwingState, swingLockCtx);
 
     if (allowHold && frameInput.holdIntent !== null) {
       this.localPlayer.isHoldingSwing = true;
@@ -939,17 +966,35 @@ export class OnlineMatchClient {
           relIsHold,
           nowMs,
         );
-      } else if (phase === 'IN_RALLY' && this.localPlayer.swingCooldown <= 0.08) {
-        this.localSwingWindow = this.activeBalanceConfig.shotBalance.inputBufferSec;
-        this.localSwingIntent = intent;
-        this.localSwingCategory = frameInput.releaseCategory ?? undefined;
-        this.localSwingChargeLevel = relCharge;
-        this.localSwingIsHoldRelease = relIsHold;
-        this.localSwingHoldSec = frameInput.holdDurationSec;
-        this.localSwingSlice = frameInput.sliceVelocity;
-        this.localPlayer.swingTimer = 0.22;
-        this.localPlayer.swingCooldown = 0.2;
+      } else if (phase === 'IN_RALLY') {
+        const req = requestSwing(
+          this.localSwingState,
+          {
+            intent,
+            category: frameInput.releaseCategory ?? undefined,
+            chargeLevel: relCharge,
+            isHoldRelease: relIsHold,
+            holdDurationSec: frameInput.holdDurationSec,
+            sliceVelocity: Vec3Math.clone(frameInput.sliceVelocity),
+            inputDeviceMode: this.inputDeviceMode,
+          },
+          swingLockCtx,
+        );
+        this.localSwingState = req.state;
+        if (req.accepted) {
+          this.localSwingIntent = intent;
+          this.localSwingCategory = frameInput.releaseCategory ?? undefined;
+          this.localSwingChargeLevel = relCharge;
+          this.localSwingIsHoldRelease = relIsHold;
+          this.localSwingHoldSec = frameInput.holdDurationSec;
+          this.localSwingSlice = Vec3Math.clone(frameInput.sliceVelocity);
+          this.localPlayer.swingTimer = 0.22;
+        }
       }
+      this.localPlayer.isHoldingSwing = false;
+      this.localPlayer.holdChargeTime = 0;
+      this.localHoldCategory = null;
+      this.localLiveChargeLevel = 0;
     }
 
     const clampedDt = Math.max(0, Math.min(deltaSec, 0.1));
@@ -1233,13 +1278,39 @@ export class OnlineMatchClient {
   }
 
   private tryOptimisticHit(nowMs: number): void {
-    if (this.localSwingWindow <= 0) {
+    const snap = this.latestSnapshot;
+    const phase = snap?.phase ?? 'WAITING_FOR_OPPONENT';
+    const myTeam = slotToTeam(this.mySlotId);
+    const lastHitterTeam = this.optimisticHitFeedback?.hitter ?? snap?.lastHitFeedback?.hitter;
+    const swingLockCtx: SwingLockContext = {
+      phase,
+      isHumanServer: (snap?.activeServerSlot ?? 'playerA1') === this.mySlotId,
+      myTeamHitLast: lastHitterTeam === myTeam,
+      isShuttleGrounded: this.localShuttle.isGrounded,
+    };
+    const swingStep = stepSwingState(this.localSwingState, FIXED_DT, swingLockCtx);
+    this.localSwingState = swingStep.state;
+    if (swingStep.consumedBufferedSwing && this.localSwingState.activePayload) {
+      const p = this.localSwingState.activePayload;
+      this.localSwingIntent = p.intent;
+      this.localSwingCategory = p.category;
+      this.localSwingChargeLevel = p.chargeLevel;
+      this.localSwingIsHoldRelease = p.isHoldRelease;
+      this.localSwingHoldSec = p.holdDurationSec;
+      this.localSwingSlice = Vec3Math.clone(p.sliceVelocity);
+      this.localPlayer.swingTimer = 0.22;
+    }
+    if (swingStep.whiffed) {
+      this.localPlayer.burstStamina = Math.max(
+        0,
+        this.localPlayer.burstStamina - SWING_WHIFF_STAMINA_COST,
+      );
+      this.audioEvents.push({ type: 'whiff', pos: Vec3Math.clone(this.localPlayer.position) });
+    }
+    if (this.localSwingState.phase !== 'ACTIVE_HIT') {
       return;
     }
-    this.localSwingWindow = Math.max(0, this.localSwingWindow - FIXED_DT);
-
-    const lastHitterTeam = this.latestSnapshot?.lastHitFeedback?.hitter;
-    if (lastHitterTeam === slotToTeam(this.mySlotId)) {
+    if (lastHitterTeam === myTeam) {
       return;
     }
 
@@ -1252,7 +1323,8 @@ export class OnlineMatchClient {
     const expandedLunge = LUNGE_REACH * reachScale;
     const expandedDive = DIVE_REACH * reachScale;
     const onMySide = this.localShuttle.position.z * this.localPlayer.side > -0.55;
-    const timingErr = this.activeBalanceConfig.shotBalance.inputBufferSec * 0.5 - this.localSwingWindow;
+    const timingErr =
+      this.localSwingState.phaseRemainingSec - this.localSwingState.phaseDurationSec * 0.5;
     const contact = computeContactSweetSpotOffset(this.localPlayer, this.localShuttle.position, timingErr);
 
     if (!onMySide || !contact.reachable || horizDist > expandedDive) {
@@ -1304,7 +1376,7 @@ export class OnlineMatchClient {
 
     this.trailPoints.length = 0;
     this.localShuttle = hitRes.shuttle;
-    this.localSwingWindow = 0;
+    this.localSwingState = notifySwingHitConnected(this.localSwingState);
     this.lastOurShotTarget = Vec3Math.clone(chosenAimTarget);
     this.audioEvents.push({
       type: 'hit',
@@ -1471,6 +1543,22 @@ export class OnlineMatchClient {
       aiDifficulty: normalizeAiDifficulty(
         snap?.aiDifficulty ?? this.options.aiDifficulty ?? 'INTERMEDIATE',
       ),
+      ...(() => {
+        const cd = getSwingCooldownProgress(this.localSwingState);
+        const phase = snap?.phase ?? 'WAITING_FOR_OPPONENT';
+        const myTeam = slotToTeam(this.mySlotId);
+        const lastHitter = this.optimisticHitFeedback?.hitter ?? snap?.lastHitFeedback?.hitter;
+        return {
+          swingCooldownRatio: cd.remainingRatio,
+          swingIsWhiff: cd.isWhiff,
+          swingLocked: isSwingLocked({
+            phase,
+            isHumanServer: activeServerSlot === this.mySlotId,
+            myTeamHitLast: lastHitter === myTeam,
+            isShuttleGrounded: this.localShuttle.isGrounded,
+          }),
+        };
+      })(),
     };
   }
 

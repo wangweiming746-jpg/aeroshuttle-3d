@@ -1,34 +1,32 @@
 import {
   AI_DIFFICULTY_META,
-  AI_DIFFICULTY_ORDER,
   ARCADE_ULTIMATE_CATALOG,
   getMatchExperienceConfig,
   normalizeAiDifficulty,
   type AiDifficulty,
   type CareerStageSpec,
-  type FootworkAssistMode,
   type GamePlayMode,
   type HitQuality,
   type LineJudgeMode,
   type MatchMode,
   type PlayerProfile,
-  type RacketModelId,
   type RulePresetId,
   type WorldTourStopSpec,
 } from '@aeroshuttle/shared';
 import type { MatchSettlementResult, ProfileService } from '../profile/LocalProfileRepository.js';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { ArenaWindBadge, computeRelativeWind } from '../components/ArenaWindBadge.js';
+import { BroadcastScoreSummaryModal, HawkEyeVerdictBanner } from '../components/BroadcastModals.js';
 import { ChargeArcHUD } from '../components/ChargeArcHUD.js';
 import { HawkEyePromptBar } from '../components/HawkEyePromptBar.js';
 import { PerformancePanel } from '../components/PerformancePanel.js';
-import { ProRacketShowcase } from '../components/ProRacketShowcase.js';
 import { SmashSpeedBanner } from '../components/SmashSpeedBanner.js';
+import { SystemSettingsModal } from '../components/SystemSettingsModal.js';
 import { TouchControlsOverlay } from '../components/TouchControlsOverlay.js';
 import {
+  IconCamera,
   IconExitFullscreen,
   IconFullscreen,
-  IconPause,
   IconSettings,
 } from '../components/UiIcons.js';
 import {
@@ -44,7 +42,6 @@ import { enterFullscreenLandscape, triggerHaptic } from '../platform/NativeBridg
 import { AppLifecycleManager } from '../platform/AppLifecycleManager.js';
 import {
   type GraphicsQualityTier,
-  QUALITY_TIER_LABELS,
   loadGraphicsQuality,
   saveGraphicsQuality,
 } from '../scene/GraphicsQualityManager.js';
@@ -77,9 +74,8 @@ import {
   saveCameraShakeEnabled,
   type SmartCameraTelemetry,
 } from '../scene/cameraRig.js';
-import { loadStringTensionLbs } from '../audio/BwfBlastAudioEngine.js';
-import { loadEquippedRacketId } from '../scene/ProRacketBuilder.js';
 import { OfflineMatchViewport } from '../scene/OfflineMatchViewport.js';
+import { loadAudioPrefs, saveAudioPrefs } from '../utils/audioPrefsStorage.js';
 
 export function formatHawkEyeCallLabel(
   trueInBounds: boolean,
@@ -100,6 +96,7 @@ export interface OfflineMatchViewProps {
   careerStage?: CareerStageSpec | null;
   profileService?: ProfileService;
   onProfileChange?: (next: PlayerProfile) => void;
+  onGoToWorkshop?: () => void;
   onSwitchMode: (mode: 'lobby' | 'sandbox') => void;
 }
 
@@ -193,6 +190,7 @@ export function OfflineMatchView({
   careerStage = null,
   profileService,
   onProfileChange,
+  onGoToWorkshop,
   onSwitchMode,
 }: OfflineMatchViewProps) {
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -237,13 +235,6 @@ export function OfflineMatchView({
   const [draftLineJudgeMode, setDraftLineJudgeMode] = useState<LineJudgeMode>('realistic');
   const [draftEgregiousRate, setDraftEgregiousRate] = useState<number>(0.0005);
   const [showSettings, setShowSettings] = useState<boolean>(false);
-  const settingsBodyRef = useRef<HTMLDivElement | null>(null);
-  const [settingsHasMoreBelow, setSettingsHasMoreBelow] = useState<boolean>(true);
-  const updateSettingsScrollHint = () => {
-    const el = settingsBodyRef.current;
-    if (!el) return;
-    setSettingsHasMoreBelow(el.scrollHeight - el.scrollTop - el.clientHeight > 8);
-  };
   const [initialDeviceIsTouch] = useState<boolean>(() => detectInitialInputDeviceMode() === 'TOUCH');
   const [runtimeDeviceMode, setRuntimeDeviceMode] = useState<InputDeviceMode>(() =>
     detectInitialInputDeviceMode(),
@@ -310,10 +301,8 @@ export function OfflineMatchView({
     }
   };
 
-  const [volume, setVolume] = useState<number>(0.75);
-  const [muted, setMuted] = useState<boolean>(false);
-  const [stringTensionLbs, setStringTensionLbs] = useState<number>(() => loadStringTensionLbs());
-  const [racketModelId, setRacketModelId] = useState<RacketModelId>(() => loadEquippedRacketId());
+  const [volume, setVolume] = useState<number>(() => loadAudioPrefs().volume);
+  const [muted, setMuted] = useState<boolean>(() => loadAudioPrefs().muted);
   const [cameraShakeEnabled, setCameraShakeEnabled] = useState<boolean>(() => loadCameraShakeEnabled());
   const [smashBanner, setSmashBanner] = useState<{ speedKmh: number; key: number } | null>(null);
   const lastSmashSeenRef = useRef<string>('');
@@ -750,11 +739,16 @@ export function OfflineMatchView({
       ? hud.pointBanner
       : null;
 
+  const hideMatchCursor =
+    activeModal === null &&
+    !isPaused &&
+    (hud.phase === 'IN_RALLY' || hud.phase === 'SERVE_READY');
+
   return (
     <div
       className={`viewport-root ${touchActive ? 'touch-active-layout' : ''} ${
         isCompactMobile ? 'compact-mobile-layout' : ''
-      }`}
+      } ${hideMatchCursor ? 'match-cursor-hidden' : ''}`}
     >
       {!sharedViewport && <div className="canvas-host" ref={hostRef} />}
 
@@ -763,41 +757,65 @@ export function OfflineMatchView({
         <div className="arcade-frost-border" aria-hidden="true" />
       )}
 
-      {/* M9 Active Ultimate Banner */}
-      {activePlayMode === 'ARCADE' && hud.activeUltimate && hudVis.showTopScoreboard && (
-        <div className="arcade-ult-banner" role="status">
-          <span>⚡ {hud.activeUltimate.caster === 'human' ? '我方' : '對手'}發動</span>
-          <strong>{ARCADE_ULTIMATE_CATALOG[hud.activeUltimate.id].name}</strong>
-          <small>{hud.activeUltimate.remainingSec.toFixed(1)}s</small>
+      {/* Stage 3/3 Unified Top-Center BWF Broadcast Score Strip (<= 40px, shared by PRO & ARCADE) */}
+      {hudVis.showTopScoreboard && (
+        <div className="broadcast-top-bar" data-testid="realistic-tv-score-strip">
+          <span className="rtv-game-pill" data-testid="realistic-game-pill">
+            G{hud.currentGame}
+          </span>
+          <span className="btb-divider" aria-hidden="true" />
+          <div className="btb-score-group">
+            <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
+            <span className="rtv-name">你</span>
+            <span className="btb-score-num">{hud.humanScore}</span>
+            <span className="btb-colon">:</span>
+            <span className="btb-score-num is-ai">{hud.aiScore}</span>
+            <span className="btb-ai-name">{aiBadgeLabel}</span>
+            <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
+          </div>
+          {!hideWindForReplay && (
+            <>
+              <span className="btb-divider" aria-hidden="true" />
+              <ArenaWindBadge windZ={hud.windZ} playerFacingZ={1} flippedPulse={windPulse} />
+            </>
+          )}
         </div>
       )}
 
-      {/* M9 REALISTIC 95% Clear Minimalist TV Broadcast Score Strip (unified 中文「你」+ G局數) */}
-      {activePlayMode === 'REALISTIC' && hudVis.showTopScoreboard && (
-        <div className="realistic-tv-strip" data-testid="realistic-tv-score-strip">
-          <div className="realistic-tv-header">
-            <span className="rtv-game-pill" data-testid="realistic-game-pill">
-              G{hud.currentGame}
-            </span>
-            <span className="rtv-mode-tag">PRO 競技</span>
-          </div>
-          <div className="realistic-tv-row">
-            <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
-            <span className="rtv-name">你</span>
-            <span className="rtv-games">{hud.humanGamesWon}</span>
-            <span className="rtv-score">{hud.humanScore}</span>
-          </div>
-          <div className="realistic-tv-row">
-            <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
-            <span className="rtv-name">{aiBadgeLabel}</span>
-            <span className="rtv-games">{hud.aiGamesWon}</span>
-            <span className="rtv-score">{hud.aiScore}</span>
-          </div>
-          <div className="realistic-tv-actions">
+      {/* Stage 3/3 Single Consolidated Dynamic Event Slot (activeUltimate unmounts immediately at 0s) */}
+      {hudVis.showTopScoreboard && !hideStageForPrompt && hud.phase !== 'HAWKEYE_REPLAY' && (
+        <div className="broadcast-dynamic-slot" data-testid="broadcast-dynamic-slot">
+          {activePlayMode === 'ARCADE' &&
+          hud.activeUltimate &&
+          hud.activeUltimate.remainingSec > 0.05 ? (
+            <div className="arcade-ult-banner" role="status">
+              <span>⚡ {hud.activeUltimate.caster === 'human' ? '我方' : '對手'}發動</span>
+              <strong>{ARCADE_ULTIMATE_CATALOG[hud.activeUltimate.id].name}</strong>
+              <small>{hud.activeUltimate.remainingSec.toFixed(1)}s</small>
+            </div>
+          ) : toastMsg ? (
+            <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
+              {toastMsg.text}
+            </div>
+          ) : conciseDeadBallBanner ? (
+            <div className="match-toast-banner" role="status">
+              {formatUiText(conciseDeadBallBanner, conciseDeadBallBanner, touchActive)}
+            </div>
+          ) : hudVis.showStageBanner && stageStatus ? (
+            <div className="stage-status-pill">{stageStatus}</div>
+          ) : null}
+        </div>
+      )}
+
+      {/* Stage 3/3 Unified Top-Right 3 Lightweight Circular Icon Buttons (hidden during Challenge/Hawk-Eye/Modals) */}
+      {hudVis.showTopScoreboard &&
+        activeModal === null &&
+        hud.phase !== 'CHALLENGE_WINDOW' &&
+        hud.phase !== 'HAWKEYE_REPLAY' && (
+          <div className="broadcast-top-actions" data-testid="realistic-top-actions">
             <button
               type="button"
-              className="rtv-mini-btn"
-              aria-label={`切換視角，目前 ${cameraMode === 'first_person' ? '第一人稱' : cameraMode === 'chase' ? '追尾' : '轉播'}`}
+              className="broadcast-circle-btn"
               onClick={() =>
                 handleCameraChange(
                   cameraMode === 'first_person'
@@ -807,136 +825,73 @@ export function OfflineMatchView({
                       : 'first_person',
                 )
               }
+              title="切換視角 [C]"
+              aria-label={`切換視角，目前 ${cameraMode === 'first_person' ? '第一人稱' : cameraMode === 'chase' ? '追尾' : '轉播'}`}
             >
-              {cameraMode === 'first_person' ? '1P' : cameraMode === 'chase' ? '追尾' : '轉播'}
+              <IconCamera size={16} />
             </button>
             <button
               type="button"
-              className="rtv-mini-btn"
-              aria-label="暫停比賽"
-              onClick={handlePauseMatch}
+              className="broadcast-circle-btn"
+              onClick={() => void toggleFullscreen()}
+              title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
+              aria-label="全螢幕切換"
             >
-              暫停
+              {isFullscreen ? <IconExitFullscreen size={16} /> : <IconFullscreen size={16} />}
+            </button>
+            <button
+              type="button"
+              className="broadcast-circle-btn"
+              onClick={() => setMobileMenuOpen(true)}
+              title="設定與暫停"
+              aria-label="設定選單"
+            >
+              <IconSettings size={16} />
             </button>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* M9.2 PRO Top-Right Quick Fullscreen & Settings Controls */}
-      {activePlayMode === 'REALISTIC' && hudVis.showTopScoreboard && (
-        <div className="mobile-top-actions realistic-top-right-actions" data-testid="realistic-top-actions">
-          <button
-            type="button"
-            className="mobile-icon-btn"
-            onClick={() => void toggleFullscreen()}
-            title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
-            aria-label="全螢幕切換"
-          >
-            {isFullscreen ? <IconExitFullscreen size={17} /> : <IconFullscreen size={17} />}
-          </button>
-          <button
-            type="button"
-            className="mobile-icon-btn"
-            onClick={() => setMobileMenuOpen(true)}
-            title="展開對戰選單與設定"
-            aria-label="設定選單"
-          >
-            <IconSettings size={17} />
-          </button>
-        </div>
-      )}
-
-      {/* M9 ARCADE Dual Ultimate Energy Gauges (hidden during line-judge prompt, Hawk-Eye replay & modals) */}
+      {/* Stage 3/3 Ultra-Slim Bottom-Edge ARCADE Dual Energy Beam (<= 16px, hidden during Challenge/Hawk-Eye/Modals) */}
       {activePlayMode === 'ARCADE' &&
         hudVis.showTopScoreboard &&
         activeModal === null &&
         hud.phase !== 'CHALLENGE_WINDOW' &&
         hud.phase !== 'HAWKEYE_REPLAY' && (
-        <div
-          className={`arcade-energy-dock ${showKeyGuide && !touchActive ? 'with-shortcut-bar' : ''}`}
-          data-testid="arcade-energy-dock"
-        >
-          <div className="arcade-gauge-wrap">
-            <span>你 {Math.round(hud.arcadeEnergy?.human ?? 0)}%</span>
-            <div className="arcade-gauge-bg">
+          <div className="arcade-energy-dock is-slim-beam" data-testid="arcade-energy-dock">
+            <div className="beam-side is-human">
               <div
-                className={`arcade-gauge-fill ${hud.humanUltimateReady ? 'is-ready' : ''}`}
+                className={`beam-fill is-human ${hud.humanUltimateReady ? 'is-ready' : ''}`}
                 style={{ width: `${Math.min(100, hud.arcadeEnergy?.human ?? 0)}%` }}
               />
             </div>
-          </div>
-          {(hud.humanUltimateReady || hud.armedUltimate) && !touchActive && (
-            <button
-              type="button"
-              className={`arcade-ult-trigger-btn ${hud.armedUltimate ? 'is-armed' : ''}`}
-              data-testid="arcade-ult-btn"
-              onClick={() => viewportRef.current?.triggerHumanUltimate()}
-            >
-              {(() => {
-                const ultSpec = ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'];
-                if (hud.armedUltimate) {
-                  return `${ultSpec.icon} ${ultSpec.shortLabel} · 武裝 ${hud.armedUltimate.remainingSec.toFixed(1)}s`;
-                }
-                return `${ultSpec.icon} ${ultSpec.shortLabel} [Z]`;
-              })()}
-            </button>
-          )}
-          <div className="arcade-gauge-wrap">
-            <span>AI {Math.round(hud.arcadeEnergy?.ai ?? 0)}%</span>
-            <div className="arcade-gauge-bg">
+            {(hud.humanUltimateReady || hud.armedUltimate) && !touchActive ? (
+              <button
+                type="button"
+                className={`arcade-ult-trigger-btn ${hud.armedUltimate ? 'is-armed' : ''}`}
+                data-testid="arcade-ult-btn"
+                onClick={() => viewportRef.current?.triggerHumanUltimate()}
+              >
+                {(() => {
+                  const ultSpec = ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'];
+                  if (hud.armedUltimate) {
+                    return `${ultSpec.icon} ${ultSpec.shortLabel} ${hud.armedUltimate.remainingSec.toFixed(0)}s`;
+                  }
+                  return `${ultSpec.icon} ${ultSpec.shortLabel} [Z]`;
+                })()}
+              </button>
+            ) : (
+              <span className="beam-pct-pill">
+                {Math.round(hud.arcadeEnergy?.human ?? 0)}% : {Math.round(hud.arcadeEnergy?.ai ?? 0)}%
+              </span>
+            )}
+            <div className="beam-side is-ai">
               <div
-                className="arcade-gauge-fill is-ai"
+                className="beam-fill is-ai"
                 style={{ width: `${Math.min(100, hud.arcadeEnergy?.ai ?? 0)}%` }}
               />
             </div>
           </div>
-        </div>
-      )}
-
-      {/* M7.3 + M7.7 P0-5/P1-2 Unified Top Stack: Inline Wind Badge + Scoreboard Capsule + <= 1 Verdict Pill */}
-      {hudVis.showTopScoreboard && (
-        <div className="hud-top-stack">
-          <div className="hud-scoreboard-row">
-            {isCompactMobile && activePlayMode !== 'REALISTIC' && (
-              <div className="mobile-score-capsule">
-                <span className="mobile-capsule-side">
-                  <span className={`serve-dot ${hud.server === 'human' ? 'serve-dot-on' : ''}`} />
-                  <span>{hud.matchMode === 'doubles' ? '我方' : '你'}</span>
-                  <span className="mobile-capsule-games">{hud.humanGamesWon}</span>
-                  <span className="mobile-capsule-score">{hud.humanScore}</span>
-                </span>
-                <span className="score-vs">:</span>
-                <span className="mobile-capsule-side">
-                  <span className="mobile-capsule-score">{hud.aiScore}</span>
-                  <span className="mobile-capsule-games">{hud.aiGamesWon}</span>
-                  <span>{aiBadgeLabel}</span>
-                  <span className={`serve-dot ${hud.server === 'ai' ? 'serve-dot-on' : ''}`} />
-                </span>
-                <span className="mobile-capsule-meta">G{hud.currentGame}</span>
-              </div>
-            )}
-            {!hideWindForReplay && (
-              <ArenaWindBadge windZ={hud.windZ} playerFacingZ={1} flippedPulse={windPulse} />
-            )}
-          </div>
-
-          {hudVis.showStageBanner && !hideStageForPrompt && stageStatus && (
-            <div className="stage-status-pill">{stageStatus}</div>
-          )}
-
-          {!hideStageForPrompt && toastMsg ? (
-            <div className={`match-toast-banner toast-${toastMsg.tone}`} role="status" aria-live="polite">
-              {toastMsg.text}
-            </div>
-          ) : (
-            conciseDeadBallBanner && (
-              <div className="match-toast-banner" role="status">
-                {formatUiText(conciseDeadBallBanner, conciseDeadBallBanner, touchActive)}
-              </div>
-            )
-          )}
-        </div>
-      )}
+        )}
 
       {/* M7.4 Fix 4 + M9.2: Fixed-Center First-Person Overhead High-Shuttle Indicator (zero horizontal jitter) */}
       {canShowOverheadIndicator({
@@ -956,38 +911,6 @@ export function OfflineMatchView({
             )}
           </div>
         )}
-
-      {isCompactMobile && activePlayMode !== 'REALISTIC' && hudVis.showTopScoreboard && (
-        <div className="mobile-top-actions">
-          <button
-            type="button"
-            className="mobile-icon-btn"
-            onClick={handlePauseMatch}
-            title="暫停比賽"
-            aria-label="暫停比賽"
-          >
-            <IconPause size={16} />
-          </button>
-          <button
-            type="button"
-            className="mobile-icon-btn"
-            onClick={() => void toggleFullscreen()}
-            title={isFullscreen ? '退出全螢幕' : '切換全螢幕'}
-            aria-label="全螢幕切換"
-          >
-            {isFullscreen ? <IconExitFullscreen size={17} /> : <IconFullscreen size={17} />}
-          </button>
-          <button
-            type="button"
-            className="mobile-icon-btn"
-            onClick={() => setMobileMenuOpen(true)}
-            title="展開對戰選單與設定"
-            aria-label="設定選單"
-          >
-            <IconSettings size={17} />
-          </button>
-        </div>
-      )}
 
       {/* Top-Left Desktop Broadcast Scoreboard (hidden in REALISTIC 95% mode or when modal active) */}
       {hudVis.showTopScoreboard && activePlayMode !== 'REALISTIC' && (
@@ -1323,11 +1246,10 @@ export function OfflineMatchView({
         </div>
       )}
 
+      {/* Hide all touch controls completely during CHALLENGE_WINDOW, HAWKEYE_REPLAY & modals */}
       {hudVis.showTouchOverlay &&
         touchActive &&
-        (hud.phase === 'SERVE_READY' ||
-          hud.phase === 'IN_RALLY' ||
-          hud.phase === 'CHALLENGE_WINDOW') && (
+        (hud.phase === 'SERVE_READY' || hud.phase === 'IN_RALLY') && (
           <TouchControlsOverlay
             controller={touchController}
             playMode={activePlayMode}
@@ -1336,9 +1258,12 @@ export function OfflineMatchView({
             armedSecRemaining={hud.armedUltimate?.remainingSec ?? 0}
             ultimateIcon={ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'].icon}
             ultimateShortLabel={ARCADE_ULTIMATE_CATALOG[hud.equippedUltimateId ?? 'METEOR_SMASH'].shortLabel}
+            swingCooldownRatio={hud.swingCooldownRatio ?? 0}
+            swingIsWhiff={Boolean(hud.swingIsWhiff)}
+            swingLocked={Boolean(hud.swingLocked)}
             isServeTurn={hud.phase === 'SERVE_READY' && hud.isHumanTurnToServe}
             isServePhase={hud.phase === 'SERVE_READY'}
-            modalLocked={hud.phase === 'CHALLENGE_WINDOW' && hud.canHumanChallenge}
+            modalLocked={false}
             canRenderChargeBar={canShowChargeBar}
             onUnlockAudio={() => viewportRef.current?.unlockAudio()}
             onTriggerHaptic={(style) => {
@@ -1354,12 +1279,182 @@ export function OfflineMatchView({
         </div>
       )}
 
-      {/* M7.3 Centered Exclusive System Modal Overlay (z-index: 50, zero HUD overlap) */}
-      {hudVis.showModalBackdrop && activeModal !== null && (
+      {/* Unified Stage 1/3 Full-Screen Commercial System Settings Modal (92% x 88%) */}
+      {hudVis.showModalBackdrop && activeModal === 'SETTINGS' && (
+        <SystemSettingsModal
+          context="offline"
+          initialTab="MATCH"
+          fps={fps}
+          matchModeBadge={hud.matchMode === 'doubles' ? '2V2' : '1V1'}
+          isPureMobileTouch={isPureMobileTouch}
+          difficulty={difficulty}
+          onDifficultyChange={handleDifficultyChange}
+          draftMatchMode={draftMatchMode}
+          onDraftMatchModeChange={setDraftMatchMode}
+          draftRulePreset={draftRulePreset}
+          onDraftRulePresetChange={setDraftRulePreset}
+          draftLineJudgeMode={draftLineJudgeMode}
+          onDraftLineJudgeModeChange={setDraftLineJudgeMode}
+          assistMode={hud.assistMode}
+          onAssistModeChange={(m) => viewportRef.current?.setAssistMode(m)}
+          cameraMode={cameraMode === 'chase' || cameraMode === 'first_person' ? cameraMode : 'broadcast'}
+          onCameraModeChange={handleCameraChange}
+          fpvRacketMode={fpvRacketMode}
+          onFpvRacketModeChange={handleFpvRacketModeChange}
+          landingStyle={landingStyle}
+          onLandingStyleChange={handleLandingStyleChange}
+          shuttleScale={shuttleScale}
+          onShuttleScaleChange={(sc) => {
+            setShuttleScale(sc);
+            viewportRef.current?.setShuttleScale(sc);
+          }}
+          cameraShakeEnabled={cameraShakeEnabled}
+          onCameraShakeChange={(next) => {
+            setCameraShakeEnabled(next);
+            saveCameraShakeEnabled(next);
+            viewportRef.current?.setCameraShakeEnabled(next);
+          }}
+          volume={volume}
+          onVolumeChange={(v) => {
+            setVolume(v);
+            saveAudioPrefs({ volume: v, muted });
+            viewportRef.current?.setAudioVolume(v);
+          }}
+          muted={muted}
+          onMutedChange={(next) => {
+            setMuted(next);
+            saveAudioPrefs({ volume, muted: next });
+            viewportRef.current?.setAudioMuted(next);
+          }}
+          qualityTier={qualityTier}
+          onQualityTierChange={(tier) => {
+            setQualityTier(tier);
+            saveGraphicsQuality(tier);
+            viewportRef.current?.setGraphicsQuality(tier);
+          }}
+          touchActive={touchActive}
+          onToggleTouchPreview={() => {
+            toggleTouchPreview();
+            setMobileMenuOpen(false);
+            setShowSettings(false);
+          }}
+          onGoToWorkshop={onGoToWorkshop ?? (() => onSwitchMode('lobby'))}
+          onRestartMatch={() => {
+            setMobileMenuOpen(false);
+            setShowSettings(false);
+            setIsPaused(false);
+            viewportRef.current?.setPaused(false);
+            viewportRef.current?.resetMatch();
+          }}
+          onReturnToLobby={() => onSwitchMode('lobby')}
+          onApplyAndReturn={() => {
+            const rulesChanged =
+              draftMatchMode !== hud.matchMode ||
+              draftRulePreset !== hud.rulePresetId ||
+              draftLineJudgeMode !== hud.lineJudgeMode ||
+              draftEgregiousRate !== hud.egregiousErrorRate;
+            if (rulesChanged) {
+              handleApplyRulesAndRestart();
+            } else {
+              setShowSettings(false);
+            }
+            setMobileMenuOpen(false);
+            setIsPaused(false);
+            viewportRef.current?.setPaused(false);
+          }}
+          onClose={() => {
+            setShowSettings(false);
+            setMobileMenuOpen(false);
+          }}
+        />
+      )}
+
+      {/* Stage 3/3 BWF Broadcast Event Modals (symmetrical data cards & slanted Hawk-Eye IRS banner) */}
+      {hudVis.showModalBackdrop && activeModal === 'INTERVAL_BREAK' && (
+        <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
+          <BroadcastScoreSummaryModal
+            variant="INTERVAL_BREAK"
+            gameNumber={hud.currentGame}
+            humanScore={hud.humanScore}
+            aiScore={hud.aiScore}
+            humanGamesWon={hud.humanGamesWon}
+            aiGamesWon={hud.aiGamesWon}
+            bannerText={hud.intervalBanner}
+            longestRally={hud.gameLongestRally}
+            humanWinners={hud.gameHumanWinners ?? 0}
+            opponentErrors={hud.gameAiErrors ?? 0}
+            primaryLabel={formatUiText('繼續比賽 [Space]', '繼續比賽', touchActive)}
+            onPrimary={() => viewportRef.current?.skipChallengeWindowOrBreak()}
+          />
+        </div>
+      )}
+
+      {hudVis.showModalBackdrop && activeModal === 'GAME_END_SUMMARY' && hud.gameEndSummary && (
+        <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
+          <BroadcastScoreSummaryModal
+            variant="GAME_END_SUMMARY"
+            gameNumber={hud.gameEndSummary.gameNumber}
+            humanScore={hud.gameEndSummary.humanScore}
+            aiScore={hud.gameEndSummary.aiScore}
+            humanGamesWon={hud.gameEndSummary.humanGamesWon}
+            aiGamesWon={hud.gameEndSummary.aiGamesWon}
+            winner={hud.gameEndSummary.winner}
+            longestRally={hud.gameEndSummary.longestRally}
+            humanWinners={hud.gameEndSummary.humanWinners}
+            opponentErrors={hud.gameEndSummary.aiErrors}
+            sidesWillSwap={hud.gameEndSummary.sidesWillSwap}
+            primaryLabel={formatUiText('進入下一局 [Space]', '進入下一局', touchActive)}
+            onPrimary={() => viewportRef.current?.skipChallengeWindowOrBreak()}
+          />
+        </div>
+      )}
+
+      {hudVis.showModalBackdrop && activeModal === 'HAWKEYE_RESULT' && replay && (
+        <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
+          <HawkEyeVerdictBanner
+            challengerLabel={replay.outcome.challenger === 'playerA' ? '我方' : '對手'}
+            trueInBounds={replay.outcome.trueInBounds}
+            callLabel={formatHawkEyeCallLabel(
+              replay.outcome.trueInBounds,
+              replay.outcome.absDistanceToLineMm,
+            )}
+            absDistanceToLineMm={replay.outcome.absDistanceToLineMm}
+            overturned={replay.outcome.overturned}
+            challengesRemainingAfter={replay.outcome.challengesRemainingAfter}
+          />
+        </div>
+      )}
+
+      {hudVis.showModalBackdrop && activeModal === 'MATCH_END' && (
+        <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
+          <BroadcastScoreSummaryModal
+            variant="MATCH_END"
+            gameNumber={hud.currentGame}
+            humanScore={hud.humanScore}
+            aiScore={hud.aiScore}
+            humanGamesWon={hud.humanGamesWon}
+            aiGamesWon={hud.aiGamesWon}
+            winner={hud.matchWinner}
+            longestRally={hud.matchEndSummary?.longestRally ?? hud.gameLongestRally}
+            humanWinners={hud.matchEndSummary?.totalHumanWinners ?? hud.gameHumanWinners ?? 0}
+            opponentErrors={hud.matchEndSummary?.totalAiErrors ?? hud.gameAiErrors ?? 0}
+            gameScores={hud.matchEndSummary?.gameScores}
+            settlement={settlement}
+            primaryLabel="再來一局"
+            onPrimary={() => {
+              setIsPaused(false);
+              viewportRef.current?.setPaused(false);
+              viewportRef.current?.resetMatch();
+            }}
+            onReturnToLobby={() => onSwitchMode('lobby')}
+          />
+        </div>
+      )}
+
+      {/* M7.3 Centered Exclusive PAUSE Modal */}
+      {hudVis.showModalBackdrop && activeModal === 'PAUSE' && (
         <div className="modal-backdrop-overlay" role="dialog" aria-modal="true">
           <div className="hud-card system-modal-card">
-            {activeModal === 'PAUSE' && (
-              <>
                 <div className="panel-heading">
                   <span>比賽已暫停</span>
                   <span>
@@ -1403,508 +1498,7 @@ export function OfflineMatchView({
                     <div><kbd>C</kbd> / <kbd>Esc</kbd> / <kbd>H</kbd></div><div>切視角 / 暫停 / 隱藏快捷列</div>
                   </div>
                 )}
-              </>
-            )}
-
-            {activeModal === 'SETTINGS' && (
-              <div className="settings-modal-shell">
-                <div className="settings-modal-header">
-                  <span className="settings-modal-title">
-                    賽制、視角與裝置設定 · {hud.matchMode === 'doubles' ? '2v2 雙打' : '1v1 單打'}
-                  </span>
-                  <div className="settings-modal-header-right">
-                    <span className="fps-badge">{fps} FPS</span>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      data-testid="settings-close-btn"
-                      onClick={() => {
-                        setShowSettings(false);
-                        setMobileMenuOpen(false);
-                      }}
-                    >
-                      關閉
-                    </button>
-                  </div>
-                </div>
-                <div
-                  className="settings-modal-body"
-                  ref={settingsBodyRef}
-                  onScroll={updateSettingsScrollHint}
-                >
-                  <div className="cam-row">
-                    <span className="bar-label">主音量：</span>
-                    <input
-                      type="range"
-                      min={0}
-                      max={1}
-                      step={0.05}
-                      value={volume}
-                      onChange={(e) => {
-                        const v = Number(e.target.value);
-                        setVolume(v);
-                        viewportRef.current?.setAudioVolume(v);
-                      }}
-                      aria-label="主音量"
-                      data-testid="settings-volume-slider"
-                      style={{ flex: 1, accentColor: '#38bdf8' }}
-                    />
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${muted ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        const next = !muted;
-                        setMuted(next);
-                        viewportRef.current?.setAudioMuted(next);
-                      }}
-                    >
-                      {muted ? '🔇 靜音' : `🔊 ${Math.round(volume * 100)}%`}
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">視角：</span>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${cameraMode === 'chase' ? 'btn-active' : ''}`}
-                      onClick={() => handleCameraChange('chase')}
-                    >
-                      追尾
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${cameraMode === 'first_person' ? 'btn-active' : ''}`}
-                      onClick={() => handleCameraChange('first_person')}
-                    >
-                      第一人稱
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${cameraMode === 'broadcast' ? 'btn-active' : ''}`}
-                      onClick={() => handleCameraChange('broadcast')}
-                    >
-                      轉播
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">第一人稱持拍：</span>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${fpvRacketMode === 'racket' ? 'btn-active' : ''}`}
-                      onClick={() => handleFpvRacketModeChange('racket')}
-                    >
-                      俐落球拍
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${fpvRacketMode === 'clean' ? 'btn-active' : ''}`}
-                      onClick={() => handleFpvRacketModeChange('clean')}
-                    >
-                      純淨無拍視角
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">AI 強度：</span>
-                    {AI_DIFFICULTY_ORDER.map((d) => (
-                      <button
-                        key={d}
-                        type="button"
-                        className={`btn btn-compact ${difficulty === d ? 'btn-active' : ''}`}
-                        onClick={() => handleDifficultyChange(d)}
-                      >
-                        {AI_DIFFICULTY_META[d].label}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">賽制：</span>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftMatchMode === 'singles' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftMatchMode('singles')}
-                    >
-                      1v1 單打
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftMatchMode === 'doubles' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftMatchMode('doubles')}
-                    >
-                      2v2 雙打
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftRulePreset === 'BWF_21' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftRulePreset('BWF_21')}
-                    >
-                      BWF 21
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftRulePreset === 'BWF_15' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftRulePreset('BWF_15')}
-                    >
-                      BWF 15
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">司線：</span>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftLineJudgeMode === 'realistic' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftLineJudgeMode('realistic')}
-                    >
-                      擬真司線 (±35mm)
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${draftLineJudgeMode === 'exact' ? 'btn-active' : ''}`}
-                      onClick={() => setDraftLineJudgeMode('exact')}
-                    >
-                      絕對精準司線
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">步伐輔助：</span>
-                    {(['off', 'standard', 'assisted'] as FootworkAssistMode[]).map((m) => (
-                      <button
-                        key={m}
-                        type="button"
-                        className={`btn btn-compact ${hud.assistMode === m ? 'btn-active' : ''}`}
-                        onClick={() => viewportRef.current?.setAssistMode(m)}
-                      >
-                        {formatAssistModeLabel(m)}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">落點標記：</span>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${landingStyle === 'soft_realistic' ? 'btn-active' : ''}`}
-                      onClick={() => handleLandingStyleChange('soft_realistic')}
-                    >
-                      柔和擬真
-                    </button>
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${landingStyle === 'shadow_only' ? 'btn-active' : ''}`}
-                      onClick={() => handleLandingStyleChange('shadow_only')}
-                    >
-                      僅真實陰影
-                    </button>
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">畫質：</span>
-                    {(['HIGH', 'BALANCED', 'POWER_SAVER'] as const).map((tier) => (
-                      <button
-                        key={tier}
-                        type="button"
-                        className={`btn btn-compact ${qualityTier === tier ? 'btn-active' : ''}`}
-                        onClick={() => {
-                          setQualityTier(tier);
-                          saveGraphicsQuality(tier);
-                          viewportRef.current?.setGraphicsQuality(tier);
-                        }}
-                      >
-                        {QUALITY_TIER_LABELS[tier]}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">球體縮放：</span>
-                    {([1.0, 1.5, 2.0, 2.2] as const).map((sc) => (
-                      <button
-                        key={sc}
-                        type="button"
-                        className={`btn btn-compact ${Math.abs(shuttleScale - sc) < 0.05 ? 'btn-active' : ''}`}
-                        onClick={() => {
-                          setShuttleScale(sc);
-                          viewportRef.current?.setShuttleScale(sc);
-                        }}
-                      >
-                        {`${sc.toFixed(1)}x`}
-                      </button>
-                    ))}
-                  </div>
-                  <div className="cam-row">
-                    <span className="bar-label">穿線磅數：</span>
-                    <input
-                      type="range"
-                      min={22}
-                      max={34}
-                      step={1}
-                      value={stringTensionLbs}
-                      data-testid="settings-tension-slider"
-                      onChange={(e) => {
-                        const lbs = Number(e.target.value);
-                        setStringTensionLbs(lbs);
-                        viewportRef.current?.setStringTensionLbs(lbs);
-                      }}
-                      aria-label="穿線磅數"
-                      style={{ flex: 1, accentColor: '#34d399' }}
-                    />
-                    <span className="audio-pct">{stringTensionLbs} lbs</span>
-                  </div>
-                  <div className="cam-row">
-                    {([24, 26, 28, 30] as const).map((lbs) => (
-                      <button
-                        key={lbs}
-                        type="button"
-                        className={`btn btn-compact ${stringTensionLbs === lbs ? 'btn-active' : ''}`}
-                        onClick={() => {
-                          setStringTensionLbs(lbs);
-                          viewportRef.current?.setStringTensionLbs(lbs);
-                        }}
-                      >
-                        {lbs} lbs
-                      </button>
-                    ))}
-                    <button
-                      type="button"
-                      className={`btn btn-compact ${cameraShakeEnabled ? 'btn-active' : ''}`}
-                      onClick={() => {
-                        const next = !cameraShakeEnabled;
-                        setCameraShakeEnabled(next);
-                        saveCameraShakeEnabled(next);
-                        viewportRef.current?.setCameraShakeEnabled(next);
-                      }}
-                    >
-                      打擊震動：{cameraShakeEnabled ? '開' : '關'}
-                    </button>
-                  </div>
-                  <ProRacketShowcase
-                    racketId={racketModelId}
-                    stringTensionLbs={stringTensionLbs}
-                    compact
-                    onSelectRacket={(id) => {
-                      setRacketModelId(id);
-                      viewportRef.current?.setRacketModel(id);
-                    }}
-                  />
-                  <div className="cam-row">
-                    {!isPureMobileTouch && (
-                      <button
-                        type="button"
-                        className="btn btn-compact"
-                        onClick={() => {
-                          toggleTouchPreview();
-                          setMobileMenuOpen(false);
-                          setShowSettings(false);
-                        }}
-                      >
-                        {touchActive ? '切回鍵鼠' : '開啟觸控'}
-                      </button>
-                    )}
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      onClick={() => {
-                        setMobileMenuOpen(false);
-                        setShowSettings(false);
-                        setIsPaused(false);
-                        viewportRef.current?.setPaused(false);
-                        viewportRef.current?.resetMatch();
-                      }}
-                    >
-                      重開本局
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-compact btn-primary"
-                      onClick={() => {
-                        handleApplyRulesAndRestart();
-                        setMobileMenuOpen(false);
-                        setIsPaused(false);
-                        viewportRef.current?.setPaused(false);
-                      }}
-                    >
-                      套用新規則
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-compact"
-                      onClick={() => onSwitchMode('lobby')}
-                    >
-                      返回大廳
-                    </button>
-                  </div>
-                </div>
-                {settingsHasMoreBelow && (
-                  <div className="settings-scroll-fade" aria-hidden="true">
-                    <span className="settings-scroll-cue">⌄ 下滑更多設定</span>
-                  </div>
-                )}
-              </div>
-            )}
-
-            {activeModal === 'INTERVAL_BREAK' && (
-              <>
-                <div className="panel-heading">
-                  <span>第 {hud.currentGame} 局 · 技術暫停</span>
-                  <span>
-                    {hud.humanScore} : {hud.aiScore}
-                  </span>
-                </div>
-                <div className="line-judge-call">{hud.intervalBanner ?? `第 ${hud.currentGame} 局 · 技術暫停`}</div>
-                <p className="lobby-hint-text" data-testid="interval-longest-rally">
-                  本局目前比分 {hud.humanScore} : {hud.aiScore}（連拍最長 {hud.gameLongestRally} 拍）
-                </p>
-                <div className="cam-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
-                  >
-                    {formatUiText('繼續比賽 [Space]', '繼續比賽', touchActive)}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {activeModal === 'GAME_END_SUMMARY' && hud.gameEndSummary && (
-              <>
-                <div className="panel-heading">
-                  <span>第 {hud.gameEndSummary.gameNumber} 局結束</span>
-                  <span>
-                    局數 {hud.gameEndSummary.humanGamesWon} : {hud.gameEndSummary.aiGamesWon}
-                  </span>
-                </div>
-                <div className="line-judge-call">
-                  {hud.gameEndSummary.winner === 'human'
-                    ? `你拿下第 ${hud.gameEndSummary.gameNumber} 局！`
-                    : `對手拿下第 ${hud.gameEndSummary.gameNumber} 局`}
-                </div>
-                <div className="hawkeye-verdict-banner verdict-in" style={{ background: 'rgba(15, 23, 42, 0.85)', borderColor: 'rgba(56, 189, 248, 0.65)' }}>
-                  <div className="verdict-main">
-                    {hud.gameEndSummary.humanScore} : {hud.gameEndSummary.aiScore}
-                  </div>
-                  <div className="verdict-detail">
-                    <span>致勝分 {hud.gameEndSummary.humanWinners}</span>
-                    <span>對手失誤 {hud.gameEndSummary.aiErrors}</span>
-                    <span>最長多拍 {hud.gameEndSummary.longestRally} 拍</span>
-                  </div>
-                </div>
-                {hud.gameEndSummary.sidesWillSwap && (
-                  <p className="lobby-hint-text">雙方換邊（場館風場將於下一局反轉）</p>
-                )}
-                <div className="cam-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => viewportRef.current?.skipChallengeWindowOrBreak()}
-                  >
-                    {formatUiText('進入下一局 [Space]', '進入下一局', touchActive)}
-                  </button>
-                </div>
-              </>
-            )}
-
-            {activeModal === 'HAWKEYE_RESULT' && replay && (
-              <>
-                <div className="panel-heading">
-                  <span>HAWK-EYE IRS 官方判決</span>
-                  <span>
-                    挑戰方：{replay.outcome.challenger === 'playerA' ? '我方' : '對手'}
-                  </span>
-                </div>
-                <div
-                  className={`hawkeye-verdict-banner ${
-                    replay.outcome.trueInBounds ? 'verdict-in' : 'verdict-out'
-                  }`}
-                >
-                  <div className="verdict-main">{replay.outcome.trueInBounds ? 'IN' : 'OUT'}</div>
-                  <div className="verdict-detail">
-                    {formatHawkEyeCallLabel(
-                      replay.outcome.trueInBounds,
-                      replay.outcome.absDistanceToLineMm,
-                    )}{' '}
-                    {replay.outcome.absDistanceToLineMm.toFixed(1)} mm ·{' '}
-                    {replay.outcome.overturned
-                      ? '挑戰成功！改判得分（保留次數）'
-                      : `挑戰失敗！維持原判（剩餘 ${replay.outcome.challengesRemainingAfter} 次）`}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {activeModal === 'MATCH_END' && (
-              <div className="match-end-summary-shell" data-testid="match-end-summary">
-                <div className="panel-heading">
-                  <span>整場比賽結束</span>
-                  <span>
-                    總局數 {hud.humanGamesWon} : {hud.aiGamesWon}
-                  </span>
-                </div>
-                <div className="line-judge-call">
-                  {hud.matchWinner === 'human' ? '恭喜獲勝！' : '對手獲勝'} ({hud.humanGamesWon} :{' '}
-                  {hud.aiGamesWon})
-                </div>
-                {hud.matchEndSummary && (
-                  <div
-                    className="hawkeye-verdict-banner verdict-in"
-                    style={{
-                      background: 'rgba(15, 23, 42, 0.85)',
-                      borderColor:
-                        hud.matchWinner === 'human'
-                          ? 'rgba(52, 211, 153, 0.65)'
-                          : 'rgba(248, 113, 113, 0.6)',
-                    }}
-                  >
-                    <div className="match-end-game-chips">
-                      {hud.matchEndSummary.gameScores.map((gs) => (
-                        <span
-                          key={gs.game}
-                          className={`match-end-game-chip ${
-                            gs.winner === 'human' ? 'chip-win' : 'chip-loss'
-                          }`}
-                        >
-                          G{gs.game} {gs.human} : {gs.ai}
-                        </span>
-                      ))}
-                    </div>
-                    <div className="verdict-detail">
-                      <span>總致勝分 {hud.matchEndSummary.totalHumanWinners}</span>
-                      <span>對手總失誤 {hud.matchEndSummary.totalAiErrors}</span>
-                      <span>整場最長多拍 {hud.matchEndSummary.longestRally} 拍</span>
-                    </div>
-                  </div>
-                )}
-                {settlement && (
-                  <div className="match-reward-box" data-testid="match-reward-box">
-                    <strong>獲得金幣 +{settlement.totalCoinsEarned.toLocaleString()}</strong>
-                    <div className="match-reward-meta">
-                      <span>對戰 +{settlement.matchCoins}</span>
-                      {settlement.firstClearCoins > 0 && <span>巡迴首通 +{settlement.firstClearCoins.toLocaleString()}</span>}
-                      {settlement.starCoins > 0 && (
-                        <span>
-                          生涯 {settlement.starsEarned}★ +{settlement.starCoins.toLocaleString()}
-                        </span>
-                      )}
-                      {settlement.unlockedWokFree && (
-                        <span className="match-reward-unlock">🎁 首勝免費解鎖「黑鐵炒鍋」！</span>
-                      )}
-                    </div>
-                  </div>
-                )}
-                <div className="cam-row">
-                  <button
-                    type="button"
-                    className="btn btn-primary"
-                    onClick={() => {
-                      setIsPaused(false);
-                      viewportRef.current?.setPaused(false);
-                      viewportRef.current?.resetMatch();
-                    }}
-                  >
-                    再來一局
-                  </button>
-                  <button type="button" className="btn" onClick={() => onSwitchMode('lobby')}>
-                    返回大廳
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
+            </div>
         </div>
       )}
     </div>

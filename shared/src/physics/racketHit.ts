@@ -26,9 +26,12 @@ import {
   sampleTouchRandomSmashTarget,
 } from './contextualShot.js';
 import type { PlayerState } from './playerFootwork.js';
-import { createShuttleState } from './shuttleEngine.js';
+import { createShuttleState, stepShuttle } from './shuttleEngine.js';
 import type { ShuttleState, Vec3 } from './types.js';
 import { add, addScaled, dot, lerp, normalize, scale, sub } from './vec3.js';
+
+/** M8.1: Hard baseline lock for CLEAR & ATTACKING_CLEAR (10 mm inside 6.700 m BWF baseline). */
+export const CLEAR_MAX_LANDING_ABS_Z = BWF_COURT.HALF_COURT_LENGTH - 0.01; // 6.690 m
 
 export type ShotIntent = 'attack' | 'control' | 'defense' | 'serve' | 'net_shot';
 
@@ -438,6 +441,12 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   }
 
   const isNetShotMode = effectiveCtxType === 'NET_SHOT';
+  const isClearLikeShot =
+    intent !== 'serve' &&
+    (effectiveCtxType === 'CLEAR' || effectiveCtxType === 'ATTACKING_CLEAR');
+  const isDropLikeShot =
+    intent !== 'serve' &&
+    (effectiveCtxType === 'DROP' || effectiveCtxType === 'JUMP_DROP');
   const gStart =
     intent === 'serve'
       ? tacticalCategory === 'TRANSITION_NET'
@@ -454,9 +463,19 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   let chargePowerMult = 0.84 + 0.12 * clamp(chargeRatio / Math.max(0.25, gStart || 0.45), 0, 1);
   let overchargePushM = 0;
 
-  if (chargeZone === 'overcharge') {
+  if (isClearLikeShot || isNetShotMode || isDropLikeShot) {
+    // M8.1: Disable baseline overshoot for CLEAR/ATTACKING_CLEAR, NET_SHOT, DROP, JUMP_DROP.
+    overchargePushM = 0;
+    if (chargeZone === 'overcharge') {
+      chargePowerMult = 1.06;
+    } else if (chargeZone === 'sweet_power') {
+      const gSpan = Math.max(0.1, gEnd - gStart);
+      const gFrac = clamp((chargeRatio - gStart) / gSpan, 0, 1);
+      chargePowerMult = 0.96 + 0.14 * gFrac;
+    }
+  } else if (chargeZone === 'overcharge') {
     chargePowerMult = 1.06;
-    const overStart = isNetShotMode ? 0.9 : 0.95;
+    const overStart = 0.95;
     const overFrac = clamp((chargeRatio - overStart) / Math.max(0.05, 1 - overStart), 0, 1);
     overchargePushM = 0.12 + Math.max(0, cfg.aeroAndCharge.maxBaselineOvershootM - 0.21) * overFrac; // ~0.12..0.26 m (240 Hz landing <= 0.35 m)
   } else if (chargeZone === 'sweet_power') {
@@ -472,14 +491,15 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   const maxLegalDepth =
     matchMode === 'doubles' && intent === 'serve'
       ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z - 0.12
-      : BWF_COURT.HALF_COURT_LENGTH;
+      : isClearLikeShot
+        ? CLEAR_MAX_LANDING_ABS_Z - 0.004
+        : BWF_COURT.HALF_COURT_LENGTH;
 
   const baseTargetX = clamp(effectiveAimTarget.x, -courtHalfW, courtHalfW);
-  const isNetPushMode = isNetShotMode && chargeRatio >= 0.72 && chargeRatio < 0.9;
   const isSoftTransitionMode = effectiveCtxType === 'SOFT_TRANSITION';
 
-  const minLegalZ = forwardZ > 0 ? (isNetShotMode && !isNetPushMode ? 0.32 : 0.65) : -maxLegalDepth;
-  const maxLegalZ = forwardZ > 0 ? maxLegalDepth : isNetShotMode && !isNetPushMode ? -0.32 : -0.65;
+  const minLegalZ = forwardZ > 0 ? (isNetShotMode ? 0.35 : 0.65) : -maxLegalDepth;
+  const maxLegalZ = forwardZ > 0 ? maxLegalDepth : isNetShotMode ? -0.35 : -0.65;
   const baseTargetZ = clamp(effectiveAimTarget.z, minLegalZ, maxLegalZ);
 
   // Horizontal unit aim ray from contactPos to baseTarget
@@ -492,7 +512,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   // Apply controlled overcharge push along shot direction, strictly bounded inside <= 0.35 m caps
   let effTargetX = baseTargetX + dirX * overchargePushM;
   let effTargetZ = baseTargetZ + dirZ * overchargePushM;
-  if (intent !== 'serve' && chargeZone === 'overcharge') {
+  if (!isClearLikeShot && !isNetShotMode && !isDropLikeShot && intent !== 'serve' && chargeZone === 'overcharge') {
     const minOverZ = BWF_COURT.HALF_COURT_LENGTH + 0.08;
     if (Math.abs(baseTargetZ) >= BWF_COURT.HALF_COURT_LENGTH - 0.4 && Math.abs(effTargetZ) < minOverZ) {
       effTargetZ = forwardZ * minOverZ;
@@ -501,13 +521,15 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   const hardMaxAbsZ =
     matchMode === 'doubles' && intent === 'serve'
       ? BWF_COURT.DOUBLES_LONG_SERVICE_LINE_Z + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06
-      : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
+      : isClearLikeShot
+        ? CLEAR_MAX_LANDING_ABS_Z - 0.004
+        : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
   const hardMaxAbsX = courtHalfW + cfg.aeroAndCharge.maxSidelineOvershootM - 0.05;
   effTargetX = clamp(effTargetX, -hardMaxAbsX, hardMaxAbsX);
   effTargetZ =
     forwardZ > 0
-      ? clamp(effTargetZ, isNetShotMode && !isNetPushMode ? 0.32 : 0.65, hardMaxAbsZ)
-      : clamp(effTargetZ, -hardMaxAbsZ, isNetShotMode && !isNetPushMode ? -0.32 : -0.65);
+      ? clamp(effTargetZ, isNetShotMode ? 0.35 : 0.65, hardMaxAbsZ)
+      : clamp(effTargetZ, -hardMaxAbsZ, isNetShotMode ? -0.35 : -0.65);
 
   const isSmashMode = effectiveCtxType === 'SMASH' && canOverheadSmash;
   const isBackcourtSmash = isSmashMode && Math.abs(contactPos.z) >= 3.5;
@@ -524,19 +546,16 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
   }
 
   if (isNetShotMode) {
-    if (isNetPushMode) {
-      // 0.72–0.90 Net Push: crisp push toward opponent midcourt gap (2.8–4.4 m)
-      const pushDepth = clamp(Math.max(2.95, Math.abs(effTargetZ)), 2.8, 4.4);
-      effTargetZ = forwardZ * pushDepth;
-    } else if (chargeRatio >= 0.9) {
-      // 0.90–1.00 Overcharge penalty: deeper pop-up risk
-      effTargetZ = forwardZ * clamp(Math.max(1.35, Math.abs(effTargetZ) + 0.45), 1.35, 2.35);
-    } else if (chargeRatio <= 0.5) {
-      // 0.00–0.50 (50% Net Golden Zone): strictly inside 1.98 m short service line (0.30–1.70 m)
-      effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.3, 1.7);
+    // M8.1: Pure frontcourt net shot [0.35 m, 1.80 m], NO net-push or high-charge pop-up penalty
+    const safeX = Math.max(0.5, courtHalfW - 0.25);
+    effTargetX = clamp(effTargetX, -safeX, safeX);
+    if (chargeRatio <= 0.5) {
+      // 0–50%: tight net drop [0.35..1.25 m]
+      effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.35, 1.25);
     } else {
-      // 0.50–0.72 Medium float / cross transition: 0.45–2.25 m
-      effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.45, 2.25);
+      // 50–100%: steady cross-court or slightly deeper net shot [0.55..1.80 m]
+      const depth = clamp(Math.max(0.55, Math.abs(effTargetZ)), 0.55, 1.8);
+      effTargetZ = forwardZ * depth;
     }
   } else if (isSoftTransitionMode) {
     // Backcourt defensive block drops into opponent frontcourt 0.65–2.30 m
@@ -545,24 +564,39 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     const depth = clamp(Math.abs(effTargetZ), minDepth, maxDepth);
     effTargetZ = forwardZ * depth;
   } else if (effectiveCtxType === 'DROP') {
-    const maxDropDepth = chargeRatio >= 0.95 ? 4.35 : chargeRatio < 0.45 ? 2.85 : 3.45;
-    effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.75, maxDropDepth);
+    const safeX = Math.max(0.5, courtHalfW - 0.3);
+    effTargetX = clamp(baseTargetX, -safeX, safeX);
+    effTargetZ = forwardZ * clamp(Math.abs(effTargetZ), 0.85, 2.0);
   } else if (effectiveCtxType === 'JUMP_DROP') {
     const safeX = Math.max(0.5, courtHalfW - 0.35);
     effTargetX = clamp(baseTargetX, -safeX, safeX);
     const rawAbsZ = Math.abs(baseTargetZ);
     const jdAbsZ =
-      rawAbsZ > 1.95
-        ? 1.05 + clamp((rawAbsZ - 1.95) / 4.75, 0, 1) * 0.8
-        : clamp(rawAbsZ, 0.9, 1.88);
+      rawAbsZ > 1.98
+        ? 1.05 + clamp((rawAbsZ - 1.98) / 4.72, 0, 1) * 0.85
+        : clamp(rawAbsZ, 0.85, 2.0);
     effTargetZ = forwardZ * jdAbsZ;
   } else if (effectiveCtxType === 'ATTACKING_CLEAR') {
     const safeX = Math.max(0.5, courtHalfW - 0.35);
     effTargetX = clamp(baseTargetX, -safeX, safeX);
     const rawAbsZ = Math.abs(baseTargetZ);
-    const acAbsZ =
+    let acAbsZ =
       rawAbsZ < 5.45 ? 5.55 + clamp(rawAbsZ / 5.45, 0, 1) * 0.55 : clamp(rawAbsZ, 5.45, 6.2);
-    effTargetZ = forwardZ * acAbsZ;
+    if (chargeRatio >= 0.85) {
+      const convT = clamp((chargeRatio - 0.85) / 0.15, 0, 1);
+      acAbsZ = acAbsZ + (CLEAR_MAX_LANDING_ABS_Z - 0.004 - acAbsZ) * convT;
+    }
+    effTargetZ = forwardZ * clamp(acAbsZ, 5.45, CLEAR_MAX_LANDING_ABS_Z - 0.004);
+  } else if (isClearLikeShot) {
+    // M8.1: 85%–100% charge smoothly converges toward CLEAR_MAX_LANDING_ABS_Z (6.690 m)
+    const rawAbsZ = Math.abs(effTargetZ);
+    let clampedAbsZ = Math.min(rawAbsZ, CLEAR_MAX_LANDING_ABS_Z - 0.004);
+    if (chargeRatio >= 0.85) {
+      const convT = clamp((chargeRatio - 0.85) / 0.15, 0, 1);
+      const targetCap = CLEAR_MAX_LANDING_ABS_Z - 0.004;
+      clampedAbsZ = clampedAbsZ + (targetCap - clampedAbsZ) * convT;
+    }
+    effTargetZ = forwardZ * clampedAbsZ;
   }
 
   const solvedDx = effTargetX - contactPos.x;
@@ -858,102 +892,58 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       }
     }
   } else if (isNetShotMode) {
-    // Dedicated Net Shot System (4-band Universal Charge Curve)
+    // M8.1: Pure Dedicated Net Shot System (0% pop-up penalty, 0% net fault, spin 40–80 rad/s, apex <= 1.88 m / max 1.95 m)
     const lateralSpan = Math.abs(effTargetX - contactPos.x);
     const hasTumbleSlice = sliceMag >= 0.75 || Math.abs(player.velocity.x) >= 1.15;
 
-    if (isNetPushMode) {
-      shotCategory = 'net_push';
-      baseSliceSpin = 22 + sliceMag * 6;
-      minNetClearance = 0.055;
-      const pushSol = solveControlledBallistic({
-        startPos: contactPos,
-        dirX: solveDirX,
-        dirZ: solveDirZ,
-        targetR,
-        targetX: effTargetX,
-        targetZ: effTargetZ,
-        minSpeed: 18,
-        maxSpeed: 42,
-        minElevDeg: 2,
-        maxElevDeg: 18,
-        preferFlat: true,
-        minNetClearance,
-        hitterSide: player.side,
-        wind,
-      });
-      launchSpeed = pushSol.speed;
-      elevDeg = pushSol.elevDeg;
-      solvedSim = pushSol.sim;
-      if (pushSol.dirX !== undefined && pushSol.dirZ !== undefined) {
-        finalSolveDirX = pushSol.dirX;
-        finalSolveDirZ = pushSol.dirZ;
-      }
+    if (lateralSpan >= 1.35) {
+      shotCategory = 'cross_net';
+      baseSliceSpin = 46;
+    } else if (hasTumbleSlice) {
+      shotCategory = 'net_tumble';
+      baseSliceSpin = clamp(50 + sliceMag * 10, 44, 72);
     } else {
-      if (lateralSpan >= 1.35) {
-        shotCategory = 'cross_net';
-        baseSliceSpin = 34;
-      } else if (hasTumbleSlice) {
-        shotCategory = 'net_tumble';
-        baseSliceSpin = clamp(42 + sliceMag * 12, 38, 72);
-      } else {
-        shotCategory = 'net_drop';
-        baseSliceSpin = 18;
-      }
+      shotCategory = 'net_drop';
+      baseSliceSpin = 44;
+    }
 
-      const overchargedNet = chargeRatio >= 0.9;
-      const veryLowContact = contactPos.y < 0.65;
-      let preferredClearance = 0.038;
-      if (overchargedNet) {
-        const overFrac = clamp((chargeRatio - 0.9) / 0.1, 0, 1);
-        preferredClearance = 0.38 + 0.16 * overFrac; // loose pop-up above net
-        minNetClearance = 0.34;
-      } else if (chargeRatio <= 0.5) {
-        // 50% Golden Net Zone: crisp 2.5–7.0 cm tight net cord
-        preferredClearance = 0.034 + (chargeRatio / 0.5) * 0.032;
-        minNetClearance = 0.025;
-      } else {
-        // 0.50–0.90 Medium float / cross transition: 6.5–13 cm
-        preferredClearance = 0.065 + ((chargeRatio - 0.5) / 0.4) * 0.065;
-        minNetClearance = 0.04;
-      }
+    let preferredClearance: number;
+    if (chargeRatio <= 0.5) {
+      // 0–50%: crisp tight net drop (+0.045..+0.075 m)
+      preferredClearance = 0.045 + (chargeRatio / 0.5) * 0.03;
+      minNetClearance = 0.035;
+    } else {
+      // 50–100%: steady cross-court or slightly deeper net shot (+0.065..+0.11 m, zero pop-up)
+      preferredClearance = 0.065 + ((chargeRatio - 0.5) / 0.5) * 0.045;
+      minNetClearance = 0.042;
+    }
 
-      if (!overchargedNet && (veryLowContact || quality === 'off_center')) {
-        preferredClearance = quality === 'off_center' ? Math.max(preferredClearance, 0.14) : 0.036;
-      }
-      if (minNetClearanceOverride !== undefined) {
-        minNetClearance = Math.max(minNetClearance, minNetClearanceOverride);
-        preferredClearance = Math.max(preferredClearance, minNetClearanceOverride + 0.01);
-      }
+    if (minNetClearanceOverride !== undefined) {
+      minNetClearance = Math.max(minNetClearance, minNetClearanceOverride);
+      preferredClearance = Math.max(preferredClearance, minNetClearanceOverride + 0.01);
+    }
 
-      const netSol = solveNetShotBallistic({
-        startPos: contactPos,
-        dirX: solveDirX,
-        dirZ: solveDirZ,
-        targetR,
-        targetX: effTargetX,
-        targetZ: effTargetZ,
-        minSpeed: 5.8,
-        maxSpeed: overchargedNet ? 18 : 14.0,
-        minClearance: minNetClearance,
-        preferredClearance,
-        hitterSide: player.side,
-        wind,
-      });
-      launchSpeed = netSol.speed;
-      elevDeg = netSol.elevDeg;
-      solvedSim = netSol.sim;
-      if (netSol.dirX !== undefined && netSol.dirZ !== undefined) {
-        finalSolveDirX = netSol.dirX;
-        finalSolveDirZ = netSol.dirZ;
-      }
-
-      if (minNetClearanceOverride === undefined && !overchargedNet && (veryLowContact || quality === 'off_center')) {
-        const clipRoll = rng ? rng() : veryLowContact ? 0.5 : 0.5;
-        if (clipRoll < 0.16) {
-          elevDeg -= 2.2;
-        }
-      }
+    const netSol = solveNetShotBallistic({
+      startPos: contactPos,
+      dirX: solveDirX,
+      dirZ: solveDirZ,
+      targetR,
+      targetX: effTargetX,
+      targetZ: effTargetZ,
+      minSpeed: 4.5,
+      maxSpeed: 22.0,
+      minClearance: minNetClearance,
+      preferredClearance,
+      maxApexY: 1.88,
+      hitterSide: player.side,
+      wind,
+    });
+    launchSpeed = netSol.speed;
+    elevDeg = netSol.elevDeg;
+    solvedSim = netSol.sim;
+    if (netSol.dirX !== undefined && netSol.dirZ !== undefined) {
+      finalSolveDirX = netSol.dirX;
+      finalSolveDirZ = netSol.dirZ;
     }
   } else if (effectiveCtxType === 'DROP' || effectiveCtxType === 'SOFT_TRANSITION') {
     if (effectiveCtxType === 'SOFT_TRANSITION') {
@@ -990,8 +980,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     } else {
       shotCategory = 'slice_drop';
       baseSliceSpin = 28 + sliceMag * 10;
-      const isOvercharged = chargeRatio >= 0.95;
-      minNetClearance = Math.max(isOvercharged ? 0.28 : 0.055, minNetClearanceOverride ?? 0);
+      minNetClearance = Math.max(0.055, minNetClearanceOverride ?? 0);
       const dropSol = solveControlledBallistic({
         startPos: contactPos,
         dirX: solveDirX,
@@ -999,12 +988,13 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         targetR,
         targetX: effTargetX,
         targetZ: effTargetZ,
-        minSpeed: 26,
+        minSpeed: 12,
         maxSpeed: 38,
-        minElevDeg: isOvercharged ? 10 : canOverheadSmash ? -4 : 2,
-        maxElevDeg: isOvercharged ? 30 : 22,
-        preferFlat: !isOvercharged,
+        minElevDeg: canOverheadSmash ? -6 : 2,
+        maxElevDeg: 18,
+        preferFlat: true,
         minNetClearance,
+        maxApexY: 2.6,
         hitterSide: player.side,
         wind,
       });
@@ -1028,6 +1018,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
       targetX: effTargetX,
       targetZ: effTargetZ,
       minNetClearance,
+      maxApexY: 2.6,
       hitterSide: player.side,
       wind,
     });
@@ -1105,22 +1096,26 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     }
   }
 
-  const totalSpin =
+  const rawTotalSpin =
     (baseSliceSpin + sliceMag * 12) * (Math.sign(sliceVelocity.x) || 1) + localOffsetX * 80;
+  const totalSpin = isNetShotMode
+    ? (rawTotalSpin >= 0 ? 1 : -1) * clamp(Math.abs(rawTotalSpin), 40, 80)
+    : rawTotalSpin;
 
   if (quality === 'frame_hit') {
     shotCategory = 'frame_mishit';
     launchSpeed = clamp(launchSpeed * 0.48, 12, 42);
     elevDeg = clamp(42 + Math.abs(localOffsetX) * 80, 32, 68);
   } else {
-    // Enforce hard landing boundary caps (strictly in-bounds for intended AI/sub-95% shots; <= +0.35 m on overcharge)
+    // Enforce hard landing boundary caps (strictly <= 6.690 m for CLEAR/ATTACKING_CLEAR; <= +0.35 m for other overcharge)
     const aiStrictInBounds =
       minNetClearanceOverride !== undefined &&
       Math.abs(baseTargetZ) <= BWF_COURT.HALF_COURT_LENGTH - 0.15 &&
       Math.abs(baseTargetX) <= courtHalfW - 0.15;
-    const capZ =
-      aiStrictInBounds ||
-      (((effectiveCtxType === 'SMASH' && canOverheadSmash) || intent === 'serve') && chargeRatio <= 0.95)
+    const capZ = isClearLikeShot
+      ? CLEAR_MAX_LANDING_ABS_Z - 0.003
+      : aiStrictInBounds ||
+          (((effectiveCtxType === 'SMASH' && canOverheadSmash) || intent === 'serve') && chargeRatio <= 0.95)
         ? BWF_COURT.HALF_COURT_LENGTH - 0.08
         : BWF_COURT.HALF_COURT_LENGTH + cfg.aeroAndCharge.maxBaselineOvershootM - 0.06;
     const capX =
@@ -1143,7 +1138,7 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
         minNetClearance,
         hitterSide: player.side,
         wind,
-        strict240Hz: aiStrictInBounds,
+        strict240Hz: aiStrictInBounds || isClearLikeShot,
       });
       launchSpeed = capped.speed;
       elevDeg = capped.elevDeg;
@@ -1258,58 +1253,103 @@ export function resolveRacketHit(params: HitParameters): HitResolutionResult {
     z: deflectedHoriz.z * Math.cos(elevRad),
   });
 
-  if (racketMod && Number.isFinite(racketMod.speedMult)) {
+  if (racketMod && Number.isFinite(racketMod.speedMult) && !isNetShotMode) {
     launchSpeed = Math.max(8, Math.min(125, launchSpeed * clamp(racketMod.speedMult, 0.82, 1.15)));
   }
 
-  const launchVelocity = scale(launchDir, launchSpeed);
-
-  // Initialize noseAxis at 170° backward for brisk shots so aerodynamic ~20ms flip occurs naturally
-  let noseAxis = launchDir;
-  if (launchSpeed > 18) {
-    const tiltRad = (10 * Math.PI) / 180;
-    const upRef: Vec3 = { x: 0, y: 1, z: 0 };
-    const sideAxis = normalize(
-      {
-        x: upRef.y * launchDir.z - upRef.z * launchDir.y,
-        y: upRef.z * launchDir.x - upRef.x * launchDir.z,
-        z: upRef.x * launchDir.y - upRef.y * launchDir.x,
-      },
-      { x: 1, y: 0, z: 0 },
+  // Helper to construct aerodynamic initial noseAxis & angularVelocity for exact 240 Hz verification
+  const buildShuttleFromSpeed = (spd: number): ShuttleState => {
+    const vel = scale(launchDir, spd);
+    let nAxis = launchDir;
+    if (spd > 18) {
+      const tiltRad = (10 * Math.PI) / 180;
+      const upRef: Vec3 = { x: 0, y: 1, z: 0 };
+      const sideAxis = normalize(
+        {
+          x: upRef.y * launchDir.z - upRef.z * launchDir.y,
+          y: upRef.z * launchDir.x - upRef.x * launchDir.z,
+          z: upRef.x * launchDir.y - upRef.y * launchDir.x,
+        },
+        { x: 1, y: 0, z: 0 },
+      );
+      const orthoUp = normalize({
+        x: launchDir.y * sideAxis.z - launchDir.z * sideAxis.y,
+        y: launchDir.z * sideAxis.x - launchDir.x * sideAxis.z,
+        z: launchDir.x * sideAxis.y - launchDir.y * sideAxis.x,
+      });
+      nAxis = normalize(
+        add(scale(launchDir, -Math.cos(tiltRad)), scale(orthoUp, Math.sin(tiltRad))),
+      );
+    }
+    const tumbleRate =
+      quality === 'frame_hit'
+        ? 55
+        : shotCategory === 'net_tumble'
+          ? 34
+          : Math.abs(totalSpin) * 0.22;
+    const angVel = addScaled(
+      scale(nAxis, totalSpin),
+      { x: forwardZ * tumbleRate, y: totalSpin * 0.15, z: 0 },
+      1,
     );
-    const orthoUp = normalize({
-      x: launchDir.y * sideAxis.z - launchDir.z * sideAxis.y,
-      y: launchDir.z * sideAxis.x - launchDir.x * sideAxis.z,
-      z: launchDir.x * sideAxis.y - launchDir.y * sideAxis.x,
+    return createShuttleState({
+      position: contactPos,
+      velocity: vel,
+      noseAxis: nAxis,
+      angularVelocity: angVel,
+      time: shuttle.time,
+      isGrounded: false,
     });
-    noseAxis = normalize(
-      add(scale(launchDir, -Math.cos(tiltRad)), scale(orthoUp, Math.sin(tiltRad))),
-    );
-  }
+  };
 
-  // Angular velocity: axial spin + tumble on net_tumble / frame_hit
-  const tumbleRate =
-    quality === 'frame_hit'
-      ? 55
-      : shotCategory === 'net_tumble'
-        ? 34
-        : Math.abs(totalSpin) * 0.22;
-  const angularVelocity = addScaled(
-    scale(noseAxis, totalSpin),
-    { x: forwardZ * tumbleRate, y: totalSpin * 0.15, z: 0 },
-    1,
-  );
+  // M8.1: Exact 240 Hz RK4 final baseline lock for CLEAR & ATTACKING_CLEAR (|actualLandZ| <= 6.690 m)
+  // Runs AFTER racketMod.speedMult and deflectionRad so nothing downstream can push past 6.690 m.
+  if (isClearLikeShot && quality !== 'frame_hit') {
+    const simCheck = (spd: number): { absZ: number; hitNet: boolean } => {
+      let st = buildShuttleFromSpeed(spd);
+      const opts = { wind, stopOnGround: true };
+      for (let i = 0; i < 1440; i++) {
+        const step = stepShuttle(st, opts, FIXED_DT);
+        st = step.state;
+        if (step.netCollision && !step.netCollision.crossedOver) {
+          if (step.netCollision.kind === 'mesh' || step.netCollision.kind === 'post') {
+            return { absZ: Math.abs(step.netCollision.position.z), hitNet: true };
+          }
+        }
+        if (step.groundImpact) {
+          return { absZ: Math.abs(step.groundImpact.position.z), hitNet: false };
+        }
+      }
+      return { absZ: Math.abs(st.position.z), hitNet: false };
+    };
+
+    const lockLimit = CLEAR_MAX_LANDING_ABS_Z - 0.002; // 6.688 m strict inner guard (<= 6.690 m)
+    const curCheck = simCheck(launchSpeed);
+    if (!curCheck.hitNet && curCheck.absZ > lockLimit) {
+      let lo = 8;
+      let hi = launchSpeed;
+      let bestSpd = launchSpeed;
+      let found = false;
+      for (let iter = 0; iter < 14; iter++) {
+        const mid = (lo + hi) * 0.5;
+        const c = simCheck(mid);
+        if (c.hitNet) {
+          lo = mid;
+        } else if (c.absZ <= lockLimit) {
+          bestSpd = mid;
+          found = true;
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      launchSpeed = found ? bestSpd : lo;
+    }
+  }
 
   void CHARACTERISTIC_DRAG_LENGTH;
 
-  const newShuttle = createShuttleState({
-    position: contactPos,
-    velocity: launchVelocity,
-    noseAxis,
-    angularVelocity,
-    time: shuttle.time,
-    isGrounded: false,
-  });
+  const newShuttle = buildShuttleFromSpeed(launchSpeed);
 
   const extraRecoverySec =
     reachUsed === 'dive'

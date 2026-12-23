@@ -55,7 +55,7 @@ export type PointReasonCode =
   | 'DOUBLE_HIT'
   | 'BODY_HIT';
 
-export const HAWKEYE_MAX_LINE_DISTANCE_MM = 400; // 0.40 m max distance from line to trigger Hawk-Eye
+export const HAWKEYE_MAX_LINE_DISTANCE_MM = 100; // M8.1: Only prompt Hawk-Eye within <= 100 mm of line
 
 export interface PointEligibilityEvent {
   reason: PointReasonCode;
@@ -74,10 +74,10 @@ export interface LocalChallengeStateInput {
 
 /**
  * BWF Hawk-Eye IRS Rule (Fix 2 + M7.7 P0-6):
- * ONLY ground line boundary calls (LINE_IN / LINE_OUT) within <= 0.40 m (400 mm)
+ * ONLY ground line boundary calls (LINE_IN / LINE_OUT) within <= 100 mm (0.10 m)
  * of the nearest valid line are eligible for Hawk-Eye review.
  * Net hits, net touches, service height/box faults, double hits, body hits,
- * and obvious midcourt landings (> 0.40 m) are strictly excluded.
+ * and obvious midcourt/wide landings (> 100 mm) are strictly excluded.
  */
 export function isHawkEyeEligibleCall(
   pointEvent: PointEligibilityEvent | null | undefined,

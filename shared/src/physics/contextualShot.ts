@@ -5,6 +5,7 @@ import type { Vec3 } from './types.js';
 
 export const UNIVERSAL_CHARGE_FULL_SEC = 0.65;
 export const FRONTCOURT_Z_THRESHOLD = 2.4;
+export const NET_SHOT_FRONT_MID_MAX_Z = 3.2;
 
 export type TacticalShotCategory = 'ATTACK' | 'CLEAR_LIFT' | 'TRANSITION_NET';
 
@@ -192,24 +193,23 @@ export function resolveContextualShot(
       labelZh = '挑球';
     }
   } else {
-    if (isJumpAirborne) {
+    // M8.1: Dedicated 小球 button (TRANSITION_NET) MUST NEVER convert into LIFT or CLEAR.
+    // Front/Midcourt (|playerZ| <= 3.20 m): 100% NET_SHOT (no high-charge pop-up/push).
+    // Backcourt (|playerZ| > 3.20 m): grounded -> DROP, airborne -> JUMP_DROP.
+    if (absPlayerZ <= NET_SHOT_FRONT_MID_MAX_Z) {
+      shotType = 'NET_SHOT';
+      goldenRange = [...netGolden];
+      overchargeStart = 1.01;
+      isNetPush = false;
+      labelZh = '網前小球';
+    } else if (isJumpAirborne) {
       shotType = 'JUMP_DROP';
       goldenRange = [...attackGolden];
       labelZh = '跳起切球';
-    } else if (isFrontcourt) {
-      shotType = 'NET_SHOT';
-      goldenRange = [...netGolden];
-      overchargeStart = 0.9;
-      isNetPush = c >= 0.72 && c < overchargeStart;
-      labelZh = isNetPush ? '網前平推' : '網前小球';
-    } else if (contactPos.y >= cfg.shotBalance.smashMinContactHeightM) {
+    } else {
       shotType = 'DROP';
       goldenRange = [...attackGolden];
       labelZh = '劈吊';
-    } else {
-      shotType = 'SOFT_TRANSITION';
-      goldenRange = [...attackGolden];
-      labelZh = '軟擋過渡';
     }
   }
 

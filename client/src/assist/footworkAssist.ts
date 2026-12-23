@@ -1,6 +1,7 @@
 import {
   LUNGE_REACH,
   NORMAL_REACH,
+  PLAYER_NET_CLEARANCE_M,
   arbitrateDoublesShotOwnership,
   computeDoublesPartnerTarget,
   computeDynamicBasePosition,
@@ -338,7 +339,16 @@ export class FootworkAssistEngine {
         ctx.partnerPos,
       );
     }
-    this.smoothedBasePos = this.lowPassVec3(this.smoothedBasePos, rawBasePos, dtSec);
+    // M8.1: Clamp recovery target Z >= 0.48 m from net so footwork assist never causes net touch
+    const safeBaseZ =
+      ctx.player.side === -1
+        ? Math.min(-PLAYER_NET_CLEARANCE_M, rawBasePos.z)
+        : Math.max(PLAYER_NET_CLEARANCE_M, rawBasePos.z);
+    this.smoothedBasePos = this.lowPassVec3(
+      this.smoothedBasePos,
+      { ...rawBasePos, z: safeBaseZ },
+      dtSec,
+    );
     const baseRecoveryPos = this.smoothedBasePos;
 
     let prediction: LookaheadPrediction | null = null;
@@ -348,14 +358,22 @@ export class FootworkAssistEngine {
       rawPrediction &&
       rawPrediction.isIncoming
     ) {
+      const safeOptZ =
+        ctx.player.side === -1
+          ? Math.min(-PLAYER_NET_CLEARANCE_M, rawPrediction.optimalHitPos.z)
+          : Math.max(PLAYER_NET_CLEARANCE_M, rawPrediction.optimalHitPos.z);
       this.smoothedOptimalPos = this.lowPassVec3(
         this.smoothedOptimalPos,
-        rawPrediction.optimalHitPos,
+        { ...rawPrediction.optimalHitPos, z: safeOptZ },
         dtSec,
       );
+      const clampedSmoothedZ =
+        ctx.player.side === -1
+          ? Math.min(-PLAYER_NET_CLEARANCE_M, this.smoothedOptimalPos.z)
+          : Math.max(PLAYER_NET_CLEARANCE_M, this.smoothedOptimalPos.z);
       prediction = {
         ...rawPrediction,
-        optimalHitPos: { ...this.smoothedOptimalPos },
+        optimalHitPos: { ...this.smoothedOptimalPos, z: clampedSmoothedZ },
       };
     }
 

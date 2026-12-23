@@ -60,6 +60,7 @@ export class HawkEyeReplayVisuals {
   private readonly lineEdgeMat: THREE.MeshBasicMaterial;
 
   private activeOutcome: HawkEyeChallengeOutcome | null = null;
+  private hasSnappedInitialCamera = false;
   private readonly camTargetPos = new THREE.Vector3();
   private readonly camLookAt = new THREE.Vector3();
 
@@ -123,7 +124,18 @@ export class HawkEyeReplayVisuals {
   }
 
   public showOutcome(outcome: HawkEyeChallengeOutcome): void {
-    this.activeOutcome = outcome;
+    const rawFrames = outcome.replayFrames;
+    const trimmedFrames =
+      rawFrames.length > 1
+        ? (() => {
+            const cutoffT = rawFrames[rawFrames.length - 1].time - 0.4;
+            const sliced = rawFrames.filter((f) => f.time >= cutoffT);
+            return sliced.length >= 2 ? sliced : rawFrames;
+          })()
+        : rawFrames;
+    this.activeOutcome =
+      trimmedFrames === rawFrames ? outcome : { ...outcome, replayFrames: trimmedFrames };
+    this.hasSnappedInitialCamera = false;
     this.group.visible = true;
 
     const r = outcome.corkRadiusMeters;
@@ -148,6 +160,7 @@ export class HawkEyeReplayVisuals {
 
   public hide(): void {
     this.activeOutcome = null;
+    this.hasSnappedInitialCamera = false;
     this.group.visible = false;
   }
 
@@ -229,7 +242,13 @@ export class HawkEyeReplayVisuals {
 
     camera.up.set(0, 1, 0);
     if (elapsedSec < 1.5) {
-      camera.position.lerp(stage1Pos, 0.16);
+      if (!this.hasSnappedInitialCamera || elapsedSec <= 0.02) {
+        // M8.1: Snap directly into the 0.4 s pre-landing close-up on frame 0
+        camera.position.copy(stage1Pos);
+        this.hasSnappedInitialCamera = true;
+      } else {
+        camera.position.lerp(stage1Pos, 0.16);
+      }
       camera.lookAt(stage1Look);
     } else if (elapsedSec < 3.7) {
       const zoomT = Math.max(0, Math.min(1, (elapsedSec - 1.5) / 1.4));

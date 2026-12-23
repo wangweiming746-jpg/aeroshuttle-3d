@@ -192,8 +192,14 @@ describe('M4.6 RK4 Aerodynamic Ballistic Solver & 3-Zone Charge Curve', () => {
 
       const absLandZ = Math.abs(flight.groundPos.z);
       const absLandX = Math.abs(flight.groundPos.x);
-      expect(absLandZ).toBeGreaterThanOrEqual(6.75);
-      expect(absLandZ).toBeLessThanOrEqual(7.35);
+      if (sc.name === 'clear') {
+        // M8.1: CLEAR 100% charge is hard-locked inside 6.690 m (+3 mm tol), 0% baseline OOB
+        expect(absLandZ).toBeLessThanOrEqual(6.693);
+        expect(absLandZ).toBeGreaterThanOrEqual(6.0);
+      } else {
+        expect(absLandZ).toBeGreaterThanOrEqual(6.75);
+        expect(absLandZ).toBeLessThanOrEqual(7.35);
+      }
       expect(absLandX).toBeLessThanOrEqual(BWF_COURT.SINGLES_HALF_WIDTH + 0.55);
 
       if (sc.name === 'clear' || sc.name === 'lift') {

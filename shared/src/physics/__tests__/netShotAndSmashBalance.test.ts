@@ -120,7 +120,7 @@ describe('M4.7 Dedicated Net Shot System & Backcourt Smash Balance', () => {
     expect(crossSim.netClearanceAtCross!).toBeLessThanOrEqual(0.12);
     expect(Math.abs(crossSim.landedPos.z)).toBeLessThan(1.98);
 
-    // 4. Overcharged Net Shot -> loose high pop-up ("肉包球")
+    // 4. M8.1: 98% charged Net Shot stays tight & controlled (NO high pop-up "肉包球" penalty!)
     const looseShot = resolveRacketHit({
       player: frontPlayer,
       shuttle: createShuttleState({
@@ -135,10 +135,12 @@ describe('M4.7 Dedicated Net Shot System & Backcourt Smash Balance', () => {
       sweetSpotOffset: 0.14,
     });
     const looseSim = simulateFlightWithNetCheck(looseShot.shuttle);
-    expect(looseSim.netClearanceAtCross!).toBeGreaterThanOrEqual(0.28);
+    expect(looseSim.outcome).toBe('in_bounds');
+    expect(looseSim.netClearanceAtCross!).toBeLessThanOrEqual(0.14);
+    expect(Math.abs(looseSim.landedPos.z)).toBeLessThanOrEqual(1.9);
 
     console.info(
-      `[M4.7 Net Shot Metrics] net_drop: clear=${dropSim.netClearanceAtCross!.toFixed(3)}m landZ=${dropSim.landedPos.z.toFixed(2)}m speed=${netDrop.launchSpeedKmh.toFixed(1)}km/h | net_tumble: clear=${tumbleSim.netClearanceAtCross!.toFixed(3)}m landZ=${tumbleSim.landedPos.z.toFixed(2)}m spin=${tumbleShot.spinRadPerSec.toFixed(1)}rad/s | cross_net: clear=${crossSim.netClearanceAtCross!.toFixed(3)}m land=(${crossSim.landedPos.x.toFixed(2)}, ${crossSim.landedPos.z.toFixed(2)}) | overcharged_popup: clear=${looseSim.netClearanceAtCross!.toFixed(3)}m`,
+      `[M4.7 Net Shot Metrics] net_drop: clear=${dropSim.netClearanceAtCross!.toFixed(3)}m landZ=${dropSim.landedPos.z.toFixed(2)}m speed=${netDrop.launchSpeedKmh.toFixed(1)}km/h | net_tumble: clear=${tumbleSim.netClearanceAtCross!.toFixed(3)}m landZ=${tumbleSim.landedPos.z.toFixed(2)}m spin=${tumbleShot.spinRadPerSec.toFixed(1)}rad/s | cross_net: clear=${crossSim.netClearanceAtCross!.toFixed(3)}m land=(${crossSim.landedPos.x.toFixed(2)}, ${crossSim.landedPos.z.toFixed(2)}) | max_charge_net: clear=${looseSim.netClearanceAtCross!.toFixed(3)}m landZ=${looseSim.landedPos.z.toFixed(2)}m`,
     );
   });
 

@@ -13,6 +13,7 @@ import { LocalProfileRepository, ProfileService } from './profile/LocalProfileRe
 import { MockLocalStoreAdapter, MockRewardedAdAdapter } from './profile/MockAdapters.js';
 import { OfflineMatchViewport } from './scene/OfflineMatchViewport.js';
 import { loadAiDifficulty, saveAiDifficulty } from './utils/aiDifficultyStorage.js';
+import { loadAudioPrefs, saveAudioPrefs } from './utils/audioPrefsStorage.js';
 import { loadReconnectSession, parseRoomCodeFromSearch } from './utils/roomInvite.js';
 import {
   LobbyView,
@@ -31,6 +32,7 @@ export function App() {
   const [offlineAiDifficulty, setOfflineAiDifficulty] = useState<AiDifficulty>(() => loadAiDifficulty());
   const [offlinePlayMode, setOfflinePlayMode] = useState<GamePlayMode>('REALISTIC');
   const [offlineLaunchCfg, setOfflineLaunchCfg] = useState<OfflineLaunchConfig | null>(null);
+  const [initialLobbyPanel, setInitialLobbyPanel] = useState<'HOME' | 'WORKSHOP'>('HOME');
 
   const profileService = useMemo(
     () =>
@@ -87,6 +89,9 @@ export function App() {
       vp.setStringTensionLbs(profile.stringTensionLbs);
       vp.setArcadeEquipment(profile.equippedArcadeWeaponId, profile.equippedUltimateId);
       vp.setPlayMode(profile.preferredPlayMode);
+      const audioPrefs = loadAudioPrefs();
+      vp.setAudioVolume(audioPrefs.volume);
+      vp.setAudioMuted(audioPrefs.muted);
       vp.setStageMode('LOBBY_HOME');
       setSharedViewport(vp);
     } catch {
@@ -163,10 +168,16 @@ export function App() {
 
       {route === 'lobby' && (
         <LobbyView
+          initialPanel={initialLobbyPanel}
           profileService={profileService}
           redeemVerifier={redeemVerifier}
           profile={profile}
           onProfileChange={handleProfileChange}
+          onAudioPrefsChange={(prefs) => {
+            saveAudioPrefs(prefs);
+            sharedViewport?.setAudioVolume(prefs.volume);
+            sharedViewport?.setAudioMuted(prefs.muted);
+          }}
           initialRoomCode={initialInviteCode}
           reconnectCandidate={
             reconnectHint
@@ -184,6 +195,7 @@ export function App() {
           onRotateWorkshopInspect={(dx, dy) => sharedViewport?.rotateWorkshopInspect(dx, dy)}
           onPluckTensionPreview={(lbs) => sharedViewport?.playStringPluckPreview(lbs)}
           onEnterOffline={(mMode, aiDiff, extra) => {
+            setInitialLobbyPanel('HOME');
             setOfflineMatchMode(mMode);
             setOfflineAiDifficulty(aiDiff);
             setOfflinePlayMode(extra?.playMode ?? profile.preferredPlayMode);
@@ -191,8 +203,12 @@ export function App() {
             saveAiDifficulty(aiDiff);
             setRoute('offline');
           }}
-          onEnterSandbox={() => setRoute('sandbox')}
+          onEnterSandbox={() => {
+            setInitialLobbyPanel('HOME');
+            setRoute('sandbox');
+          }}
           onEnterOnline={(intent) => {
+            setInitialLobbyPanel('HOME');
             setOnlineIntent(intent);
             setRoute('online');
           }}
@@ -209,7 +225,14 @@ export function App() {
           careerStage={offlineLaunchCfg?.careerStage ?? null}
           profileService={profileService}
           onProfileChange={handleProfileChange}
-          onSwitchMode={(next) => setRoute(next === 'sandbox' ? 'sandbox' : 'lobby')}
+          onGoToWorkshop={() => {
+            setInitialLobbyPanel('WORKSHOP');
+            setRoute('lobby');
+          }}
+          onSwitchMode={(next) => {
+            setInitialLobbyPanel('HOME');
+            setRoute(next === 'sandbox' ? 'sandbox' : 'lobby');
+          }}
         />
       )}
 
@@ -222,7 +245,14 @@ export function App() {
       {route === 'online' && onlineIntent && (
         <OnlineMatchView
           launchIntent={onlineIntent}
-          onExitToLobby={() => setRoute('lobby')}
+          onGoToWorkshop={() => {
+            setInitialLobbyPanel('WORKSHOP');
+            setRoute('lobby');
+          }}
+          onExitToLobby={() => {
+            setInitialLobbyPanel('HOME');
+            setRoute('lobby');
+          }}
         />
       )}
 

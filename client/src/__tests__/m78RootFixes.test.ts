@@ -405,14 +405,22 @@ describe('M7.8 Root Fixes Verification Suite', () => {
       { targetSide: 1, serviceCourt: 'right' },
     );
     const nearOuterSidelineDist = computeDistanceToActiveOuterLineMm(
-      { x: 2.42, y: 0, z: 3.2 },
+      { x: 2.52, y: 0, z: 3.2 },
       'singles',
       false,
     );
-    expect(centerLineRallyDist).toBeGreaterThan(400);
-    expect(frontServiceRallyDist).toBeGreaterThan(400);
-    expect(nearCenterServeDist).toBeGreaterThan(400);
-    expect(nearOuterSidelineDist).toBeLessThanOrEqual(400);
+    expect(centerLineRallyDist).toBeGreaterThan(100);
+    expect(frontServiceRallyDist).toBeGreaterThan(100);
+    expect(nearCenterServeDist).toBeGreaterThan(100);
+    expect(nearOuterSidelineDist).toBeLessThanOrEqual(100);
+    expect(
+      isHawkEyeEligibleCall({
+        reason: 'LINE_IN',
+        winnerSide: 'playerA',
+        isGroundLineCall: true,
+        absDistanceToLineMm: 298.7,
+      }),
+    ).toBe(false);
     expect(
       isHawkEyeEligibleCall({
         reason: 'LINE_IN',
@@ -560,16 +568,25 @@ describe('M7.8 Root Fixes Verification Suite', () => {
     expect(viteSrc).toContain('skipWaiting()');
     expect(viteSrc).toContain('clients.claim()');
 
-    // Update check for offline settings scroll cue & lobby compact layout
+    // Update check for unified Stage 1 SystemSettingsModal (replaces legacy scroll cue) & match-end summary
     const offlineViewSrc = fs.readFileSync(
       path.resolve(CLIENT_ROOT, 'views/OfflineMatchView.tsx'),
       'utf8',
     );
-    expect(offlineViewSrc).toContain('settings-scroll-cue');
-    expect(offlineViewSrc).toContain('match-end-summary');
+    expect(offlineViewSrc).toContain('SystemSettingsModal');
+    expect(offlineViewSrc).not.toContain('settings-scroll-cue');
+    expect(offlineViewSrc).toContain('BroadcastScoreSummaryModal');
     expect(offlineViewSrc).toContain('hud.gameLongestRally');
+    const broadcastSrc = fs.readFileSync(
+      path.resolve(CLIENT_ROOT, 'components/BroadcastModals.tsx'),
+      'utf8',
+    );
+    expect(broadcastSrc).toContain('match-end-summary');
 
-    const lobbySrc = fs.readFileSync(path.resolve(CLIENT_ROOT, 'views/LobbyView.tsx'), 'utf8');
-    expect(lobbySrc).toContain('!isPureMobileTouch');
+    const settingsModalSrc = fs.readFileSync(
+      path.resolve(CLIENT_ROOT, 'components/SystemSettingsModal.tsx'),
+      'utf8',
+    );
+    expect(settingsModalSrc).toContain('!isPureMobileTouch');
   });
 });

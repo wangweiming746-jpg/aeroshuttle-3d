@@ -14,8 +14,7 @@ export interface HawkEyePromptBarProps {
 }
 
 /**
- * M7.4 Fix 3: Single authoritative Hawk-Eye challenge prompt bar.
- * Renders at most one challenge button and one skip button, strictly gated by BWF eligibility.
+ * M7.4 + Stage 3/3: Single authoritative slanted BWF Hawk-Eye challenge prompt bar.
  */
 export function HawkEyePromptBar({
   visible,
@@ -34,14 +33,26 @@ export function HawkEyePromptBar({
   }
 
   return (
-    <div className="hud-card challenge-window-card hawkeye-prompt-bar" role="region" aria-label="鷹眼挑戰視窗">
+    <div
+      className="bwf-hawkeye-prompt hawkeye-prompt-bar"
+      role="region"
+      aria-label="鷹眼挑戰視窗"
+    >
+      <div className="bwf-he-prompt-head">
+        <span className="bwf-he-brand">HAWK-EYE CHALLENGE</span>
+        <span className="challenge-timer-text" data-testid="hawkeye-timer-text">
+          {Math.max(1, Math.ceil(windowSecRemaining))}s
+        </span>
+      </div>
       {announcement && (
-        <div className={`line-judge-call ${isBlunder ? 'line-judge-call-blunder' : ''}`}>
+        <div className={`bwf-he-prompt-call ${isBlunder ? 'line-judge-call-blunder' : ''}`}>
           {announcement}
         </div>
       )}
       {pointBanner && (
-        <div className="challenge-sub">{formatUiText(pointBanner, pointBanner, touchActive)}</div>
+        <div className="bwf-he-prompt-sub">
+          {formatUiText(pointBanner, pointBanner, touchActive)}
+        </div>
       )}
       <div className="challenge-timer-row">
         <div className="challenge-timer-bg">
@@ -52,15 +63,12 @@ export function HawkEyePromptBar({
             }}
           />
         </div>
-        <span className="challenge-timer-text" data-testid="hawkeye-timer-text">
-          {Math.max(1, Math.ceil(windowSecRemaining))}s
-        </span>
       </div>
-      <div className="cam-row hawkeye-prompt-actions">
+      <div className="bwf-he-prompt-actions">
         <button
           type="button"
           data-testid="hawkeye-challenge-btn"
-          className={`btn btn-hawkeye ${isBlunder ? 'btn-hawkeye-pulse' : ''}`}
+          className={`sys-btn-primary bwf-he-btn-challenge ${isBlunder ? 'btn-hawkeye-pulse' : ''}`}
           onClick={onChallenge}
         >
           {formatUiText(
@@ -72,7 +80,7 @@ export function HawkEyePromptBar({
         <button
           type="button"
           data-testid="hawkeye-skip-btn"
-          className="btn"
+          className="sys-btn-secondary"
           onClick={onSkip}
         >
           {formatUiText('跳過 [Space]', '跳過', touchActive)}

@@ -72,7 +72,7 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
     expect(realCfg.specialWeaponsEnabled).toBe(false);
     expect(realCfg.crowdWaveEnabled).toBe(false);
     expect(realCfg.defaultCameraMode).toBe('first_person');
-    expect(realCfg.fpvMaxPitchDeg).toBe(44);
+    expect(realCfg.fpvMaxPitchDeg).toBe(20);
 
     expect(arcCfg.matchMode).toBe('ARCADE');
     expect(arcCfg.rimLightEnabled).toBe(true);
@@ -205,8 +205,8 @@ describe('M9 Dual-Mode Architecture, Living Arena Workshop, Arcade & Economy Sui
       expect(rig.camera.up.y).toBeCloseTo(1, 5);
     }
     const peakPitch = rig.getPitchDeg();
-    expect(peakPitch).toBeGreaterThan(25);
-    expect(peakPitch).toBeLessThanOrEqual(44.01);
+    expect(peakPitch).toBeGreaterThan(10);
+    expect(peakPitch).toBeLessThanOrEqual(20.01);
 
     // Return to net-top horizon within 300 ms (18 frames @ 60 Hz)
     for (let i = 0; i < 18; i++) {

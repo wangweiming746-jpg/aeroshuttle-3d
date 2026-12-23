@@ -121,7 +121,7 @@ describe('BWF 2v2 Doubles Court & Law 11 Rotation Rules', () => {
     // Rally 4: Simulate line-judge error favoring B (1-3), then A wins Hawk-Eye challenge ->
     // overturns back to A point (2-2), service passes cleanly, and B's false swap is rolled back!
     sm.recordGroundLanding({
-      impactPos: { x: 2.95, y: 0, z: 6.3 }, // truly IN in doubles open rally
+      impactPos: { x: 2.98, y: 0, z: 6.62 }, // truly IN in doubles open rally (<= 100 mm from line)
       lastHitter: 'playerA',
       isServeShot: false,
       forceLineJudgeError: true,
@@ -253,9 +253,9 @@ describe('BWF 2v2 Doubles Court & Law 11 Rotation Rules', () => {
     expect(sm.validateServeReturnReceiver('playerB1', true).legal).toBe(true);
     expect(sm.validateServeReturnReceiver('playerB2', false).legal).toBe(true);
 
-    // 3. Doubles serve landing at Z = 6.10 m forced as erroneous IN -> Hawk-Eye uses 5.94 m serve line & overturns to OUT!
+    // 3. Doubles serve landing at Z = 6.02 m (80 mm past 5.94 m serve line) forced as erroneous IN -> Hawk-Eye overturns to OUT!
     const landing = sm.recordGroundLanding({
-      impactPos: { x: 1.2, y: 0, z: 6.1 },
+      impactPos: { x: 1.2, y: 0, z: 6.02 },
       lastHitter: 'playerA',
       isServeShot: true,
       forceLineJudgeError: true,
@@ -293,7 +293,7 @@ describe('BWF 2v2 Doubles Court & Law 11 Rotation Rules', () => {
 
     // 5. Burn 1 challenge with an unsuccessful challenge, then complete Game 1 (21 pts) -> Game 2 resets challenges back to 2
     sm.recordGroundLanding({
-      impactPos: { x: 1.5, y: 0, z: 7.1 }, // truly OUT long
+      impactPos: { x: 1.5, y: 0, z: 6.78 }, // truly OUT long, within 100 mm of 6.70 m baseline
       lastHitter: 'playerA',
       isServeShot: false,
     });

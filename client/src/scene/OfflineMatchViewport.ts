@@ -761,10 +761,11 @@ export class OfflineMatchViewport {
       );
 
       if (this.stageMode === 'LOBBY_WORKSHOP') {
+        // Offset target right slightly so the 1.28x tilted racket centers in the left 52% Armory stage (~70% height)
         this.cameraRig.applyCinematicPose(
-          { x: -2.4, y: 1.52, z: -1.85 },
-          { x: -4.22, y: 1.22, z: -3.22 },
-          36,
+          { x: -2.42, y: 1.44, z: -1.78 },
+          { x: -3.96, y: 1.18, z: -3.38 },
+          38,
           deltaSec,
           0.26,
         );

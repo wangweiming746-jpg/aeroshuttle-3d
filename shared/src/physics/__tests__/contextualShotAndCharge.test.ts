@@ -132,13 +132,13 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
         expectedGolden: [0.45, 0.95],
       },
       {
-        name: 'Back Low TRANSITION_NET -> SOFT_TRANSITION',
+        name: 'Back Low TRANSITION_NET -> DROP (M8.1)',
         category: 'TRANSITION_NET',
         playerZ: 4.4,
         contactY: 1.05,
         contactZ: 4.1,
         charge: 0.65,
-        expectedType: 'SOFT_TRANSITION',
+        expectedType: 'DROP',
         expectedGolden: [0.45, 0.95],
       },
     ];
@@ -300,8 +300,9 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
       sweetSpotOffset: 0.12,
     });
     const simNetOver = simulateShot(netOver.shuttle);
-    expect(netOver.chargeZone).toBe('overcharge');
-    expect(simNetOver.netClearance!).toBeGreaterThanOrEqual(0.35);
+    // M8.1: High-charge NET_SHOT stays tight & controlled (zero pop-up penalty)
+    expect(netOver.chargeZone).toBe('controllable');
+    expect(simNetOver.netClearance!).toBeLessThanOrEqual(0.14);
 
     // 3. DROP & SOFT_TRANSITION across 0.05..1.00
     const backDropPlayer = createPlayerState('p_drop', 1, { x: 0, y: 0, z: 4.4 });
@@ -339,8 +340,8 @@ describe('M4.8 Contextual Shot Matrix & Universal Hold Charge System', () => {
       charge: 0.62,
       sweetSpotOffset: 0.14,
     });
-    expect(softRes.shotCategory).toBe('soft_transition');
-    expect(softRes.contextualShotType).toBe('SOFT_TRANSITION');
+    expect(softRes.shotCategory).toBe('slice_drop');
+    expect(softRes.contextualShotType).toBe('DROP');
     const simSoft = simulateShot(softRes.shuttle);
     expect(simSoft.hitNetFault).toBe(false);
     expect(Math.abs(simSoft.landedPos.z)).toBeLessThanOrEqual(2.6);

@@ -20,15 +20,15 @@ export function computeFirstPersonNetOpacity(
   if (!isFirstPerson || cameraDistToNetM >= 2.5) {
     return 0.78;
   }
-  if (cameraDistToNetM <= 1.25) {
-    return 0.15;
+  if (cameraDistToNetM <= 1.15) {
+    return 0.16;
   }
-  // Smoothly keep white net mesh unobtrusive when < 2.2 m so opponent legs stay clear
-  if (cameraDistToNetM < 2.2) {
-    const t = (cameraDistToNetM - 1.25) / (2.2 - 1.25);
-    return 0.15 + t * (0.34 - 0.15);
+  // M8.1: Smoothly fade white net mesh down to 0.16 when < 2.3 m (top white tape stays opaque)
+  if (cameraDistToNetM < 2.3) {
+    const t = (cameraDistToNetM - 1.15) / (2.3 - 1.15);
+    return 0.16 + t * (0.34 - 0.16);
   }
-  const t = (cameraDistToNetM - 2.2) / (2.5 - 2.2);
+  const t = (cameraDistToNetM - 2.3) / (2.5 - 2.3);
   return 0.34 + t * (0.78 - 0.34);
 }
 

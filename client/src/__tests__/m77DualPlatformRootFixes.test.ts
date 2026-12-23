@@ -406,7 +406,7 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
             reason: 'LINE_OUT',
             winnerSide: 'playerB',
             isGroundLineCall: true,
-            absDistanceToLineMm: 250,
+            absDistanceToLineMm: 85,
           },
           challengesRemaining: { playerA: 2, playerB: 2 },
         },
@@ -455,7 +455,7 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     expect(oppServeHtml).toContain('data-testid="touch-jump-btn"');
     expect(oppServeHtml).toContain('攻擊');
     expect(oppServeHtml).toContain('高遠/挑');
-    expect(oppServeHtml).toContain('過渡/小');
+    expect(oppServeHtml).toContain('小球');
     expect(oppServeHtml).not.toContain('平快發');
     expect(oppServeHtml).not.toContain('高遠發');
     expect(oppServeHtml).not.toContain('網前短');
@@ -576,16 +576,16 @@ describe('M7.7 Dual-Platform P0 & P1 Quantitative Verification', () => {
     const cssSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, 'styles.css'), 'utf8');
     expect(cssSrc).toContain('.touch-overlay-locked');
     expect(cssSrc).toContain('pointer-events: none');
-    expect(cssSrc).toContain('position: sticky');
+    expect(cssSrc).toContain('.sys-settings-header');
     expect(cssSrc).toContain('@media (orientation: landscape) and (max-height: 540px)');
 
-    const offlineSrc = fs.readFileSync(
-      path.resolve(CLIENT_ROOT, 'views/OfflineMatchView.tsx'),
+    const settingsSrc = fs.readFileSync(
+      path.resolve(CLIENT_ROOT, 'components/SystemSettingsModal.tsx'),
       'utf8',
     );
-    expect(offlineSrc).toContain('settings-modal-header');
-    expect(offlineSrc).toContain('settings-volume-slider');
-    expect(offlineSrc).toContain('!isPureMobileTouch');
+    expect(settingsSrc).toContain('settings-modal-header');
+    expect(settingsSrc).toContain('settings-volume-slider');
+    expect(settingsSrc).toContain('!isPureMobileTouch');
 
     const viteSrc = fs.readFileSync(path.resolve(CLIENT_ROOT, '../vite.config.ts'), 'utf8');
     expect(viteSrc).toContain('aeroshuttle-pwa-v8');
